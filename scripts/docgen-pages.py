@@ -24,6 +24,7 @@ NAMES = {
     'agentprofiler': 'Agent Profiler',
     'appupdate': 'App Update',
     'checkenv': 'Check Env',
+    'dedupe': 'Dedupe',
     'displayswitch': 'Display Switch',
     'extractfiles': 'Extract Files',
     'filefind': 'File Find',
