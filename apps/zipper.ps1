@@ -1,29 +1,28 @@
-# irm https://github.com/therepos/windows/raw/main/zipper.ps1 | iex
+# irm "https://github.com/therepos/windows/raw/main/apps/zipper.ps1?$(Get-Random)" | iex
 # Purpose: Zip files into a password-protected 7z (auto-split over 500 MB) or unzip one, split sets included
 # =============================================================================
-#  Zipper:
-#   1 = Zip       files/folders -> YYYYMMDD-HHMMSS (no extension)
-#                 over the split size -> YYYYMMDD-HHMMSS.001, .002, ...
-#   2 = Unzip     archive or any part of a split set -> <name>-extracted
-#   3 = Settings  password, save-to folder, split size (kept between runs;
-#                 password stored encrypted for this Windows user), and the
-#                 'zipper' shortcut, which runs a local copy in %LOCALAPPDATA%\zipper
-#   0 = Quit      closes this window
-#  One keypress picks an option (no Enter). After zipping or unzipping the menu comes
-#  back with the last action as the default, so Enter repeats it.
-#  Password: asked once on first use, then saved. Defaults: Downloads, split at 500 MB.
-#  Uses an installed 7-Zip, otherwise downloads the standalone 7za.exe
-#  into %LOCALAPPDATA%\zipper (no admin needed).
+# Usage:
+#   1 = Zip        files or folders -> YYYYMMDD-HHMMSS (no extension); over the split size -> .001, .002, ...
+#   2 = Unzip      an archive or any part of a split set -> <name>-extracted
+#   3 = Settings   password, save-to folder, split size, and the 'zipper' shortcut (local copy in %LOCALAPPDATA%\zipper)
+#   0 = Quit
+#
+# Note:
+#   Password asked once, saved encrypted for this Windows user. Defaults: Downloads, split at 500 MB
+#   Uses an installed 7-Zip, else downloads 7za.exe into %LOCALAPPDATA%\zipper (no admin)
 # =============================================================================
 
 $DefaultSplitMB  = 500
+$ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/zipper.ps1'
 $ToolDir         = Join-Path $env:LOCALAPPDATA 'zipper'
 $ExtraUrl        = 'https://www.7-zip.org/a/7z2409-extra.7z'
 $SevenZrUrl      = 'https://www.7-zip.org/a/7zr.exe'
 
 $ProgressPreference = 'SilentlyContinue'
 
+# >>> say
 function Say($msg, $color = 'Gray') { Write-Host $msg -ForegroundColor $color }
+# <<< say
 
 function Format-Size([double]$bytes) {
     if ($bytes -ge 1GB) { return '{0:N1} GB' -f ($bytes / 1GB) }
@@ -103,6 +102,7 @@ function Invoke-SevenZip([string[]]$Arguments) {
 # =====================================================================
 #  INPUT HELPERS
 # =====================================================================
+# >>> downloads
 function Get-DownloadsFolder {
     $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders'
     $raw = (Get-ItemProperty -Path $key -ErrorAction SilentlyContinue).'{374DE290-123F-4565-9164-39C4925E467B}'
@@ -112,6 +112,7 @@ function Get-DownloadsFolder {
     }
     return (Join-Path $env:USERPROFILE 'Downloads')
 }
+# <<< downloads
 
 # Test-Path that never prints an error, e.g. for text that is not one path ("a" "b")
 function Test-PathQuiet([string]$path, [string]$type = 'Any') {
@@ -119,7 +120,7 @@ function Test-PathQuiet([string]$path, [string]$type = 'Any') {
     try { Test-Path -LiteralPath $path -PathType $type -ErrorAction Stop } catch { $false }
 }
 
-# One keypress picks a menu option (no Enter needed); Enter picks the default, if any
+# >>> menukey
 function Read-MenuKey([string]$Prompt, [string]$Valid, [string]$Default = '') {
     Write-Host "  $Prompt$(if ($Default) { " [$Default]" }): " -NoNewline
     while ($true) {
@@ -141,6 +142,7 @@ function Read-MenuKey([string]$Prompt, [string]$Valid, [string]$Default = '') {
         }
     }
 }
+# <<< menukey
 
 function ConvertFrom-Secure($secure) {
     $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
@@ -244,47 +246,90 @@ function Set-SplitSetting {
     }
 }
 
-# Optional one-word shortcut: typing `zipper` in any new PowerShell window runs a local copy
-# of this script saved in %LOCALAPPDATA%\zipper (nothing is fetched from the internet)
-$ScriptFile   = $PSCommandPath
-$LocalScript  = Join-Path $ToolDir 'zipper.ps1'
-$ShortcutLine = 'function zipper { & "$env:LOCALAPPDATA\zipper\zipper.ps1" }'
-
+# >>> shortcut
+function Get-ShortcutName { [IO.Path]::GetFileNameWithoutExtension(([uri]$ScriptUrl).AbsolutePath) }
+function Get-ShortcutCopy { $n = Get-ShortcutName; Join-Path (Join-Path $env:LOCALAPPDATA $n) "$n.ps1" }
+function Get-ShortcutLine { 'function {0} {{ & "$env:LOCALAPPDATA\{0}\{0}.ps1" }}' -f (Get-ShortcutName) }
 function Test-Shortcut {
-    (Test-Path -LiteralPath $PROFILE) -and (Test-Path -LiteralPath $LocalScript) -and
-        (@(Get-Content -LiteralPath $PROFILE -ErrorAction SilentlyContinue) -contains $ShortcutLine)
+    (Test-Path -LiteralPath $PROFILE) -and (Test-Path -LiteralPath (Get-ShortcutCopy)) -and
+        (@(Get-Content -LiteralPath $PROFILE -ErrorAction SilentlyContinue) -contains (Get-ShortcutLine))
 }
-
-function Switch-Shortcut {
+# Downloads the latest script over the local copy; the copy is only replaced by a complete download
+function Save-ShortcutCopy($copy) {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $tmp = "$copy.new"
+    $raw = $ScriptUrl -replace '^https://github\.com/([^/]+/[^/]+)/raw/', 'https://raw.githubusercontent.com/$1/'
+    foreach ($url in $ScriptUrl, $raw, $ScriptUrl) {
+        try {
+            Invoke-WebRequest -Uri "${url}?$(Get-Random)" -OutFile $tmp -UseBasicParsing -ErrorAction Stop
+            if (Select-String -LiteralPath $tmp -SimpleMatch '$ScriptUrl' -Quiet) {
+                Move-Item -LiteralPath $tmp -Destination $copy -Force
+                return $true
+            }
+        } catch {}
+        Start-Sleep -Seconds 2
+    }
+    Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    return $false
+}
+function Switch-Shortcut([switch]$KeepCopy) {
+    $name = Get-ShortcutName
+    $copy = Get-ShortcutCopy
     try {
         $on = Test-Shortcut
-        # Remove any zipper shortcut, including the older one that downloaded the script each time
+        # Remove any shortcut of this name, including older ones that downloaded the script each time
         if (Test-Path -LiteralPath $PROFILE) {
-            @(Get-Content -LiteralPath $PROFILE) | Where-Object { $_ -notmatch '^function zipper ' } | Set-Content -LiteralPath $PROFILE
+            @(Get-Content -LiteralPath $PROFILE) | Where-Object { $_ -notmatch "^function $name " } | Set-Content -LiteralPath $PROFILE
         }
         if ($on) {
-            Remove-Item -LiteralPath $LocalScript -Force -ErrorAction SilentlyContinue
+            if (-not $KeepCopy) {
+                # Kept in memory so a failed download on the next "on" can restore it
+                if (Test-Path -LiteralPath $copy) { $script:ShortcutKept = [IO.File]::ReadAllBytes($copy) }
+                Remove-Item -LiteralPath $copy -Force -ErrorAction SilentlyContinue
+            }
             Say "  Shortcut removed." 'Green'
             return
         }
-        New-Item -ItemType Directory -Path $ToolDir -Force | Out-Null
-        if ($ScriptFile -and (Test-Path -LiteralPath $ScriptFile)) {
-            if ($ScriptFile -ne $LocalScript) { Copy-Item -LiteralPath $ScriptFile -Destination $LocalScript -Force }
-        } else {
-            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-            Invoke-WebRequest -Uri 'https://github.com/therepos/windows/raw/main/zipper.ps1' -OutFile $LocalScript -UseBasicParsing
+        New-Item -ItemType Directory -Path (Split-Path -Path $copy -Parent) -Force | Out-Null
+        $stale = $false
+        if ($PSCommandPath -and ($PSCommandPath -ne $copy) -and (Test-Path -LiteralPath $PSCommandPath)) {
+            Copy-Item -LiteralPath $PSCommandPath -Destination $copy -Force
+        } elseif (-not (Save-ShortcutCopy $copy)) {
+            if ($script:ShortcutKept -and -not (Test-Path -LiteralPath $copy)) { [IO.File]::WriteAllBytes($copy, $script:ShortcutKept) }
+            if (-not (Test-Path -LiteralPath $copy)) { throw 'the download failed. Check the connection and try again.' }
+            $stale = $true
         }
-        Unblock-File -LiteralPath $LocalScript -ErrorAction SilentlyContinue
+        Unblock-File -LiteralPath $copy -ErrorAction SilentlyContinue
         if ((Get-ExecutionPolicy -Scope CurrentUser) -in 'Undefined', 'Restricted', 'AllSigned') {
             Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force
         }
         if (-not (Test-Path -LiteralPath $PROFILE)) { New-Item -ItemType File -Path $PROFILE -Force | Out-Null }
-        Add-Content -LiteralPath $PROFILE "`n$ShortcutLine"
-        Say "  Shortcut added. In a new PowerShell window, just type: zipper" 'Green'
+        Add-Content -LiteralPath $PROFILE "`n$(Get-ShortcutLine)"
+        Say "  Shortcut added. In a new PowerShell window, just type: $name" 'Green'
+        if ($stale) { Say "  Could not download the latest version; kept the previous copy." 'Yellow' }
     } catch {
         Say "  Could not change the shortcut: $($_.Exception.Message)" 'Red'
     }
 }
+# Settings submenu for scripts whose only setting is the shortcut; returns 'back' or 'quit'
+function Show-ShortcutSettings([switch]$KeepCopy) {
+    while ($true) {
+        $short = if (Test-Shortcut) { 'on' } else { 'off' }
+        Say ""
+        Say "  ---------------- SETTINGS -------------------" 'Cyan'
+        Say ""
+        Say ("    1  -  Shortcut '{0}'   [{1}]" -f (Get-ShortcutName), $short) 'White'
+        Say "    2  -  Back" 'White'
+        Say "    0  -  Quit" 'White'
+        Say ""
+        switch (Read-MenuKey 'Choose 0-2' '012') {
+            '1' { Switch-Shortcut -KeepCopy:$KeepCopy }
+            '2' { return 'back' }
+            '0' { return 'quit' }
+        }
+    }
+}
+# <<< shortcut
 
 function Show-Settings {
     while ($true) {
@@ -508,7 +553,7 @@ function Set-WindowLayout {
         $area = New-Object ZipperWin+RECT
         [void][ZipperWin]::SystemParametersInfoW(0x30, 0, [ref]$area, 0)
         $height = $area.Bottom - $area.Top
-        $width  = [Math]::Max(560, [int](($area.Right - $area.Left) * 0.30))
+        $width  = [int][Math]::Floor(($area.Right - $area.Left) / 2)
 
         # Under Windows Terminal the console is a hidden window owned by the terminal
         $console = [ZipperWin]::GetConsoleWindow()
@@ -544,6 +589,67 @@ function Reset-WindowLayout($console) {
 # =====================================================================
 #  MENU
 # =====================================================================
+# >>> layout
+function Set-WindowRight {
+    try {
+        if (-not ('WinLayout.Api' -as [type])) {
+            Add-Type -Namespace WinLayout -Name Api -MemberDefinition @'
+[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+[DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);
+[DllImport("user32.dll")] public static extern IntPtr MonitorFromWindow(IntPtr h, uint f);
+[DllImport("user32.dll")] public static extern bool GetMonitorInfo(IntPtr m, ref MONITORINFO mi);
+[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
+[DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint f);
+[DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int cx, int cy, uint f);
+[DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out RECT r, int s);
+[StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+[StructLayout(LayoutKind.Sequential)] public struct MONITORINFO { public int cbSize; public RECT rcMonitor; public RECT rcWork; public uint dwFlags; }
+'@
+        }
+        # Classic console: its own window. Windows Terminal: the hidden console window is owned
+        # by the Terminal window hosting this tab (it may still be opening: wait up to 3 s)
+        $h = [IntPtr]::Zero
+        # Owner first: Terminal's hidden console window still reports itself as visible
+        for ($i = 0; $i -lt 15 -and $h -eq [IntPtr]::Zero; $i++) {
+            $c = [WinLayout.Api]::GetConsoleWindow()
+            $o = if ($c -ne [IntPtr]::Zero) { [WinLayout.Api]::GetAncestor($c, 3) } else { [IntPtr]::Zero }
+            if ($o -ne [IntPtr]::Zero -and $o -ne $c -and [WinLayout.Api]::IsWindowVisible($o)) { $h = $o; break }
+            if ($c -ne [IntPtr]::Zero -and $o -eq $c -and [WinLayout.Api]::IsWindowVisible($c)) { $h = $c; break }
+            Start-Sleep -Milliseconds 200
+        }
+        if ($h -eq [IntPtr]::Zero) { return }
+        $owner = [uint32]0
+        [void][WinLayout.Api]::GetWindowThreadProcessId($h, [ref]$owner)
+        if ((Get-Process -Id $owner -ErrorAction SilentlyContinue).ProcessName -notin
+            'WindowsTerminal', 'conhost', 'OpenConsole', 'powershell', 'pwsh') { return }
+        $oldDpi = [WinLayout.Api]::SetThreadDpiAwarenessContext([IntPtr](-4))
+        try {
+            [void][WinLayout.Api]::ShowWindow($h, 9)
+            $mi = New-Object WinLayout.Api+MONITORINFO
+            $mi.cbSize = 40
+            [void][WinLayout.Api]::GetMonitorInfo([WinLayout.Api]::MonitorFromWindow($h, 2), [ref]$mi)
+            $w = $mi.rcWork
+            $half = [int][Math]::Floor(($w.Right - $w.Left) / 2)
+            # Grow by the invisible resize borders so the visible frame fills the half exactly
+            $wr = New-Object WinLayout.Api+RECT
+            $fr = New-Object WinLayout.Api+RECT
+            [void][WinLayout.Api]::GetWindowRect($h, [ref]$wr)
+            $l = 0; $r = 0; $b = 0
+            if ([WinLayout.Api]::DwmGetWindowAttribute($h, 9, [ref]$fr, 16) -eq 0) {
+                $l = $fr.Left - $wr.Left; $r = $wr.Right - $fr.Right; $b = $wr.Bottom - $fr.Bottom
+            }
+            [void][WinLayout.Api]::SetWindowPos($h, [IntPtr]::Zero, ($w.Left + $half - $l), $w.Top,
+                ($w.Right - $w.Left - $half + $l + $r), ($w.Bottom - $w.Top + $b), 0x0014)
+        } finally {
+            if ($oldDpi -ne [IntPtr]::Zero) { [void][WinLayout.Api]::SetThreadDpiAwarenessContext($oldDpi) }
+        }
+    } catch {}
+}
+# <<< layout
+Set-WindowRight
 Clear-Host
 $Console  = Set-WindowLayout
 $SevenZip = $null

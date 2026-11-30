@@ -1,51 +1,39 @@
-# irm https://github.com/therepos/windows/raw/main/filesync.ps1 | iex
+# irm "https://github.com/therepos/windows/raw/main/apps/filesync.ps1?$(Get-Random)" | iex
 # Purpose: Compare two folders by file content, copy what is missing, replace older versions, remove duplicates
 # =============================================================================
-#  File Sync:
-#   1 = Compare A and B   count the files in A and B; each list can be viewed a page at a
-#                         time or saved as Report FileSync yyyyMMdd-HHmm.txt in Downloads
-#   2 = Add: A -> B       copy the files B does not have
-#   3 = Add: B -> A       copy the files A does not have
+# Usage:
+#   1 = Compare A and B   count files in A and B; view a page at a time or save a report to Downloads
+#   2 = Add: A -> B       copy files B does not have
+#   3 = Add: B -> A       copy files A does not have
 #   4 = Add: A <> B       2 and 3 together; never replaces a file
-#   5 = Replace: A -> B   same file name in the same place but newer in A: replace B's copy
-#   6 = Replace: B -> A   same file name in the same place but newer in B: replace A's copy
-#   7 = Sync              add missing files both ways, then replace every older copy
-#                         with the newer one, so A and B end up the same
-#                         (same date but different content: always left alone)
-#   8 = Duplicates  find identical files inside A or inside B, keep the oldest
-#                   copy of each and send the rest to the Recycle Bin
-#   9 = Settings    change Folder A or Folder B, and the 'filesync' shortcut,
-#                   which runs a local copy in %LOCALAPPDATA%\filesync
-#   0 = Quit        closes this window
-#  Two files are the same file when their name, size and contents (SHA-256) match,
-#  whatever folder they sit in. So a file that B keeps in a different folder is not
-#  "missing" and is never copied again. Only files whose name and size appear on the
-#  other side have their contents read, so most runs stay quick.
-#  Options 2-4 never replace a file; only Replace (5-6) and Sync (7) do,
-#  and only an older copy with a newer one, after showing the list and asking.
-#  Only Duplicates (8) deletes, and only to the Recycle Bin, after showing the list
-#  and asking. Network and mapped drives have no Recycle Bin, so there it warns
-#  that the delete is permanent and asks you to type yes. A file whose path is too
-#  long for the Recycle Bin is first moved to <folder>\~filesync-bin, then recycled.
-#  OneDrive / SharePoint folders work too; online-only files are downloaded when
-#  read or copied. Local, network and mapped drives are fine, and so are paths
-#  longer than 260 characters.
-#  One keypress picks an option (no Enter). After each action the menu comes
-#  back with the last action as the default, so Enter repeats it. Before a copy,
-#  replace or delete the first 10 files are shown; v on the y/n/v prompt shows all.
-#  Folders are asked each run and not saved (fine on a shared PC); they are
-#  kept only while this window is open. No admin, no downloads.
+#   5 = Replace: A -> B   newer in A, same name and place: replace B's copy
+#   6 = Replace: B -> A   newer in B, same name and place: replace A's copy
+#   7 = Sync              add both ways, then replace every older copy (same date, different content: left alone)
+#   8 = Duplicates        identical files inside A or B: keep the oldest, the rest to the Recycle Bin
+#   9 = Settings          Folder A, Folder B, and the 'filesync' shortcut (local copy in %LOCALAPPDATA%\filesync)
+#   0 = Quit
+#
+# Note:
+#   Same file = same name, size and SHA-256 in any folder; contents are read only for name and size matches
+#   Only Replace, Sync and Duplicates change existing files, always after listing them and asking
+#   Duplicates uses the Recycle Bin; network and mapped drives have none, so it asks you to type yes
+#   A path too long for the Recycle Bin is moved to <folder>\~filesync-bin first, then recycled
+#   Works with OneDrive and SharePoint (online-only files download), network drives, paths over 260 chars
+#   Before a change the first 10 files are shown; v at the y/n/v prompt shows all
+#   Folders are kept only while the window is open (fine on a shared PC). No admin, no downloads
 # =============================================================================
 
 $ToolDir      = Join-Path $env:LOCALAPPDATA 'filesync'
-$ScriptUrl    = 'https://github.com/therepos/windows/raw/main/filesync.ps1'
+$ScriptUrl    = 'https://github.com/therepos/windows/raw/main/apps/filesync.ps1'
 $Preview      = 10                      # lines shown before "... and N more"
 $PageSize     = 40                      # lines per page when viewing a full list
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference    = 'SilentlyContinue'
 
+# >>> say
 function Say($msg, $color = 'Gray') { Write-Host $msg -ForegroundColor $color }
+# <<< say
 
 # =====================================================================
 #  INPUT HELPERS
@@ -57,7 +45,7 @@ function Test-PathQuiet([string]$path, [string]$type = 'Any') {
     try { Test-Path -LiteralPath $path -PathType $type -ErrorAction Stop } catch { $false }
 }
 
-# One keypress picks a menu option (no Enter needed); Enter picks the default, if any
+# >>> menukey
 function Read-MenuKey([string]$Prompt, [string]$Valid, [string]$Default = '') {
     Write-Host "  $Prompt$(if ($Default) { " [$Default]" }): " -NoNewline
     while ($true) {
@@ -79,6 +67,7 @@ function Read-MenuKey([string]$Prompt, [string]$Valid, [string]$Default = '') {
         }
     }
 }
+# <<< menukey
 
 # Typed or dragged folder -> full path without a trailing slash, or $null (reason shown)
 function Resolve-Folder([string]$answer) {
@@ -103,6 +92,7 @@ function Test-Overlap([string]$a, [string]$b) {
     $a.StartsWith($b, [StringComparison]::OrdinalIgnoreCase) -or $b.StartsWith($a, [StringComparison]::OrdinalIgnoreCase)
 }
 
+# >>> downloads
 function Get-DownloadsFolder {
     $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders'
     $raw = (Get-ItemProperty -Path $key -ErrorAction SilentlyContinue).'{374DE290-123F-4565-9164-39C4925E467B}'
@@ -112,6 +102,7 @@ function Get-DownloadsFolder {
     }
     return (Join-Path $env:USERPROFILE 'Downloads')
 }
+# <<< downloads
 
 function Format-Size([long]$bytes) {
     if ($bytes -ge 1GB) { return '{0:N1} GB' -f ($bytes / 1GB) }
@@ -157,46 +148,90 @@ function Confirm-Folders([string[]]$Which = @('A', 'B')) {
     }
 }
 
-# Optional one-word shortcut: typing `filesync` in any new PowerShell window runs a local copy
-# of this script saved in %LOCALAPPDATA%\filesync (nothing is fetched from the internet)
-$ScriptFile   = $PSCommandPath
-$LocalScript  = Join-Path $ToolDir 'filesync.ps1'
-$ShortcutLine = 'function filesync { & "$env:LOCALAPPDATA\filesync\filesync.ps1" }'
-
+# >>> shortcut
+function Get-ShortcutName { [IO.Path]::GetFileNameWithoutExtension(([uri]$ScriptUrl).AbsolutePath) }
+function Get-ShortcutCopy { $n = Get-ShortcutName; Join-Path (Join-Path $env:LOCALAPPDATA $n) "$n.ps1" }
+function Get-ShortcutLine { 'function {0} {{ & "$env:LOCALAPPDATA\{0}\{0}.ps1" }}' -f (Get-ShortcutName) }
 function Test-Shortcut {
-    (Test-Path -LiteralPath $PROFILE) -and (Test-Path -LiteralPath $LocalScript) -and
-        (@(Get-Content -LiteralPath $PROFILE -ErrorAction SilentlyContinue) -contains $ShortcutLine)
+    (Test-Path -LiteralPath $PROFILE) -and (Test-Path -LiteralPath (Get-ShortcutCopy)) -and
+        (@(Get-Content -LiteralPath $PROFILE -ErrorAction SilentlyContinue) -contains (Get-ShortcutLine))
 }
-
-function Switch-Shortcut {
+# Downloads the latest script over the local copy; the copy is only replaced by a complete download
+function Save-ShortcutCopy($copy) {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $tmp = "$copy.new"
+    $raw = $ScriptUrl -replace '^https://github\.com/([^/]+/[^/]+)/raw/', 'https://raw.githubusercontent.com/$1/'
+    foreach ($url in $ScriptUrl, $raw, $ScriptUrl) {
+        try {
+            Invoke-WebRequest -Uri "${url}?$(Get-Random)" -OutFile $tmp -UseBasicParsing -ErrorAction Stop
+            if (Select-String -LiteralPath $tmp -SimpleMatch '$ScriptUrl' -Quiet) {
+                Move-Item -LiteralPath $tmp -Destination $copy -Force
+                return $true
+            }
+        } catch {}
+        Start-Sleep -Seconds 2
+    }
+    Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    return $false
+}
+function Switch-Shortcut([switch]$KeepCopy) {
+    $name = Get-ShortcutName
+    $copy = Get-ShortcutCopy
     try {
         $on = Test-Shortcut
+        # Remove any shortcut of this name, including older ones that downloaded the script each time
         if (Test-Path -LiteralPath $PROFILE) {
-            @(Get-Content -LiteralPath $PROFILE) | Where-Object { $_ -notmatch '^function filesync ' } | Set-Content -LiteralPath $PROFILE
+            @(Get-Content -LiteralPath $PROFILE) | Where-Object { $_ -notmatch "^function $name " } | Set-Content -LiteralPath $PROFILE
         }
         if ($on) {
-            Remove-Item -LiteralPath $LocalScript -Force -ErrorAction SilentlyContinue
+            if (-not $KeepCopy) {
+                # Kept in memory so a failed download on the next "on" can restore it
+                if (Test-Path -LiteralPath $copy) { $script:ShortcutKept = [IO.File]::ReadAllBytes($copy) }
+                Remove-Item -LiteralPath $copy -Force -ErrorAction SilentlyContinue
+            }
             Say "  Shortcut removed." 'Green'
             return
         }
-        New-Item -ItemType Directory -Path $ToolDir -Force | Out-Null
-        if ($ScriptFile -and (Test-Path -LiteralPath $ScriptFile)) {
-            if ($ScriptFile -ne $LocalScript) { Copy-Item -LiteralPath $ScriptFile -Destination $LocalScript -Force }
-        } else {
-            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-            Invoke-WebRequest -Uri $ScriptUrl -OutFile $LocalScript -UseBasicParsing
+        New-Item -ItemType Directory -Path (Split-Path -Path $copy -Parent) -Force | Out-Null
+        $stale = $false
+        if ($PSCommandPath -and ($PSCommandPath -ne $copy) -and (Test-Path -LiteralPath $PSCommandPath)) {
+            Copy-Item -LiteralPath $PSCommandPath -Destination $copy -Force
+        } elseif (-not (Save-ShortcutCopy $copy)) {
+            if ($script:ShortcutKept -and -not (Test-Path -LiteralPath $copy)) { [IO.File]::WriteAllBytes($copy, $script:ShortcutKept) }
+            if (-not (Test-Path -LiteralPath $copy)) { throw 'the download failed. Check the connection and try again.' }
+            $stale = $true
         }
-        Unblock-File -LiteralPath $LocalScript -ErrorAction SilentlyContinue
+        Unblock-File -LiteralPath $copy -ErrorAction SilentlyContinue
         if ((Get-ExecutionPolicy -Scope CurrentUser) -in 'Undefined', 'Restricted', 'AllSigned') {
             Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force
         }
         if (-not (Test-Path -LiteralPath $PROFILE)) { New-Item -ItemType File -Path $PROFILE -Force | Out-Null }
-        Add-Content -LiteralPath $PROFILE "`n$ShortcutLine"
-        Say "  Shortcut added. In a new PowerShell window, just type: filesync" 'Green'
+        Add-Content -LiteralPath $PROFILE "`n$(Get-ShortcutLine)"
+        Say "  Shortcut added. In a new PowerShell window, just type: $name" 'Green'
+        if ($stale) { Say "  Could not download the latest version; kept the previous copy." 'Yellow' }
     } catch {
         Say "  Could not change the shortcut: $($_.Exception.Message)" 'Red'
     }
 }
+# Settings submenu for scripts whose only setting is the shortcut; returns 'back' or 'quit'
+function Show-ShortcutSettings([switch]$KeepCopy) {
+    while ($true) {
+        $short = if (Test-Shortcut) { 'on' } else { 'off' }
+        Say ""
+        Say "  ---------------- SETTINGS -------------------" 'Cyan'
+        Say ""
+        Say ("    1  -  Shortcut '{0}'   [{1}]" -f (Get-ShortcutName), $short) 'White'
+        Say "    2  -  Back" 'White'
+        Say "    0  -  Quit" 'White'
+        Say ""
+        switch (Read-MenuKey 'Choose 0-2' '012') {
+            '1' { Switch-Shortcut -KeepCopy:$KeepCopy }
+            '2' { return 'back' }
+            '0' { return 'quit' }
+        }
+    }
+}
+# <<< shortcut
 
 function Show-Settings {
     while ($true) {
@@ -841,6 +876,67 @@ function Show-Duplicates {
 # =====================================================================
 #  MENU
 # =====================================================================
+# >>> layout
+function Set-WindowRight {
+    try {
+        if (-not ('WinLayout.Api' -as [type])) {
+            Add-Type -Namespace WinLayout -Name Api -MemberDefinition @'
+[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+[DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);
+[DllImport("user32.dll")] public static extern IntPtr MonitorFromWindow(IntPtr h, uint f);
+[DllImport("user32.dll")] public static extern bool GetMonitorInfo(IntPtr m, ref MONITORINFO mi);
+[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
+[DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint f);
+[DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int cx, int cy, uint f);
+[DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out RECT r, int s);
+[StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+[StructLayout(LayoutKind.Sequential)] public struct MONITORINFO { public int cbSize; public RECT rcMonitor; public RECT rcWork; public uint dwFlags; }
+'@
+        }
+        # Classic console: its own window. Windows Terminal: the hidden console window is owned
+        # by the Terminal window hosting this tab (it may still be opening: wait up to 3 s)
+        $h = [IntPtr]::Zero
+        # Owner first: Terminal's hidden console window still reports itself as visible
+        for ($i = 0; $i -lt 15 -and $h -eq [IntPtr]::Zero; $i++) {
+            $c = [WinLayout.Api]::GetConsoleWindow()
+            $o = if ($c -ne [IntPtr]::Zero) { [WinLayout.Api]::GetAncestor($c, 3) } else { [IntPtr]::Zero }
+            if ($o -ne [IntPtr]::Zero -and $o -ne $c -and [WinLayout.Api]::IsWindowVisible($o)) { $h = $o; break }
+            if ($c -ne [IntPtr]::Zero -and $o -eq $c -and [WinLayout.Api]::IsWindowVisible($c)) { $h = $c; break }
+            Start-Sleep -Milliseconds 200
+        }
+        if ($h -eq [IntPtr]::Zero) { return }
+        $owner = [uint32]0
+        [void][WinLayout.Api]::GetWindowThreadProcessId($h, [ref]$owner)
+        if ((Get-Process -Id $owner -ErrorAction SilentlyContinue).ProcessName -notin
+            'WindowsTerminal', 'conhost', 'OpenConsole', 'powershell', 'pwsh') { return }
+        $oldDpi = [WinLayout.Api]::SetThreadDpiAwarenessContext([IntPtr](-4))
+        try {
+            [void][WinLayout.Api]::ShowWindow($h, 9)
+            $mi = New-Object WinLayout.Api+MONITORINFO
+            $mi.cbSize = 40
+            [void][WinLayout.Api]::GetMonitorInfo([WinLayout.Api]::MonitorFromWindow($h, 2), [ref]$mi)
+            $w = $mi.rcWork
+            $half = [int][Math]::Floor(($w.Right - $w.Left) / 2)
+            # Grow by the invisible resize borders so the visible frame fills the half exactly
+            $wr = New-Object WinLayout.Api+RECT
+            $fr = New-Object WinLayout.Api+RECT
+            [void][WinLayout.Api]::GetWindowRect($h, [ref]$wr)
+            $l = 0; $r = 0; $b = 0
+            if ([WinLayout.Api]::DwmGetWindowAttribute($h, 9, [ref]$fr, 16) -eq 0) {
+                $l = $fr.Left - $wr.Left; $r = $wr.Right - $fr.Right; $b = $wr.Bottom - $fr.Bottom
+            }
+            [void][WinLayout.Api]::SetWindowPos($h, [IntPtr]::Zero, ($w.Left + $half - $l), $w.Top,
+                ($w.Right - $w.Left - $half + $l + $r), ($w.Bottom - $w.Top + $b), 0x0014)
+        } finally {
+            if ($oldDpi -ne [IntPtr]::Zero) { [void][WinLayout.Api]::SetThreadDpiAwarenessContext($oldDpi) }
+        }
+    } catch {}
+}
+# <<< layout
+Set-WindowRight
 Clear-Host
 $last = ''; $quit = $false
 while ($true) {

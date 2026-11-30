@@ -1,36 +1,21 @@
-# irm https://github.com/therepos/windows/raw/main/filemap.ps1 | iex
+# irm "https://github.com/therepos/windows/raw/main/apps/filemap.ps1?$(Get-Random)" | iex
 # Purpose: List every file in a folder and its subfolders, as a text list or a clickable Excel index
 # =============================================================================
-#  File Map:
-#   1 = List    every file (relative path, size, modified), sorted, one per line
-#               -> filemap <PC> yyyyMMdd-HHmm.txt
-#               for comparing two machines (e.g. paste both lists into an AI)
-#   2 = Index   every file with clickable links to the file and its folder
-#               -> filemap <PC> yyyyMMdd-HHmm.csv (opens in Excel)
-#               mapped drives are written as \\server\share paths so links
-#               work for anyone with access; over ~1 million files it splits
-#               into ...-a.csv, ...-b.csv, ...
+# Usage:
+#   1 = List      every file (path, size, modified), one per line -> filemap <PC> yyyyMMdd-HHmm.txt
+#   2 = Index     every file with clickable file and folder links -> filemap <PC> yyyyMMdd-HHmm.csv
+#   3 = Settings  'filemap' shortcut (runs a local copy in %LOCALAPPDATA%\filemap)
 #   0 = Quit
-#  Output: Downloads. Hidden and system files are included; folders that
-#  cannot be opened are listed at the end. Read-only: nothing is changed,
-#  no admin, no downloads.
 #
-#  If GitHub is blocked on the PC:
-#   - Copy this whole file into Notepad, Save as type "All files", name it
-#     filemap.ps1. In PowerShell, in that folder, run:
-#       powershell -ExecutionPolicy Bypass -File .\filemap.ps1
-#     (no admin; the bypass lasts for this one run only)
-#   - If that is blocked too: open PowerShell ISE, paste into a new tab, press F5.
-#   - Do not paste it into a normal PowerShell window: the lines after the
-#     menu get eaten as answers to its prompts.
-#
-#  No PowerShell at all? Plain list from Command Prompt (cmd), into Downloads:
-#     chcp 65001
-#     dir "C:\Some Folder" /s /b /a-d > "%USERPROFILE%\Downloads\filelist.txt"
-#   /s = include subfolders, /b = full paths only, /a-d = all files incl. hidden.
-#   Drop /b to also get sizes and dates (grouped per folder, harder to compare).
-#   chcp 65001 keeps non-English file names readable.
+# Note:
+#   Output: Downloads. Read-only, no admin. Hidden and system files included; unreadable folders listed last
+#   Index writes mapped drives as \\server\share so links work for others; over ~1M files it splits (-a, -b, ...)
+#   GitHub blocked: save this file as filemap.ps1, then: powershell -ExecutionPolicy Bypass -File .\filemap.ps1
+#   Or paste it into PowerShell ISE and press F5 (not a normal PowerShell window: later lines become answers)
+#   No PowerShell: chcp 65001, then dir "C:\Folder" /s /b /a-d > "%USERPROFILE%\Downloads\filelist.txt"
 # =============================================================================
+
+$ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/filemap.ps1'
 
 $ErrorActionPreference = 'Continue'
 $ProgressPreference    = 'SilentlyContinue'
@@ -38,7 +23,9 @@ $ProgressPreference    = 'SilentlyContinue'
 $Stamp   = Get-Date -Format 'yyyyMMdd-HHmm'
 $MaxRows = 1048000                      # Excel limit is 1,048,576 rows per sheet
 
+# >>> say
 function Say($msg, $color = 'Gray') { Write-Host $msg -ForegroundColor $color }
+# <<< say
 
 function Format-Size([double]$bytes) {
     if ($bytes -ge 1GB) { return '{0:N1} GB' -f ($bytes / 1GB) }
@@ -46,6 +33,7 @@ function Format-Size([double]$bytes) {
     return '{0:N0} KB' -f [Math]::Ceiling($bytes / 1KB)
 }
 
+# >>> downloads
 function Get-DownloadsFolder {
     $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders'
     $raw = (Get-ItemProperty -Path $key -ErrorAction SilentlyContinue).'{374DE290-123F-4565-9164-39C4925E467B}'
@@ -55,6 +43,116 @@ function Get-DownloadsFolder {
     }
     return (Join-Path $env:USERPROFILE 'Downloads')
 }
+# <<< downloads
+
+# >>> menukey
+function Read-MenuKey([string]$Prompt, [string]$Valid, [string]$Default = '') {
+    Write-Host "  $Prompt$(if ($Default) { " [$Default]" }): " -NoNewline
+    while ($true) {
+        try {
+            $k = [Console]::ReadKey($true)
+            $c = if ($k.Key -eq 'Enter') { $Default } else { "$($k.KeyChar)" }
+        } catch {
+            # No keyboard (input redirected): fall back to a typed line
+            $line = [Console]::ReadLine()
+            if ($null -eq $line) { throw 'No keyboard input available' }
+            $c = $line.Trim(); if (-not $c) { $c = $Default }
+        }
+        if ($c.Length -eq 1 -and $Valid.Contains($c)) {
+            Write-Host $c
+            # Swallow an Enter typed out of habit so it does not reach the next prompt
+            Start-Sleep -Milliseconds 300
+            try { while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) } } catch {}
+            return $c
+        }
+    }
+}
+# <<< menukey
+
+# >>> shortcut
+function Get-ShortcutName { [IO.Path]::GetFileNameWithoutExtension(([uri]$ScriptUrl).AbsolutePath) }
+function Get-ShortcutCopy { $n = Get-ShortcutName; Join-Path (Join-Path $env:LOCALAPPDATA $n) "$n.ps1" }
+function Get-ShortcutLine { 'function {0} {{ & "$env:LOCALAPPDATA\{0}\{0}.ps1" }}' -f (Get-ShortcutName) }
+function Test-Shortcut {
+    (Test-Path -LiteralPath $PROFILE) -and (Test-Path -LiteralPath (Get-ShortcutCopy)) -and
+        (@(Get-Content -LiteralPath $PROFILE -ErrorAction SilentlyContinue) -contains (Get-ShortcutLine))
+}
+# Downloads the latest script over the local copy; the copy is only replaced by a complete download
+function Save-ShortcutCopy($copy) {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $tmp = "$copy.new"
+    $raw = $ScriptUrl -replace '^https://github\.com/([^/]+/[^/]+)/raw/', 'https://raw.githubusercontent.com/$1/'
+    foreach ($url in $ScriptUrl, $raw, $ScriptUrl) {
+        try {
+            Invoke-WebRequest -Uri "${url}?$(Get-Random)" -OutFile $tmp -UseBasicParsing -ErrorAction Stop
+            if (Select-String -LiteralPath $tmp -SimpleMatch '$ScriptUrl' -Quiet) {
+                Move-Item -LiteralPath $tmp -Destination $copy -Force
+                return $true
+            }
+        } catch {}
+        Start-Sleep -Seconds 2
+    }
+    Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    return $false
+}
+function Switch-Shortcut([switch]$KeepCopy) {
+    $name = Get-ShortcutName
+    $copy = Get-ShortcutCopy
+    try {
+        $on = Test-Shortcut
+        # Remove any shortcut of this name, including older ones that downloaded the script each time
+        if (Test-Path -LiteralPath $PROFILE) {
+            @(Get-Content -LiteralPath $PROFILE) | Where-Object { $_ -notmatch "^function $name " } | Set-Content -LiteralPath $PROFILE
+        }
+        if ($on) {
+            if (-not $KeepCopy) {
+                # Kept in memory so a failed download on the next "on" can restore it
+                if (Test-Path -LiteralPath $copy) { $script:ShortcutKept = [IO.File]::ReadAllBytes($copy) }
+                Remove-Item -LiteralPath $copy -Force -ErrorAction SilentlyContinue
+            }
+            Say "  Shortcut removed." 'Green'
+            return
+        }
+        New-Item -ItemType Directory -Path (Split-Path -Path $copy -Parent) -Force | Out-Null
+        $stale = $false
+        if ($PSCommandPath -and ($PSCommandPath -ne $copy) -and (Test-Path -LiteralPath $PSCommandPath)) {
+            Copy-Item -LiteralPath $PSCommandPath -Destination $copy -Force
+        } elseif (-not (Save-ShortcutCopy $copy)) {
+            if ($script:ShortcutKept -and -not (Test-Path -LiteralPath $copy)) { [IO.File]::WriteAllBytes($copy, $script:ShortcutKept) }
+            if (-not (Test-Path -LiteralPath $copy)) { throw 'the download failed. Check the connection and try again.' }
+            $stale = $true
+        }
+        Unblock-File -LiteralPath $copy -ErrorAction SilentlyContinue
+        if ((Get-ExecutionPolicy -Scope CurrentUser) -in 'Undefined', 'Restricted', 'AllSigned') {
+            Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force
+        }
+        if (-not (Test-Path -LiteralPath $PROFILE)) { New-Item -ItemType File -Path $PROFILE -Force | Out-Null }
+        Add-Content -LiteralPath $PROFILE "`n$(Get-ShortcutLine)"
+        Say "  Shortcut added. In a new PowerShell window, just type: $name" 'Green'
+        if ($stale) { Say "  Could not download the latest version; kept the previous copy." 'Yellow' }
+    } catch {
+        Say "  Could not change the shortcut: $($_.Exception.Message)" 'Red'
+    }
+}
+# Settings submenu for scripts whose only setting is the shortcut; returns 'back' or 'quit'
+function Show-ShortcutSettings([switch]$KeepCopy) {
+    while ($true) {
+        $short = if (Test-Shortcut) { 'on' } else { 'off' }
+        Say ""
+        Say "  ---------------- SETTINGS -------------------" 'Cyan'
+        Say ""
+        Say ("    1  -  Shortcut '{0}'   [{1}]" -f (Get-ShortcutName), $short) 'White'
+        Say "    2  -  Back" 'White'
+        Say "    0  -  Quit" 'White'
+        Say ""
+        switch (Read-MenuKey 'Choose 0-2' '012') {
+            '1' { Switch-Shortcut -KeepCopy:$KeepCopy }
+            '2' { return 'back' }
+            '0' { return 'quit' }
+        }
+    }
+}
+# <<< shortcut
 
 function Read-TargetFolder {
     $default = Get-DownloadsFolder
@@ -304,21 +402,93 @@ function Finish([string[]]$Paths, [int]$Files, [long]$Bytes) {
 # =====================================================================
 #  MENU
 # =====================================================================
+# >>> layout
+function Set-WindowRight {
+    try {
+        if (-not ('WinLayout.Api' -as [type])) {
+            Add-Type -Namespace WinLayout -Name Api -MemberDefinition @'
+[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+[DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);
+[DllImport("user32.dll")] public static extern IntPtr MonitorFromWindow(IntPtr h, uint f);
+[DllImport("user32.dll")] public static extern bool GetMonitorInfo(IntPtr m, ref MONITORINFO mi);
+[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
+[DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint f);
+[DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int cx, int cy, uint f);
+[DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out RECT r, int s);
+[StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+[StructLayout(LayoutKind.Sequential)] public struct MONITORINFO { public int cbSize; public RECT rcMonitor; public RECT rcWork; public uint dwFlags; }
+'@
+        }
+        # Classic console: its own window. Windows Terminal: the hidden console window is owned
+        # by the Terminal window hosting this tab (it may still be opening: wait up to 3 s)
+        $h = [IntPtr]::Zero
+        # Owner first: Terminal's hidden console window still reports itself as visible
+        for ($i = 0; $i -lt 15 -and $h -eq [IntPtr]::Zero; $i++) {
+            $c = [WinLayout.Api]::GetConsoleWindow()
+            $o = if ($c -ne [IntPtr]::Zero) { [WinLayout.Api]::GetAncestor($c, 3) } else { [IntPtr]::Zero }
+            if ($o -ne [IntPtr]::Zero -and $o -ne $c -and [WinLayout.Api]::IsWindowVisible($o)) { $h = $o; break }
+            if ($c -ne [IntPtr]::Zero -and $o -eq $c -and [WinLayout.Api]::IsWindowVisible($c)) { $h = $c; break }
+            Start-Sleep -Milliseconds 200
+        }
+        if ($h -eq [IntPtr]::Zero) { return }
+        $owner = [uint32]0
+        [void][WinLayout.Api]::GetWindowThreadProcessId($h, [ref]$owner)
+        if ((Get-Process -Id $owner -ErrorAction SilentlyContinue).ProcessName -notin
+            'WindowsTerminal', 'conhost', 'OpenConsole', 'powershell', 'pwsh') { return }
+        $oldDpi = [WinLayout.Api]::SetThreadDpiAwarenessContext([IntPtr](-4))
+        try {
+            [void][WinLayout.Api]::ShowWindow($h, 9)
+            $mi = New-Object WinLayout.Api+MONITORINFO
+            $mi.cbSize = 40
+            [void][WinLayout.Api]::GetMonitorInfo([WinLayout.Api]::MonitorFromWindow($h, 2), [ref]$mi)
+            $w = $mi.rcWork
+            $half = [int][Math]::Floor(($w.Right - $w.Left) / 2)
+            # Grow by the invisible resize borders so the visible frame fills the half exactly
+            $wr = New-Object WinLayout.Api+RECT
+            $fr = New-Object WinLayout.Api+RECT
+            [void][WinLayout.Api]::GetWindowRect($h, [ref]$wr)
+            $l = 0; $r = 0; $b = 0
+            if ([WinLayout.Api]::DwmGetWindowAttribute($h, 9, [ref]$fr, 16) -eq 0) {
+                $l = $fr.Left - $wr.Left; $r = $wr.Right - $fr.Right; $b = $wr.Bottom - $fr.Bottom
+            }
+            [void][WinLayout.Api]::SetWindowPos($h, [IntPtr]::Zero, ($w.Left + $half - $l), $w.Top,
+                ($w.Right - $w.Left - $half + $l + $r), ($w.Bottom - $w.Top + $b), 0x0014)
+        } finally {
+            if ($oldDpi -ne [IntPtr]::Zero) { [void][WinLayout.Api]::SetThreadDpiAwarenessContext($oldDpi) }
+        }
+    } catch {}
+}
+# <<< layout
+Set-WindowRight
 Clear-Host
-Say ""
-Say "  =============================================" 'Cyan'
-Say "        FILE MAP" 'Cyan'
-Say "  =============================================" 'Cyan'
-Say ""
-Say "    1  -  List (text)" 'White'
-Say "    2  -  Index with links (Excel)" 'White'
-Say "    0  -  Quit" 'White'
-Say ""
-do {
-    $choice = "$(Read-Host '  Choose 0-2')".Trim()
-    if ($choice -notin '0', '1', '2') { Say "  Please type 1, 2 or 0." 'Red' }
-} until ($choice -in '0', '1', '2')
-if ($choice -eq '0') { return }
+while ($true) {
+    Say ""
+    Say "  =============================================" 'Cyan'
+    Say "        FILE MAP" 'Cyan'
+    Say "  =============================================" 'Cyan'
+    Say ""
+    Say "    1  -  List (text)" 'White'
+    Say "    2  -  Index with links (Excel)" 'White'
+    Say "    3  -  Settings" 'White'
+    Say "    0  -  Quit" 'White'
+    Say ""
+    # Typed answer, not one keypress: this script may be pasted into PowerShell ISE
+    do {
+        $choice = "$(Read-Host '  Choose 0-3')".Trim()
+        if ($choice -notin '0', '1', '2', '3') { Say "  Please type 1, 2, 3 or 0." 'Red' }
+    } until ($choice -in '0', '1', '2', '3')
+    if ($choice -eq '0') { return }
+    if ($choice -ne '3') { break }
+    try {
+        if (@(Show-ShortcutSettings) -contains 'quit') { return }
+    } catch {
+        Say "  Settings need a normal PowerShell window." 'Yellow'
+    }
+    Clear-Host
+}
 
 $Target      = Read-TargetFolder
 $DisplayRoot = Get-DisplayRoot $Target

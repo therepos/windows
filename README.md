@@ -1,26 +1,18 @@
-# windows
+## Usage
 
-One-click Windows scripts.
+Visit [therepos.github.io/windows](https://therepos.github.io/windows/) for script commands and downloads.
 
-- `.bat` / `.cmd`: download and double-click.
-- `.ps1`: run the `irm https://github.com/therepos/windows/raw/main/<name>.ps1 | iex` line from the file header in PowerShell.
-- `.py`: run with Python 3.
+## Structure
 
-## One-word shortcuts (optional)
-
-`zipper`, `filesync`: run the tool once, then Settings > Shortcut. It saves a local copy in
-`%LOCALAPPDATA%\<tool>` and runs that, so nothing is downloaded each time.
-
-`sysinfo`: paste once in PowerShell, then open a new window and type `sysinfo`:
-
-```powershell
-Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force; if (!(Test-Path $PROFILE)) { New-Item -ItemType File -Path $PROFILE -Force | Out-Null }; Add-Content $PROFILE "`nfunction sysinfo { irm https://github.com/therepos/windows/raw/main/systeminfo.ps1 | iex }"
 ```
-
-Remove them:
-
-```powershell
-(Get-Content $PROFILE) | Where-Object { $_ -notmatch '^function (zipper|sysinfo|filesync) ' } | Set-Content $PROFILE
+windows
+├── AGENTS.md               # rules for AI agents
+├── CLAUDE.md               # @AGENTS.md
+├── .github
+│   └── workflows
+├── apps                    # one script per tool, one-word names
+└── scripts
+    ├── sync-blocks.sh      # standardise scripts (say, menukey, downloads, elevate, layout, shortcut)
+    ├── lint.sh             # diagnose and repair scripts
+    └── docgen-pages.py     # build github pages
 ```
-
-Kept per Windows user, per PC.
