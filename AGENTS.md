@@ -51,7 +51,8 @@ always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Cla
 - `Clear-Host`, `Write-Banner '<TOOL NAME IN CAPS>'`, then `Write-Option '1' 'Zip'` per option (short labels; the key is a
   White block, a trailing `[value]` DarkGray), `Write-Option '0' 'Exit'` last; Exit closes the window (`[Environment]::Exit(0)`).
 - Prompt `Choose 0-N`, one keypress. Never write "press Enter"; defaults show as `[value]` or `(blank = ...)`.
-- Choosing an action clears the screen and shows `Write-Banner '<TOOL> > <Option>'` above its result. Repeated-use tools
+- One title per screen. Choosing an action clears the screen and shows `Write-Banner '<TOOL> > <Option>'` above
+  its result; the action prints no title of its own. Repeated-use tools
   then end the result with `Read-Footer` (`1 Menu`, `0 Exit`) and redraw the menu with the last choice as default
   (`Choose 0-N [1]`); navigation (Settings, Back) skips the footer. One-shot tools run once and end (only an elevated
   window may pause before closing).
