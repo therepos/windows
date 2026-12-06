@@ -6,7 +6,7 @@
 #   2 = Update now      same update, in this window
 #   3 = Open log        %LOCALAPPDATA%\appupdate\update.log
 #   4 = Settings        day and time (default Sunday 23:45); 'appupdate' shortcut (local copy in %LOCALAPPDATA%\appupdate)
-#   0 = Quit
+#   0 = Exit
 #
 # Note:
 #   Open apps are closed first (forced after 20 s), updated, then reopened as they were (minimized or tray)
@@ -32,6 +32,7 @@ try {
     if ($saved.Time) { $RunAt  = "$($saved.Time)" }
 } catch {}
 $RunMode   = ($args -contains '-Run')      # set by the scheduled task
+$script:ProgressHidden = $RunMode          # the task runs hidden: no live line
 
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -93,7 +94,7 @@ function Log($msg, $color = 'Gray') {
 
 # >>> menukey
 function Read-MenuKey([string]$Prompt, [string]$Valid, [string]$Default = '') {
-    Write-Host "  $Prompt$(if ($Default) { " [$Default]" }): " -NoNewline
+    Write-Host "  $Prompt$(if ($Default) { " [$Default]" }): " -ForegroundColor White -NoNewline
     while ($true) {
         try {
             $k = [Console]::ReadKey($true)
@@ -112,6 +113,46 @@ function Read-MenuKey([string]$Prompt, [string]$Valid, [string]$Default = '') {
             return $c
         }
     }
+}
+function Write-Banner([string]$Title) {
+    $line = '  ' + ('=' * 45)
+    Write-Host ''
+    Write-Host $line -ForegroundColor Cyan
+    Write-Host "        $Title" -ForegroundColor Cyan
+    Write-Host $line -ForegroundColor Cyan
+    Write-Host ''
+}
+# "  [ 1 ] Text   [value]": key as a White block, a trailing [value] in DarkGray; Back and Exit dimmed
+function Write-Option([string]$Key, [string]$Text) {
+    $dim = $Text -in 'Back', 'Exit'
+    Write-Host '  ' -NoNewline
+    if ($dim) { Write-Host " $Key " -BackgroundColor DarkGray -ForegroundColor White -NoNewline }
+    else      { Write-Host " $Key " -BackgroundColor White -ForegroundColor Black -NoNewline }
+    $label = $Text; $value = ''
+    if ($Text -match '^(.*?\S)(\s+\[[^\]]*\])\s*$') { $label = $Matches[1]; $value = $Matches[2] }
+    Write-Host " $label" -ForegroundColor $(if ($dim) { 'DarkGray' } else { 'White' }) -NoNewline
+    Write-Host $value -ForegroundColor DarkGray
+}
+# End of a result screen: rule, then 1 = back to the menu, 0 = exit. -Typed for PowerShell ISE.
+function Read-Footer([switch]$Typed) {
+    Write-Host ''
+    Write-Host ('  ' + ('-' * 45)) -ForegroundColor DarkGray
+    Write-Host '  ' -NoNewline
+    Write-Host ' 1 ' -BackgroundColor White -ForegroundColor Black -NoNewline
+    Write-Host ' Menu   ' -ForegroundColor White -NoNewline
+    Write-Host ' 0 ' -BackgroundColor DarkGray -ForegroundColor White -NoNewline
+    Write-Host ' Exit' -ForegroundColor DarkGray
+    Write-Host ''
+    if (-not $Typed) { return (Read-MenuKey 'Choose 0-1' '01') }
+    while ($true) {
+        $a = "$(Read-Host '  Choose 0-1')".Trim()
+        if ($a -in '0', '1') { return $a }
+    }
+}
+# Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
+function Read-Confirm([string]$Prompt) {
+    Write-Host "  $Prompt [y/N]: " -ForegroundColor Red -NoNewline
+    return ("$(Read-Host)".Trim() -in 'y', 'yes')
 }
 # <<< menukey
 
@@ -370,28 +411,31 @@ function Open-Apps($items) {
 # =====================================================================
 #  UPDATE
 # =====================================================================
-# Live line under the app being updated, like winget's own bar (window only, not the task):
-#   [solid blocks for apps done][shaded for apps left]  11 of 18   /  1:23
-# The bar is apps done out of the total; spinner and time are for the current app.
-$script:Bar = $null      # @{ Index; Total } of the app being updated
+# Live line under the app being updated: apps done out of the total; spinner and time for the current app
+# >>> progress
+$script:Progress = $null
 function Get-ConsoleWidth { try { [Math]::Max(40, [Console]::WindowWidth - 1) } catch { 79 } }
+function Format-Elapsed([TimeSpan]$Elapsed) { '{0}:{1:00}' -f [int][Math]::Floor($Elapsed.TotalMinutes), $Elapsed.Seconds }
 function Write-LiveLine([int]$Frame, [TimeSpan]$Elapsed) {
-    $width  = 30
-    $done   = [int][Math]::Floor(($script:Bar.Index - 1) * $width / [Math]::Max(1, $script:Bar.Total))
-    $frames = '|', '/', '-', '\'
-    $tail   = '  {0} of {1}   {2}  {3}:{4:00}' -f $script:Bar.Index, $script:Bar.Total, $frames[$Frame % 4],
-                [int][Math]::Floor($Elapsed.TotalMinutes), $Elapsed.Seconds
-    $pad    = [Math]::Max(0, (Get-ConsoleWidth) - 2 - $width - $tail.Length)
+    $spin = ('|', '/', '-', '\')[$Frame % 4]
+    $used = 2
     Write-Host "`r  " -NoNewline
-    Write-Host ([string][char]0x2588 * $done) -ForegroundColor Cyan -NoNewline
-    Write-Host ([string][char]0x2591 * ($width - $done)) -ForegroundColor DarkGray -NoNewline
-    Write-Host ($tail + (' ' * $pad)) -NoNewline
+    if ($script:Progress -and $script:Progress.Total) {
+        $width = 30
+        $done  = [int][Math]::Floor(($script:Progress.Index - 1) * $width / [Math]::Max(1, $script:Progress.Total))
+        Write-Host ([string][char]0x2588 * $done) -ForegroundColor Cyan -NoNewline
+        Write-Host ([string][char]0x2591 * ($width - $done)) -ForegroundColor DarkGray -NoNewline
+        $tail = '  {0} of {1}   {2}  {3}' -f $script:Progress.Index, $script:Progress.Total, $spin, (Format-Elapsed $Elapsed)
+        $used += $width
+    } else {
+        $tail = '{0}  {1}' -f $spin, (Format-Elapsed $Elapsed)
+    }
+    Write-Host ($tail + (' ' * [Math]::Max(0, (Get-ConsoleWidth) - $used - $tail.Length))) -NoNewline
 }
 function Clear-LiveLine { Write-Host ("`r" + (' ' * (Get-ConsoleWidth)) + "`r") -NoNewline }
-
 # Waits until $IsDone returns true, showing the live line meanwhile
 function Wait-WithSpinner([scriptblock]$IsDone) {
-    $live = (-not $RunMode) -and $script:Bar
+    $live = -not $script:ProgressHidden
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $n = 0
     try {
@@ -404,6 +448,50 @@ function Wait-WithSpinner([scriptblock]$IsDone) {
         if ($live) { Clear-LiveLine }
     }
 }
+# "[ OK ] <label>  m:ss" or "[FAIL] <label>  m:ss"
+function Write-StepResult([bool]$Ok, [string]$Label, [TimeSpan]$Elapsed) {
+    if ($script:ProgressHidden) { return }
+    if ($Ok) { Write-Host '  [ OK ]' -ForegroundColor Green -NoNewline } else { Write-Host '  [FAIL]' -ForegroundColor Red -NoNewline }
+    Write-Host " $Label  " -ForegroundColor White -NoNewline
+    Write-Host (Format-Elapsed $Elapsed) -ForegroundColor DarkGray
+}
+# Runs a program as one step: its label and the live line while it runs, its output appended to
+# $LogPath, then the step result; on failure its last lines and the log path. True when it exits 0.
+function Invoke-Step([string]$Label, [string]$FilePath, [string[]]$ArgumentList, [string]$LogPath) {
+    $out = [IO.Path]::GetTempFileName()
+    $err = [IO.Path]::GetTempFileName()
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $code = $null; $msg = ''
+    if (-not $script:ProgressHidden) { Write-Host "  $Label" -ForegroundColor White }
+    try {
+        $p = Start-Process -FilePath $FilePath -ArgumentList $ArgumentList -WindowStyle Hidden -PassThru `
+            -RedirectStandardOutput $out -RedirectStandardError $err -ErrorAction Stop
+        $null = $p.Handle      # keeps the exit code readable after it ends
+        Wait-WithSpinner ({ $p.HasExited }.GetNewClosure())
+        $p.WaitForExit()
+        $code = $p.ExitCode
+    } catch { $msg = $_.Exception.Message }
+    $sw.Stop()
+    $lines = @(Get-Content -LiteralPath $out, $err -ErrorAction SilentlyContinue | Where-Object { "$_".Trim() })
+    if ($msg) { $lines += $msg }
+    Remove-Item -LiteralPath $out, $err -Force -ErrorAction SilentlyContinue
+    try {
+        New-Item -ItemType Directory -Path (Split-Path -Path $LogPath -Parent) -Force | Out-Null
+        Add-Content -LiteralPath $LogPath -Value (@("==== $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  $Label") + $lines)
+    } catch {}
+    $ok = ($code -eq 0)
+    if (-not $script:ProgressHidden) {
+        # Replace the label line with the result
+        try { [Console]::SetCursorPosition(0, [Console]::CursorTop - 1); Clear-LiveLine } catch {}
+        Write-StepResult $ok $Label $sw.Elapsed
+        if (-not $ok) {
+            $lines | Select-Object -Last 10 | ForEach-Object { Write-Host "         $_" -ForegroundColor Gray }
+            Write-Host "  Full log: $LogPath" -ForegroundColor Gray
+        }
+    }
+    return $ok
+}
+# <<< progress
 
 # Runs Update-WinGetPackage in the background so the spinner can move meanwhile.
 # Always returns @{ Status; Reboot; Code; Error } and never throws.
@@ -566,11 +654,11 @@ function Invoke-Update {
         $i = 0
         foreach ($p in $pkgs) {
             $i++
-            $script:Bar = @{ Index = $i; Total = $pkgs.Count }
+            $script:Progress = @{ Index = $i; Total = $pkgs.Count }
             if (Test-Pinned $p.Id $pins) { Log "$($p.Name): pinned, skipped" 'DarkGray'; $n.skipped++; continue }
             $n[(Update-OnePackage $p $protect)]++
         }
-        $script:Bar = $null
+        $script:Progress = $null
         $summary = if ($pkgs.Count) { "$($n.ok) updated, $($n.failed) failed, $($n.skipped) skipped" } else { 'all up to date' }
         if ($script:RebootNeeded) { $summary += ', restart needed' }
         Log "==== Done: $summary ====" $(if ($n.failed) { 'Red' } else { 'Green' })
@@ -687,22 +775,24 @@ function Switch-Shortcut([switch]$KeepCopy) {
         Say "  Could not change the shortcut: $($_.Exception.Message)" 'Red'
     }
 }
-# Settings submenu for scripts whose only setting is the shortcut; returns 'back' or 'quit'
-function Show-ShortcutSettings([switch]$KeepCopy) {
+# Settings submenu for scripts whose only setting is the shortcut; returns 'back' or 'quit'.
+# $Title is the tool's banner title (e.g. 'FILE MAP').
+function Show-ShortcutSettings([string]$Title, [switch]$KeepCopy) {
     while ($true) {
         $short = if (Test-Shortcut) { 'on' } else { 'off' }
-        Say ""
-        Say "  ---------------- SETTINGS -------------------" 'Cyan'
-        Say ""
-        Say ("    1  -  Shortcut '{0}'   [{1}]" -f (Get-ShortcutName), $short) 'White'
-        Say "    2  -  Back" 'White'
-        Say "    0  -  Quit" 'White'
-        Say ""
-        switch (Read-MenuKey 'Choose 0-2' '012') {
-            '1' { Switch-Shortcut -KeepCopy:$KeepCopy }
-            '2' { return 'back' }
-            '0' { return 'quit' }
-        }
+        Clear-Host
+        Write-Banner "$Title > Settings"
+        Write-Option '1' ("Shortcut '{0}'   [{1}]" -f (Get-ShortcutName), $short)
+        Write-Option '2' 'Back'
+        Write-Option '0' 'Exit'
+        Write-Host ''
+        $k = Read-MenuKey 'Choose 0-2' '012'
+        if ($k -eq '2') { return 'back' }
+        if ($k -eq '0') { return 'quit' }
+        Clear-Host
+        Write-Banner "$Title > Settings > Shortcut"
+        Switch-Shortcut -KeepCopy:$KeepCopy
+        if ((Read-Footer) -eq '0') { return 'quit' }
     }
 }
 # <<< shortcut
@@ -726,37 +816,41 @@ function Save-Schedule {
 }
 
 function Show-Settings {
+    $labels = @{ '1' = 'Set day'; '2' = 'Set time'; '3' = 'Shortcut' }
     while ($true) {
         $short = if (Test-Shortcut) { 'on' } else { 'off' }
-        Say ""
-        Say "  ---------------- SETTINGS -------------------" 'Cyan'
-        Say ""
-        Say "    1  -  Set day                [$RunDay]" 'White'
-        Say "    2  -  Set time               [$RunAt]" 'White'
-        Say "    3  -  Shortcut 'appupdate'   [$short]" 'White'
-        Say "    4  -  Back" 'White'
-        Say "    0  -  Quit" 'White'
-        Say ""
-        switch (Read-MenuKey 'Choose 0-4' '01234') {
+        Clear-Host
+        Write-Banner 'APP UPDATE > Settings'
+        Write-Option '1' "Set day                [$RunDay]"
+        Write-Option '2' "Set time               [$RunAt]"
+        Write-Option '3' "Shortcut 'appupdate'   [$short]"
+        Write-Option '4' 'Back'
+        Write-Option '0' 'Exit'
+        Write-Host ''
+        $k = Read-MenuKey 'Choose 0-4' '01234'
+        if ($k -eq '4') { return 'back' }
+        if ($k -eq '0') { return 'quit' }
+        Clear-Host
+        Write-Banner "APP UPDATE > Settings > $($labels[$k])"
+        switch ($k) {
             '1' {
                 $in = "$(Read-Host "  Day, e.g. Sun or Sunday [$RunDay]")".Trim()
-                if (-not $in) { continue }
+                if (-not $in) { break }
                 $match = @($Days | Where-Object { $in.Length -ge 2 -and $_.StartsWith($in, 'OrdinalIgnoreCase') })
-                if ($match.Count -ne 1) { Say "  Not a day: $in" 'Red'; continue }
+                if ($match.Count -ne 1) { Say "  Not a day: $in" 'Red'; break }
                 $script:RunDay = $match[0]
                 Save-Schedule
             }
             '2' {
                 $in = "$(Read-Host "  Time, 24-hour HH:mm [$RunAt]")".Trim()
-                if (-not $in) { continue }
-                if ($in -notmatch '^([01]?\d|2[0-3]):([0-5]\d)$') { Say "  Not a time: $in (e.g. 23:45)" 'Red'; continue }
+                if (-not $in) { break }
+                if ($in -notmatch '^([01]?\d|2[0-3]):([0-5]\d)$') { Say "  Not a time: $in (e.g. 23:45)" 'Red'; break }
                 $script:RunAt = '{0:00}:{1}' -f [int]$Matches[1], $Matches[2]
                 Save-Schedule
             }
             '3' { Switch-Shortcut -KeepCopy:((Get-TaskState) -ne 'off') }
-            '4' { return 'back' }
-            '0' { return 'quit' }
         }
+        if ((Read-Footer) -eq '0') { return 'quit' }
     }
 }
 
@@ -865,19 +959,16 @@ Set-WindowRight
 Clear-Host
 Move-FromOldName
 $last = ''
+$labels = @{ '1' = 'Weekly update'; '2' = 'Update now'; '3' = 'Open log' }
 while ($true) {
     $lastRun = if (Test-Path -LiteralPath $LastFile) { (Get-Content -LiteralPath $LastFile -TotalCount 1) } else { 'never' }
-    Say ""
-    Say "  =============================================" 'Cyan'
-    Say "        APP UPDATE" 'Cyan'
-    Say "  =============================================" 'Cyan'
-    Say ""
-    Say "    1  -  Weekly update   [$(Get-TaskState)]" 'White'
-    Say "    2  -  Update now" 'White'
-    Say "    3  -  Open log        [last: $lastRun]" 'White'
-    Say "    4  -  Settings" 'White'
-    Say "    0  -  Quit" 'White'
-    Say ""
+    Write-Banner 'APP UPDATE'
+    Write-Option '1' "Weekly update   [$(Get-TaskState)]"
+    Write-Option '2' 'Update now'
+    Write-Option '3' "Open log        [last: $lastRun]"
+    Write-Option '4' 'Settings'
+    Write-Option '0' 'Exit'
+    Write-Host ''
     $choice = Read-MenuKey 'Choose 0-4' '01234' $last
     if ($choice -eq '0') { break }
     if ($choice -eq '4') {
@@ -885,17 +976,20 @@ while ($true) {
         Clear-Host
         continue
     }
-    Say ""
+    Clear-Host
+    Write-Banner "APP UPDATE > $($labels[$choice])"
     try {
         switch ($choice) {
             '1' { if ((Get-TaskState) -eq 'off') { Enable-WeeklyTask } else { Disable-WeeklyTask } }
             '2' { Invoke-Update }
-            '3' { if (Test-Path -LiteralPath $LogFile) { Start-Process notepad.exe -ArgumentList "`"$LogFile`"" } else { Say '  No log yet.' 'Yellow' } }
+            '3' { if (Test-Path -LiteralPath $LogFile) { Start-Process notepad.exe -ArgumentList "`"$LogFile`""; Say '  Log opened in Notepad.' 'Green' } else { Say '  No log yet.' 'Yellow' } }
         }
     } catch {
         Say "  Error: $($_.Exception.Message)" 'Red'
     }
     if ($choice -ne '3') { $last = $choice }
+    if ((Read-Footer) -eq '0') { break }
+    Clear-Host
 }
-# Quit closes this window, not just the menu
+# Exit closes this window, not just the menu
 [Environment]::Exit(0)
