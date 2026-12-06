@@ -5,7 +5,7 @@
 #   1 = List      every file (path, size, modified), one per line -> filemap <PC> yyyyMMdd-HHmm.txt
 #   2 = Index     every file with clickable file and folder links -> filemap <PC> yyyyMMdd-HHmm.csv
 #   3 = Settings  'filemap' shortcut (runs a local copy in %LOCALAPPDATA%\filemap)
-#   0 = Quit
+#   0 = Exit
 #
 # Note:
 #   Output: Downloads. Read-only, no admin. Hidden and system files included; unreadable folders listed last
@@ -47,7 +47,7 @@ function Get-DownloadsFolder {
 
 # >>> menukey
 function Read-MenuKey([string]$Prompt, [string]$Valid, [string]$Default = '') {
-    Write-Host "  $Prompt$(if ($Default) { " [$Default]" }): " -NoNewline
+    Write-Host "  $Prompt$(if ($Default) { " [$Default]" }): " -ForegroundColor White -NoNewline
     while ($true) {
         try {
             $k = [Console]::ReadKey($true)
@@ -66,6 +66,46 @@ function Read-MenuKey([string]$Prompt, [string]$Valid, [string]$Default = '') {
             return $c
         }
     }
+}
+function Write-Banner([string]$Title) {
+    $line = '  ' + ('=' * 45)
+    Write-Host ''
+    Write-Host $line -ForegroundColor Cyan
+    Write-Host "        $Title" -ForegroundColor Cyan
+    Write-Host $line -ForegroundColor Cyan
+    Write-Host ''
+}
+# "  [ 1 ] Text   [value]": key as a White block, a trailing [value] in DarkGray; Back and Exit dimmed
+function Write-Option([string]$Key, [string]$Text) {
+    $dim = $Text -in 'Back', 'Exit'
+    Write-Host '  ' -NoNewline
+    if ($dim) { Write-Host " $Key " -BackgroundColor DarkGray -ForegroundColor White -NoNewline }
+    else      { Write-Host " $Key " -BackgroundColor White -ForegroundColor Black -NoNewline }
+    $label = $Text; $value = ''
+    if ($Text -match '^(.*?\S)(\s+\[[^\]]*\])\s*$') { $label = $Matches[1]; $value = $Matches[2] }
+    Write-Host " $label" -ForegroundColor $(if ($dim) { 'DarkGray' } else { 'White' }) -NoNewline
+    Write-Host $value -ForegroundColor DarkGray
+}
+# End of a result screen: rule, then 1 = back to the menu, 0 = exit. -Typed for PowerShell ISE.
+function Read-Footer([switch]$Typed) {
+    Write-Host ''
+    Write-Host ('  ' + ('-' * 45)) -ForegroundColor DarkGray
+    Write-Host '  ' -NoNewline
+    Write-Host ' 1 ' -BackgroundColor White -ForegroundColor Black -NoNewline
+    Write-Host ' Menu   ' -ForegroundColor White -NoNewline
+    Write-Host ' 0 ' -BackgroundColor DarkGray -ForegroundColor White -NoNewline
+    Write-Host ' Exit' -ForegroundColor DarkGray
+    Write-Host ''
+    if (-not $Typed) { return (Read-MenuKey 'Choose 0-1' '01') }
+    while ($true) {
+        $a = "$(Read-Host '  Choose 0-1')".Trim()
+        if ($a -in '0', '1') { return $a }
+    }
+}
+# Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
+function Read-Confirm([string]$Prompt) {
+    Write-Host "  $Prompt [y/N]: " -ForegroundColor Red -NoNewline
+    return ("$(Read-Host)".Trim() -in 'y', 'yes')
 }
 # <<< menukey
 
@@ -134,22 +174,24 @@ function Switch-Shortcut([switch]$KeepCopy) {
         Say "  Could not change the shortcut: $($_.Exception.Message)" 'Red'
     }
 }
-# Settings submenu for scripts whose only setting is the shortcut; returns 'back' or 'quit'
-function Show-ShortcutSettings([switch]$KeepCopy) {
+# Settings submenu for scripts whose only setting is the shortcut; returns 'back' or 'quit'.
+# $Title is the tool's banner title (e.g. 'FILE MAP').
+function Show-ShortcutSettings([string]$Title, [switch]$KeepCopy) {
     while ($true) {
         $short = if (Test-Shortcut) { 'on' } else { 'off' }
-        Say ""
-        Say "  ---------------- SETTINGS -------------------" 'Cyan'
-        Say ""
-        Say ("    1  -  Shortcut '{0}'   [{1}]" -f (Get-ShortcutName), $short) 'White'
-        Say "    2  -  Back" 'White'
-        Say "    0  -  Quit" 'White'
-        Say ""
-        switch (Read-MenuKey 'Choose 0-2' '012') {
-            '1' { Switch-Shortcut -KeepCopy:$KeepCopy }
-            '2' { return 'back' }
-            '0' { return 'quit' }
-        }
+        Clear-Host
+        Write-Banner "$Title > Settings"
+        Write-Option '1' ("Shortcut '{0}'   [{1}]" -f (Get-ShortcutName), $short)
+        Write-Option '2' 'Back'
+        Write-Option '0' 'Exit'
+        Write-Host ''
+        $k = Read-MenuKey 'Choose 0-2' '012'
+        if ($k -eq '2') { return 'back' }
+        if ($k -eq '0') { return 'quit' }
+        Clear-Host
+        Write-Banner "$Title > Settings > Shortcut"
+        Switch-Shortcut -KeepCopy:$KeepCopy
+        if ((Read-Footer) -eq '0') { return 'quit' }
     }
 }
 # <<< shortcut
@@ -464,17 +506,14 @@ function Set-WindowRight {
 # <<< layout
 Set-WindowRight
 Clear-Host
+$labels = @{ '1' = 'List (text)'; '2' = 'Index with links (Excel)' }
 while ($true) {
-    Say ""
-    Say "  =============================================" 'Cyan'
-    Say "        FILE MAP" 'Cyan'
-    Say "  =============================================" 'Cyan'
-    Say ""
-    Say "    1  -  List (text)" 'White'
-    Say "    2  -  Index with links (Excel)" 'White'
-    Say "    3  -  Settings" 'White'
-    Say "    0  -  Quit" 'White'
-    Say ""
+    Write-Banner 'FILE MAP'
+    Write-Option '1' 'List (text)'
+    Write-Option '2' 'Index with links (Excel)'
+    Write-Option '3' 'Settings'
+    Write-Option '0' 'Exit'
+    Write-Host ''
     # Typed answer, not one keypress: this script may be pasted into PowerShell ISE
     do {
         $choice = "$(Read-Host '  Choose 0-3')".Trim()
@@ -483,13 +522,15 @@ while ($true) {
     if ($choice -eq '0') { return }
     if ($choice -ne '3') { break }
     try {
-        if (@(Show-ShortcutSettings) -contains 'quit') { return }
+        if (@(Show-ShortcutSettings 'FILE MAP') -contains 'quit') { return }
     } catch {
         Say "  Settings need a normal PowerShell window." 'Yellow'
     }
     Clear-Host
 }
 
+Clear-Host
+Write-Banner "FILE MAP > $($labels[$choice])"
 $Target      = Read-TargetFolder
 $DisplayRoot = Get-DisplayRoot $Target
 $WalkRoot    = Get-WalkRoot $Target
