@@ -11,7 +11,7 @@
 #   7 = Sync              add both ways, then replace every older copy (same date, different content: left alone)
 #   8 = Duplicates        identical files inside A or B: keep the oldest, the rest to the Recycle Bin
 #   9 = Settings          Folder A, Folder B, and the 'filesync' shortcut (local copy in %LOCALAPPDATA%\filesync)
-#   0 = Quit
+#   0 = Exit
 #
 # Note:
 #   Same file = same name, size and SHA-256 in any folder; contents are read only for name and size matches
@@ -47,7 +47,7 @@ function Test-PathQuiet([string]$path, [string]$type = 'Any') {
 
 # >>> menukey
 function Read-MenuKey([string]$Prompt, [string]$Valid, [string]$Default = '') {
-    Write-Host "  $Prompt$(if ($Default) { " [$Default]" }): " -NoNewline
+    Write-Host "  $Prompt$(if ($Default) { " [$Default]" }): " -ForegroundColor White -NoNewline
     while ($true) {
         try {
             $k = [Console]::ReadKey($true)
@@ -66,6 +66,46 @@ function Read-MenuKey([string]$Prompt, [string]$Valid, [string]$Default = '') {
             return $c
         }
     }
+}
+function Write-Banner([string]$Title) {
+    $line = '  ' + ('=' * 45)
+    Write-Host ''
+    Write-Host $line -ForegroundColor Cyan
+    Write-Host "        $Title" -ForegroundColor Cyan
+    Write-Host $line -ForegroundColor Cyan
+    Write-Host ''
+}
+# "  [ 1 ] Text   [value]": key as a White block, a trailing [value] in DarkGray; Back and Exit dimmed
+function Write-Option([string]$Key, [string]$Text) {
+    $dim = $Text -in 'Back', 'Exit'
+    Write-Host '  ' -NoNewline
+    if ($dim) { Write-Host " $Key " -BackgroundColor DarkGray -ForegroundColor White -NoNewline }
+    else      { Write-Host " $Key " -BackgroundColor White -ForegroundColor Black -NoNewline }
+    $label = $Text; $value = ''
+    if ($Text -match '^(.*?\S)(\s+\[[^\]]*\])\s*$') { $label = $Matches[1]; $value = $Matches[2] }
+    Write-Host " $label" -ForegroundColor $(if ($dim) { 'DarkGray' } else { 'White' }) -NoNewline
+    Write-Host $value -ForegroundColor DarkGray
+}
+# End of a result screen: rule, then 1 = back to the menu, 0 = exit. -Typed for PowerShell ISE.
+function Read-Footer([switch]$Typed) {
+    Write-Host ''
+    Write-Host ('  ' + ('-' * 45)) -ForegroundColor DarkGray
+    Write-Host '  ' -NoNewline
+    Write-Host ' 1 ' -BackgroundColor White -ForegroundColor Black -NoNewline
+    Write-Host ' Menu   ' -ForegroundColor White -NoNewline
+    Write-Host ' 0 ' -BackgroundColor DarkGray -ForegroundColor White -NoNewline
+    Write-Host ' Exit' -ForegroundColor DarkGray
+    Write-Host ''
+    if (-not $Typed) { return (Read-MenuKey 'Choose 0-1' '01') }
+    while ($true) {
+        $a = "$(Read-Host '  Choose 0-1')".Trim()
+        if ($a -in '0', '1') { return $a }
+    }
+}
+# Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
+function Read-Confirm([string]$Prompt) {
+    Write-Host "  $Prompt [y/N]: " -ForegroundColor Red -NoNewline
+    return ("$(Read-Host)".Trim() -in 'y', 'yes')
 }
 # <<< menukey
 
@@ -213,47 +253,53 @@ function Switch-Shortcut([switch]$KeepCopy) {
         Say "  Could not change the shortcut: $($_.Exception.Message)" 'Red'
     }
 }
-# Settings submenu for scripts whose only setting is the shortcut; returns 'back' or 'quit'
-function Show-ShortcutSettings([switch]$KeepCopy) {
+# Settings submenu for scripts whose only setting is the shortcut; returns 'back' or 'quit'.
+# $Title is the tool's banner title (e.g. 'FILE MAP').
+function Show-ShortcutSettings([string]$Title, [switch]$KeepCopy) {
     while ($true) {
         $short = if (Test-Shortcut) { 'on' } else { 'off' }
-        Say ""
-        Say "  ---------------- SETTINGS -------------------" 'Cyan'
-        Say ""
-        Say ("    1  -  Shortcut '{0}'   [{1}]" -f (Get-ShortcutName), $short) 'White'
-        Say "    2  -  Back" 'White'
-        Say "    0  -  Quit" 'White'
-        Say ""
-        switch (Read-MenuKey 'Choose 0-2' '012') {
-            '1' { Switch-Shortcut -KeepCopy:$KeepCopy }
-            '2' { return 'back' }
-            '0' { return 'quit' }
-        }
+        Clear-Host
+        Write-Banner "$Title > Settings"
+        Write-Option '1' ("Shortcut '{0}'   [{1}]" -f (Get-ShortcutName), $short)
+        Write-Option '2' 'Back'
+        Write-Option '0' 'Exit'
+        Write-Host ''
+        $k = Read-MenuKey 'Choose 0-2' '012'
+        if ($k -eq '2') { return 'back' }
+        if ($k -eq '0') { return 'quit' }
+        Clear-Host
+        Write-Banner "$Title > Settings > Shortcut"
+        Switch-Shortcut -KeepCopy:$KeepCopy
+        if ((Read-Footer) -eq '0') { return 'quit' }
     }
 }
 # <<< shortcut
 
 function Show-Settings {
+    $labels = @{ '1' = 'Set Folder A'; '2' = 'Set Folder B'; '3' = 'Shortcut' }
     while ($true) {
         $a     = if ($Settings.FolderA) { $Settings.FolderA } else { 'not set' }
         $b     = if ($Settings.FolderB) { $Settings.FolderB } else { 'not set' }
         $short = if (Test-Shortcut) { 'on' } else { 'off' }
-        Say ""
-        Say "  ---------------- SETTINGS -------------------" 'Cyan'
-        Say ""
-        Say "    1  -  Set Folder A           [$a]" 'White'
-        Say "    2  -  Set Folder B           [$b]" 'White'
-        Say "    3  -  Shortcut 'filesync'    [$short]" 'White'
-        Say "    4  -  Back" 'White'
-        Say "    0  -  Quit" 'White'
-        Say ""
-        switch (Read-MenuKey 'Choose 0-4' '01234') {
+        Clear-Host
+        Write-Banner 'FILE SYNC > Settings'
+        Write-Option '1' "Set Folder A           [$a]"
+        Write-Option '2' "Set Folder B           [$b]"
+        Write-Option '3' "Shortcut 'filesync'    [$short]"
+        Write-Option '4' 'Back'
+        Write-Option '0' 'Exit'
+        Write-Host ''
+        $k = Read-MenuKey 'Choose 0-4' '01234'
+        if ($k -eq '4') { return 'back' }
+        if ($k -eq '0') { return 'quit' }
+        Clear-Host
+        Write-Banner "FILE SYNC > Settings > $($labels[$k])"
+        switch ($k) {
             '1' { Set-FolderSetting 'A' }
             '2' { Set-FolderSetting 'B' }
             '3' { Switch-Shortcut }
-            '4' { return 'back' }
-            '0' { return 'quit' }
         }
+        if ((Read-Footer) -eq '0') { return 'quit' }
     }
 }
 
@@ -513,12 +559,19 @@ function Show-Page([string]$title, [string[]]$items) {
     }
 }
 
-# y/n question that also accepts v to view the full list first
-function Confirm-Action([string]$Prompt, [string]$Title, [string[]]$Items) {
+# y/n question that also accepts v to view the full list first.
+# -Critical (replaces or removes files): typed and confirmed with Enter, in red; blank is no.
+function Confirm-Action([string]$Prompt, [string]$Title, [string[]]$Items, [switch]$Critical) {
     while ($true) {
-        $k = Read-MenuKey "$Prompt y/n/v" 'ynvYNV'
-        if ($k -in 'v', 'V') { Show-Page $Title $Items; Say ""; continue }
-        return ($k -in 'y', 'Y')
+        if ($Critical) {
+            Write-Host "  $Prompt [y/N, v = view list]: " -ForegroundColor Red -NoNewline
+            $k = "$(Read-Host)".Trim().ToLower()
+            if ($k -eq 'yes') { $k = 'y' }
+        } else {
+            $k = (Read-MenuKey "$Prompt y/n/v" 'ynvYNV').ToLower()
+        }
+        if ($k -eq 'v') { Show-Page $Title $Items; Say ""; continue }
+        return ($k -eq 'y')
     }
 }
 
@@ -576,13 +629,14 @@ function Invoke-Compare {
         Say "  A: $($c.A.Map.Count) file(s)    B: $($c.B.Map.Count) file(s)" 'White'
         if (-not $c.MissingA.Count -and -not $c.MissingB.Count -and -not $c.Different.Count) { Say "  A and B have the same files." 'Green' }
         Say ""
-        Say "    1  -  Missing from B (only in A)      $($c.MissingB.Count.ToString().PadLeft(6))" 'White'
-        Say "    2  -  Missing from A (only in B)      $($c.MissingA.Count.ToString().PadLeft(6))" 'White'
-        Say "    3  -  Same file, different place      $($c.Elsewhere.Count.ToString().PadLeft(6))" 'White'
-        Say "    4  -  In both but different           $($c.Different.Count.ToString().PadLeft(6))" 'White'
-        Say "    5  -  Save report to Downloads" 'White'
-        Say "    6  -  Back" 'White'
-        Say "    0  -  Quit" 'White'
+        Write-Option '1' "Missing from B (only in A)      $($c.MissingB.Count.ToString().PadLeft(6))"
+        Write-Option '2' "Missing from A (only in B)      $($c.MissingA.Count.ToString().PadLeft(6))"
+        Write-Option '3' "Same file, different place      $($c.Elsewhere.Count.ToString().PadLeft(6))"
+        Write-Option '4' "In both but different           $($c.Different.Count.ToString().PadLeft(6))"
+        Write-Option '5' 'Save report to Downloads'
+        Write-Option '6' 'Back'
+        Write-Option '0' 'Exit'
+        Write-Host ''
         $k = Read-MenuKey 'Choose 0-6' '0123456'
         switch ($k) {
             '1' { Show-Page $sections[0].Title $sections[0].Items }
@@ -682,7 +736,7 @@ function Invoke-Update([bool]$AtoB, [bool]$BtoA, $c = $null) {
     $lines = Format-Different $todo
     Show-List $title $lines 'Cyan'
     Say ""
-    if (-not (Confirm-Action "Replace $($todo.Count) older file(s)?" $title $lines)) { Say "  Skipped." 'Yellow'; return }
+    if (-not (Confirm-Action "Replace $($todo.Count) older file(s)?" $title $lines -Critical)) { Say "  Skipped." 'Yellow'; return }
 
     $done = 0; $n = 0
     $failed = New-Object System.Collections.Generic.List[string]
@@ -805,7 +859,7 @@ function Invoke-Duplicates([string]$Which) {
 
     $bin = Test-RecycleBin $root
     if ($bin) {
-        if (-not (Confirm-Action "Send $($todo.Count) file(s) to the Recycle Bin?" $title $lines)) { Say "  Skipped." 'Yellow'; return }
+        if (-not (Confirm-Action "Send $($todo.Count) file(s) to the Recycle Bin?" $title $lines -Critical)) { Say "  Skipped." 'Yellow'; return }
     } else {
         if ((Read-MenuKey 'View the full list first? y/n' 'ynYN') -in 'y', 'Y') { Show-Page $title $lines; Say "" }
         Say "  NO RECYCLE BIN ON THIS DRIVE - DELETING HERE IS PERMANENT AND CANNOT BE UNDONE." 'Red'
@@ -855,16 +909,14 @@ function Invoke-Duplicates([string]$Which) {
 function Show-Duplicates {
     $a = if ($Settings.FolderA) { $Settings.FolderA } else { 'not set' }
     $b = if ($Settings.FolderB) { $Settings.FolderB } else { 'not set' }
-    Say ""
-    Say "  ---------------- DUPLICATES -----------------" 'Cyan'
     Say "    A  $a" 'DarkGray'
     Say "    B  $b" 'DarkGray'
     Say ""
-    Say "    1  -  Find in A" 'White'
-    Say "    2  -  Find in B" 'White'
-    Say "    3  -  Back" 'White'
-    Say "    0  -  Quit" 'White'
-    Say ""
+    Write-Option '1' 'Find in A'
+    Write-Option '2' 'Find in B'
+    Write-Option '3' 'Back'
+    Write-Option '0' 'Exit'
+    Write-Host ''
     switch (Read-MenuKey 'Choose 0-3' '0123') {
         '1' { Invoke-Duplicates 'A' }
         '2' { Invoke-Duplicates 'B' }
@@ -938,23 +990,22 @@ function Set-WindowRight {
 # <<< layout
 Set-WindowRight
 Clear-Host
-$last = ''; $quit = $false
+$last = ''
+$labels = @{ '1' = 'Compare A and B'; '2' = 'Add: A -> B'; '3' = 'Add: B -> A'; '4' = 'Add: A <> B'
+             '5' = 'Replace: A -> B'; '6' = 'Replace: B -> A'; '7' = 'Sync'; '8' = 'Duplicates' }
 while ($true) {
-    Say ""
-    Say "  =============================================" 'Cyan'
-    Say "        FILE SYNC" 'Cyan'
-    Say "  =============================================" 'Cyan'
-    Say ""
-    Say "    1  -  Compare A and B" 'White'
-    Say "    2  -  Add: A -> B" 'White'
-    Say "    3  -  Add: B -> A" 'White'
-    Say "    4  -  Add: A <> B" 'White'
-    Say "    5  -  Replace: A -> B" 'White'
-    Say "    6  -  Replace: B -> A" 'White'
-    Say "    7  -  Sync" 'White'
-    Say "    8  -  Duplicates" 'White'
-    Say "    9  -  Settings" 'White'
-    Say "    0  -  Quit" 'White'
+    Write-Banner 'FILE SYNC'
+    Write-Option '1' 'Compare A and B'
+    Write-Option '2' 'Add: A -> B'
+    Write-Option '3' 'Add: B -> A'
+    Write-Option '4' 'Add: A <> B'
+    Write-Option '5' 'Replace: A -> B'
+    Write-Option '6' 'Replace: B -> A'
+    Write-Option '7' 'Sync'
+    Write-Option '8' 'Duplicates'
+    Write-Option '9' 'Settings'
+    Write-Option '0' 'Exit'
+    Write-Host ''
     $choice = Read-MenuKey 'Choose 0-9' '0123456789' $last
     if ($choice -eq '0') { break }
     if ($choice -eq '9') {
@@ -962,25 +1013,30 @@ while ($true) {
         Clear-Host
         continue
     }
+    Clear-Host
+    Write-Banner "FILE SYNC > $($labels[$choice])"
+    $nav = @()
     try {
         switch ($choice) {
-            '1' { Confirm-Folders; if (@(Invoke-Compare) -contains 'quit') { $quit = $true } }
+            '1' { Confirm-Folders; $nav = @(Invoke-Compare) }
             '2' { Confirm-Folders; Invoke-Sync $true  $false }
             '3' { Confirm-Folders; Invoke-Sync $false $true }
             '4' { Confirm-Folders; Invoke-Sync $true  $true }
             '5' { Confirm-Folders; Invoke-Update $true  $false }
             '6' { Confirm-Folders; Invoke-Update $false $true }
             '7' { Confirm-Folders; Invoke-FullSync }
-            '8' { if (@(Show-Duplicates) -contains 'quit') { $quit = $true } }
+            '8' { $nav = @(Show-Duplicates) }
         }
     } catch {
         Say "  FAILED: $($_.Exception.Message)  (line $($_.InvocationInfo.ScriptLineNumber))" 'Red'
         Say "  $($_.Exception.GetType().FullName)" 'DarkGray'
         Say "  $($_.ScriptStackTrace -replace "`r?`n", "`n  ")" 'DarkGray'
     }
-    if ($quit) { break }
+    if ($nav -contains 'quit') { break }
     $last = $choice
-    Say ""
+    # Back from a submenu returns straight to this menu; any other result ends with the footer
+    if ($nav -notcontains 'back' -and (Read-Footer) -eq '0') { break }
+    Clear-Host
 }
-# Quit closes this window, not just the menu (errors above skip this and leave it open)
+# Exit closes this window, not just the menu (errors above skip this and leave it open)
 [Environment]::Exit(0)

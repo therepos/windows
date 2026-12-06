@@ -57,6 +57,8 @@ BFENCE=':: =====================================================================
 errors=0
 bad() { printf '[FAIL] %s: %s\n' "$1" "$2"; errors=$((errors + 1)); }
 line() { sed -n "${2}p" "$1" | tr -d '\r'; }
+# The script's own lines: shared blocks left out
+own() { tr -d '\r' < "$1" | sed '/^# >>> /,/^# <<< /d'; }
 
 # --- Safe fixes --------------------------------------------------------------
 if (( FIX )); then
@@ -108,7 +110,7 @@ for f in "${FILES[@]}"; do
         [[ "$l1" == "$(bootstrap "$f")" ]] || bad "$f" "bootstrap (line 1) is wrong (scripts/lint.sh --fix)"
         { grep -q '^# >>> layout$' "$f" && grep -q '^Set-WindowRight$' "$f"; } \
             || bad "$f" "needs the layout block and a top-level 'Set-WindowRight' call before the first screen"
-        if grep -q "Choose 0-" "$f"; then
+        if grep -q "Choose 0-" <<<"$(own "$f")"; then
             { grep -q '^# >>> shortcut$' "$f" && grep -Eq 'Show-ShortcutSettings|Switch-Shortcut' "$f"; } \
                 || bad "$f" "a script with a menu needs the shortcut block and Settings > Shortcut"
         fi
@@ -117,6 +119,18 @@ for f in "${FILES[@]}"; do
     fi
     [[ "$(line "$f" 2)" == "# Purpose: "* ]] || bad "$f" "line 2 must be '# Purpose: ...'"
     header_ok "$f" "$FENCE" 3
+    # Menus: key blocks via Write-Option, 0 is Exit, repeated-use menus end each result with Read-Footer
+    o="$(own "$f")"
+    grep -Eq 'Say \(?"    [0-9]  -  ' <<<"$o" && bad "$f" "menu options use Write-Option '<key>' '<text>' (menukey block)"
+    grep -Eq '(0  -  |0 = |Write-Option .0. .)Quit' "$f" && bad "$f" "option 0 is 'Exit', not 'Quit'"
+    if grep -Eq "Read-MenuKey 'Choose 0-[0-9]+' '[0-9]+' \\\$last" <<<"$o" && ! grep -q 'Read-Footer' <<<"$o"; then
+        bad "$f" "a menu that returns after each result must end the result with Read-Footer"
+    fi
+    for b in menukey:'Write-Option|Write-Banner|Read-Footer|Read-Confirm|Read-MenuKey' progress:'Invoke-Step|Wait-WithSpinner|Write-LiveLine'; do
+        if grep -Eq "(^|[^-])(${b#*:})\\b" <<<"$o" && ! grep -q "^# >>> ${b%%:*}$" "$f"; then
+            bad "$f" "uses the ${b%%:*} block's functions without its markers"
+        fi
+    done
     LC_ALL=C grep -q '[^[:print:][:space:]]' "$f" && bad "$f" "non-ASCII characters (Windows PowerShell 5.1 misreads them)"
 done
 if (( ${#PS[@]} )); then

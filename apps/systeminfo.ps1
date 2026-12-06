@@ -7,7 +7,7 @@
 #   3 = Both
 #   4 = Lag check       3-5 minutes; samples CPU, memory, disk and processes, times real actions
 #   5 = Settings        'systeminfo' shortcut (runs a local copy in %LOCALAPPDATA%\systeminfo)
-#   0 = Quit
+#   0 = Exit
 #
 # Note:
 #   Needs admin (asks once)
@@ -88,7 +88,7 @@ function Say($msg, $color = 'Gray') { Write-Host $msg -ForegroundColor $color }
 
 # >>> menukey
 function Read-MenuKey([string]$Prompt, [string]$Valid, [string]$Default = '') {
-    Write-Host "  $Prompt$(if ($Default) { " [$Default]" }): " -NoNewline
+    Write-Host "  $Prompt$(if ($Default) { " [$Default]" }): " -ForegroundColor White -NoNewline
     while ($true) {
         try {
             $k = [Console]::ReadKey($true)
@@ -108,6 +108,46 @@ function Read-MenuKey([string]$Prompt, [string]$Valid, [string]$Default = '') {
         }
     }
 }
+function Write-Banner([string]$Title) {
+    $line = '  ' + ('=' * 45)
+    Write-Host ''
+    Write-Host $line -ForegroundColor Cyan
+    Write-Host "        $Title" -ForegroundColor Cyan
+    Write-Host $line -ForegroundColor Cyan
+    Write-Host ''
+}
+# "  [ 1 ] Text   [value]": key as a White block, a trailing [value] in DarkGray; Back and Exit dimmed
+function Write-Option([string]$Key, [string]$Text) {
+    $dim = $Text -in 'Back', 'Exit'
+    Write-Host '  ' -NoNewline
+    if ($dim) { Write-Host " $Key " -BackgroundColor DarkGray -ForegroundColor White -NoNewline }
+    else      { Write-Host " $Key " -BackgroundColor White -ForegroundColor Black -NoNewline }
+    $label = $Text; $value = ''
+    if ($Text -match '^(.*?\S)(\s+\[[^\]]*\])\s*$') { $label = $Matches[1]; $value = $Matches[2] }
+    Write-Host " $label" -ForegroundColor $(if ($dim) { 'DarkGray' } else { 'White' }) -NoNewline
+    Write-Host $value -ForegroundColor DarkGray
+}
+# End of a result screen: rule, then 1 = back to the menu, 0 = exit. -Typed for PowerShell ISE.
+function Read-Footer([switch]$Typed) {
+    Write-Host ''
+    Write-Host ('  ' + ('-' * 45)) -ForegroundColor DarkGray
+    Write-Host '  ' -NoNewline
+    Write-Host ' 1 ' -BackgroundColor White -ForegroundColor Black -NoNewline
+    Write-Host ' Menu   ' -ForegroundColor White -NoNewline
+    Write-Host ' 0 ' -BackgroundColor DarkGray -ForegroundColor White -NoNewline
+    Write-Host ' Exit' -ForegroundColor DarkGray
+    Write-Host ''
+    if (-not $Typed) { return (Read-MenuKey 'Choose 0-1' '01') }
+    while ($true) {
+        $a = "$(Read-Host '  Choose 0-1')".Trim()
+        if ($a -in '0', '1') { return $a }
+    }
+}
+# Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
+function Read-Confirm([string]$Prompt) {
+    Write-Host "  $Prompt [y/N]: " -ForegroundColor Red -NoNewline
+    return ("$(Read-Host)".Trim() -in 'y', 'yes')
+}
 # <<< menukey
 
 # >>> downloads
@@ -121,6 +161,87 @@ function Get-DownloadsFolder {
     return (Join-Path $env:USERPROFILE 'Downloads')
 }
 # <<< downloads
+
+# >>> progress
+$script:Progress = $null
+function Get-ConsoleWidth { try { [Math]::Max(40, [Console]::WindowWidth - 1) } catch { 79 } }
+function Format-Elapsed([TimeSpan]$Elapsed) { '{0}:{1:00}' -f [int][Math]::Floor($Elapsed.TotalMinutes), $Elapsed.Seconds }
+function Write-LiveLine([int]$Frame, [TimeSpan]$Elapsed) {
+    $spin = ('|', '/', '-', '\')[$Frame % 4]
+    $used = 2
+    Write-Host "`r  " -NoNewline
+    if ($script:Progress -and $script:Progress.Total) {
+        $width = 30
+        $done  = [int][Math]::Floor(($script:Progress.Index - 1) * $width / [Math]::Max(1, $script:Progress.Total))
+        Write-Host ([string][char]0x2588 * $done) -ForegroundColor Cyan -NoNewline
+        Write-Host ([string][char]0x2591 * ($width - $done)) -ForegroundColor DarkGray -NoNewline
+        $tail = '  {0} of {1}   {2}  {3}' -f $script:Progress.Index, $script:Progress.Total, $spin, (Format-Elapsed $Elapsed)
+        $used += $width
+    } else {
+        $tail = '{0}  {1}' -f $spin, (Format-Elapsed $Elapsed)
+    }
+    Write-Host ($tail + (' ' * [Math]::Max(0, (Get-ConsoleWidth) - $used - $tail.Length))) -NoNewline
+}
+function Clear-LiveLine { Write-Host ("`r" + (' ' * (Get-ConsoleWidth)) + "`r") -NoNewline }
+# Waits until $IsDone returns true, showing the live line meanwhile
+function Wait-WithSpinner([scriptblock]$IsDone) {
+    $live = -not $script:ProgressHidden
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $n = 0
+    try {
+        while (-not (& $IsDone)) {
+            if ($live) { Write-LiveLine $n $sw.Elapsed }
+            $n++
+            Start-Sleep -Milliseconds 250
+        }
+    } finally {
+        if ($live) { Clear-LiveLine }
+    }
+}
+# "[ OK ] <label>  m:ss" or "[FAIL] <label>  m:ss"
+function Write-StepResult([bool]$Ok, [string]$Label, [TimeSpan]$Elapsed) {
+    if ($script:ProgressHidden) { return }
+    if ($Ok) { Write-Host '  [ OK ]' -ForegroundColor Green -NoNewline } else { Write-Host '  [FAIL]' -ForegroundColor Red -NoNewline }
+    Write-Host " $Label  " -ForegroundColor White -NoNewline
+    Write-Host (Format-Elapsed $Elapsed) -ForegroundColor DarkGray
+}
+# Runs a program as one step: its label and the live line while it runs, its output appended to
+# $LogPath, then the step result; on failure its last lines and the log path. True when it exits 0.
+function Invoke-Step([string]$Label, [string]$FilePath, [string[]]$ArgumentList, [string]$LogPath) {
+    $out = [IO.Path]::GetTempFileName()
+    $err = [IO.Path]::GetTempFileName()
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $code = $null; $msg = ''
+    if (-not $script:ProgressHidden) { Write-Host "  $Label" -ForegroundColor White }
+    try {
+        $p = Start-Process -FilePath $FilePath -ArgumentList $ArgumentList -WindowStyle Hidden -PassThru `
+            -RedirectStandardOutput $out -RedirectStandardError $err -ErrorAction Stop
+        $null = $p.Handle      # keeps the exit code readable after it ends
+        Wait-WithSpinner ({ $p.HasExited }.GetNewClosure())
+        $p.WaitForExit()
+        $code = $p.ExitCode
+    } catch { $msg = $_.Exception.Message }
+    $sw.Stop()
+    $lines = @(Get-Content -LiteralPath $out, $err -ErrorAction SilentlyContinue | Where-Object { "$_".Trim() })
+    if ($msg) { $lines += $msg }
+    Remove-Item -LiteralPath $out, $err -Force -ErrorAction SilentlyContinue
+    try {
+        New-Item -ItemType Directory -Path (Split-Path -Path $LogPath -Parent) -Force | Out-Null
+        Add-Content -LiteralPath $LogPath -Value (@("==== $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  $Label") + $lines)
+    } catch {}
+    $ok = ($code -eq 0)
+    if (-not $script:ProgressHidden) {
+        # Replace the label line with the result
+        try { [Console]::SetCursorPosition(0, [Console]::CursorTop - 1); Clear-LiveLine } catch {}
+        Write-StepResult $ok $Label $sw.Elapsed
+        if (-not $ok) {
+            $lines | Select-Object -Last 10 | ForEach-Object { Write-Host "         $_" -ForegroundColor Gray }
+            Write-Host "  Full log: $LogPath" -ForegroundColor Gray
+        }
+    }
+    return $ok
+}
+# <<< progress
 
 function Select-OutputFolder {
     $default = Get-DownloadsFolder
@@ -682,7 +803,9 @@ function Ensure-Adb {
         Say "  Install 'App Installer' from the Microsoft Store, then try again." 'Red'
         return $false
     }
-    winget install --id Google.PlatformTools -e --accept-source-agreements --accept-package-agreements | Out-Null
+    $script:Progress = $null
+    [void](Invoke-Step 'Installing ADB' 'winget.exe' @('install', '--id', 'Google.PlatformTools', '-e',
+        '--accept-source-agreements', '--accept-package-agreements', '--disable-interactivity') (Join-Path $env:LOCALAPPDATA 'systeminfo\install.log'))
     Sync-Path
     if (Get-Command adb -ErrorAction SilentlyContinue) { Say "  ADB installed." 'Green'; return $true }
 
@@ -1712,22 +1835,24 @@ function Switch-Shortcut([switch]$KeepCopy) {
         Say "  Could not change the shortcut: $($_.Exception.Message)" 'Red'
     }
 }
-# Settings submenu for scripts whose only setting is the shortcut; returns 'back' or 'quit'
-function Show-ShortcutSettings([switch]$KeepCopy) {
+# Settings submenu for scripts whose only setting is the shortcut; returns 'back' or 'quit'.
+# $Title is the tool's banner title (e.g. 'FILE MAP').
+function Show-ShortcutSettings([string]$Title, [switch]$KeepCopy) {
     while ($true) {
         $short = if (Test-Shortcut) { 'on' } else { 'off' }
-        Say ""
-        Say "  ---------------- SETTINGS -------------------" 'Cyan'
-        Say ""
-        Say ("    1  -  Shortcut '{0}'   [{1}]" -f (Get-ShortcutName), $short) 'White'
-        Say "    2  -  Back" 'White'
-        Say "    0  -  Quit" 'White'
-        Say ""
-        switch (Read-MenuKey 'Choose 0-2' '012') {
-            '1' { Switch-Shortcut -KeepCopy:$KeepCopy }
-            '2' { return 'back' }
-            '0' { return 'quit' }
-        }
+        Clear-Host
+        Write-Banner "$Title > Settings"
+        Write-Option '1' ("Shortcut '{0}'   [{1}]" -f (Get-ShortcutName), $short)
+        Write-Option '2' 'Back'
+        Write-Option '0' 'Exit'
+        Write-Host ''
+        $k = Read-MenuKey 'Choose 0-2' '012'
+        if ($k -eq '2') { return 'back' }
+        if ($k -eq '0') { return 'quit' }
+        Clear-Host
+        Write-Banner "$Title > Settings > Shortcut"
+        Switch-Shortcut -KeepCopy:$KeepCopy
+        if ((Read-Footer) -eq '0') { return 'quit' }
     }
 }
 # <<< shortcut
@@ -1748,25 +1873,24 @@ function Move-Lagcheck {
 Set-WindowRight
 Clear-Host
 Move-Lagcheck
+$labels = @{ '1' = 'This Windows laptop'; '2' = 'Android phone'; '3' = 'Both'; '4' = 'Lag check' }
 while ($true) {
-    Say ""
-    Say "  =============================================" 'Cyan'
-    Say "        SYSTEM INFO COLLECTOR" 'Cyan'
-    Say "  =============================================" 'Cyan'
-    Say ""
-    Say "    1  -  This Windows laptop" 'White'
-    Say "    2  -  Android phone (USB cable needed)" 'White'
-    Say "    3  -  Both" 'White'
-    Say "    4  -  Lag check (3-5 min)" 'White'
-    Say "    5  -  Settings" 'White'
-    Say "    0  -  Quit" 'White'
-    Say ""
+    Write-Banner 'SYSTEM INFO COLLECTOR'
+    Write-Option '1' 'This Windows laptop'
+    Write-Option '2' 'Android phone (USB cable needed)'
+    Write-Option '3' 'Both'
+    Write-Option '4' 'Lag check (3-5 min)'
+    Write-Option '5' 'Settings'
+    Write-Option '0' 'Exit'
+    Write-Host ''
     $choice = Read-MenuKey 'Choose 0-5' '012345'
-    if ($choice -eq '0') { [Environment]::Exit(0) }   # Quit closes this window
+    if ($choice -eq '0') { [Environment]::Exit(0) }   # Exit closes this window
     if ($choice -ne '5') { break }
-    if (@(Show-ShortcutSettings) -contains 'quit') { [Environment]::Exit(0) }
+    if (@(Show-ShortcutSettings 'SYSTEM INFO COLLECTOR') -contains 'quit') { [Environment]::Exit(0) }
     Clear-Host
 }
+Clear-Host
+Write-Banner "SYSTEM INFO COLLECTOR > $($labels[$choice])"
 
 $OutDir = Select-OutputFolder
 switch ($choice) {

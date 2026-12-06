@@ -23,8 +23,9 @@ always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Cla
 - Shared blocks: code between `# >>> <name>` and `# <<< <name>` is copied from `scripts/sync-blocks.sh`.
   Never edit inside the markers; edit the block, then run `scripts/lint.sh --fix`. Shared look and
   behaviour belongs in a block. Blocks:
-  - `say`: `Say <text> <colour>` (Cyan headings, White options, Green done, Yellow notes, Red errors, DarkGray progress)
-  - `menukey`: `Read-MenuKey`, one keypress per menu choice
+  - `say`: `Say <text> <colour>` (Cyan headings, White options, Gray info, Green done, Yellow warnings, Red errors, DarkGray progress)
+  - `menukey`: the menu look and input: `Write-Banner`, `Write-Option` (key blocks), `Read-MenuKey` (one keypress),
+    `Read-Footer` (ends a result screen), `Read-Confirm` (critical y/N, needs Enter)
   - `downloads`: `Get-DownloadsFolder`, the real Downloads folder (default output)
   - `elevate`: `if (-not (Test-Admin)) { Start-Elevated $ScriptUrl; return }`, only when admin is needed;
     `-NoExit` for one-shot scripts whose output must stay. Re-runs the bootstrap, or the local copy when
@@ -35,21 +36,31 @@ always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Cla
     hidden or scheduled run) puts the window on the right half of its screen.
   - `shortcut`: every script with a menu offers Settings > `Shortcut '<name>'  [on/off]`. It saves a local
     copy in `%LOCALAPPDATA%\<name>` and adds `function <name> { & "$env:LOCALAPPDATA\<name>\<name>.ps1" }`
-    to `$PROFILE`; nothing is fetched when it runs, and off/on downloads the latest copy (keeping the old one if the download fails). Use `Show-ShortcutSettings`
+    to `$PROFILE`; nothing is fetched when it runs, and off/on downloads the latest copy (keeping the old one if the download fails). Use `Show-ShortcutSettings '<TITLE>'`
     when the shortcut is the only setting, else `Test-Shortcut` / `Switch-Shortcut` in the script's Settings.
+  - `progress`: long steps (installs, downloads, updates) show one live line, `[bar of steps done]  4 of 7   /  1:23`
+    (spinner and time only when the total is unknown; none when `$script:ProgressHidden`). Set `$script:Progress =
+    @{ Index; Total }` per step and wait with `Wait-WithSpinner`, or run a program with `Invoke-Step <label> <exe> <args> <log>`:
+    output goes to the log, then `[ OK ] <label>  m:ss`, or `[FAIL]` with its last lines and the log path.
 - Per-tool files (tools, settings, logs, local copy) go in `%LOCALAPPDATA%\<name>`, fetched without admin.
 - Secrets: never hard-coded; ask once, save DPAPI-encrypted (`ConvertFrom-SecureString`) in `settings.json`.
 - Renaming a tool: on first run, move the old name's scheduled task, shortcut and files, then remove them.
 
 ## Menus (see zipper.ps1)
 
-- `Clear-Host`, cyan `====` banner with the tool name in caps, options as `    1  -  Zip` (short labels),
-  `0  -  Quit` last; it closes the window (`[Environment]::Exit(0)`).
+- `Clear-Host`, `Write-Banner '<TOOL NAME IN CAPS>'`, then `Write-Option '1' 'Zip'` per option (short labels; the key is a
+  White block, a trailing `[value]` DarkGray), `Write-Option '0' 'Exit'` last; Exit closes the window (`[Environment]::Exit(0)`).
 - Prompt `Choose 0-N`, one keypress. Never write "press Enter"; defaults show as `[value]` or `(blank = ...)`.
-- Repeated-use tools return to the menu with the last choice as default (`Choose 0-N [1]`); one-shot tools
-  run once and end (only an elevated window may pause before closing).
-- Settings is a submenu: `Set <thing>   [current value]`, `N  -  Back`, `0  -  Quit`, saved between runs;
-  blank keeps the current value.
+- Choosing an action clears the screen and shows `Write-Banner '<TOOL> > <Option>'` above its result. Repeated-use tools
+  then end the result with `Read-Footer` (`1 Menu`, `0 Exit`) and redraw the menu with the last choice as default
+  (`Choose 0-N [1]`); navigation (Settings, Back) skips the footer. One-shot tools run once and end (only an elevated
+  window may pause before closing).
+- Settings is a submenu `<TOOL> > Settings`: `Set <thing>   [current value]`, `N  Back`, `0  Exit`, saved between runs;
+  blank keeps the current value. Each change ends with `Read-Footer`.
+- Critical y/N (replace, delete, Recycle Bin, uninstall) uses `Read-Confirm` (red, typed, needs Enter; blank is no).
+  Other y/n questions stay one keypress.
+- Colours (16 console colours, the same in therepos/proxmox): banner Cyan, info Gray, warnings Yellow, errors Red,
+  done Green, rules and dimmed options DarkGray.
 - Output files: `<Kind> <Subject> yyyyMMdd-HHmm`, device model names as one word with dashes.
 - Reports follow `apps/report-pve.sh` in therepos/proxmox: title line, `SYSTEM MAP` (tree) and `HEALTH SUMMARY`
   (`!!` per issue) first, then `========== SECTION ==========` with `---- sub ----`, `END OF REPORT` last. Each section
@@ -89,6 +100,6 @@ always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Cla
   merge it yourself, without asking, as soon as lint is green. Run negative tests on a temp copy, never via `git checkout` (it drops uncommitted edits), and check each edit landed
   (`git diff`) before reporting it.
 - Scripts cannot be run here: say so and list what to test on Windows.
-- Check quoting (`ConvertTo-Arg` for 7-Zip), `-LiteralPath` for user paths, menus via `[Console]::ReadKey`,
+- Check quoting (`ConvertTo-Arg` for 7-Zip; `Invoke-Step` arguments with spaces need their own quotes), `-LiteralPath` for user paths, menus via `[Console]::ReadKey`,
   other prompts via `Read-Host`, and that `Test-Path` on user text cannot print an error.
 - Never commit tokens, passwords, LAN IPs, serial numbers or MAC addresses; no AI model names in commits, comments or docs.

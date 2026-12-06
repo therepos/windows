@@ -5,7 +5,7 @@
 #   1 = Zip        files or folders -> YYYYMMDD-HHMMSS (no extension); over the split size -> .001, .002, ...
 #   2 = Unzip      an archive or any part of a split set -> <name>-extracted
 #   3 = Settings   password, save-to folder, split size, and the 'zipper' shortcut (local copy in %LOCALAPPDATA%\zipper)
-#   0 = Quit
+#   0 = Exit
 #
 # Note:
 #   Password asked once, saved encrypted for this Windows user. Defaults: Downloads, split at 500 MB
@@ -122,7 +122,7 @@ function Test-PathQuiet([string]$path, [string]$type = 'Any') {
 
 # >>> menukey
 function Read-MenuKey([string]$Prompt, [string]$Valid, [string]$Default = '') {
-    Write-Host "  $Prompt$(if ($Default) { " [$Default]" }): " -NoNewline
+    Write-Host "  $Prompt$(if ($Default) { " [$Default]" }): " -ForegroundColor White -NoNewline
     while ($true) {
         try {
             $k = [Console]::ReadKey($true)
@@ -141,6 +141,46 @@ function Read-MenuKey([string]$Prompt, [string]$Valid, [string]$Default = '') {
             return $c
         }
     }
+}
+function Write-Banner([string]$Title) {
+    $line = '  ' + ('=' * 45)
+    Write-Host ''
+    Write-Host $line -ForegroundColor Cyan
+    Write-Host "        $Title" -ForegroundColor Cyan
+    Write-Host $line -ForegroundColor Cyan
+    Write-Host ''
+}
+# "  [ 1 ] Text   [value]": key as a White block, a trailing [value] in DarkGray; Back and Exit dimmed
+function Write-Option([string]$Key, [string]$Text) {
+    $dim = $Text -in 'Back', 'Exit'
+    Write-Host '  ' -NoNewline
+    if ($dim) { Write-Host " $Key " -BackgroundColor DarkGray -ForegroundColor White -NoNewline }
+    else      { Write-Host " $Key " -BackgroundColor White -ForegroundColor Black -NoNewline }
+    $label = $Text; $value = ''
+    if ($Text -match '^(.*?\S)(\s+\[[^\]]*\])\s*$') { $label = $Matches[1]; $value = $Matches[2] }
+    Write-Host " $label" -ForegroundColor $(if ($dim) { 'DarkGray' } else { 'White' }) -NoNewline
+    Write-Host $value -ForegroundColor DarkGray
+}
+# End of a result screen: rule, then 1 = back to the menu, 0 = exit. -Typed for PowerShell ISE.
+function Read-Footer([switch]$Typed) {
+    Write-Host ''
+    Write-Host ('  ' + ('-' * 45)) -ForegroundColor DarkGray
+    Write-Host '  ' -NoNewline
+    Write-Host ' 1 ' -BackgroundColor White -ForegroundColor Black -NoNewline
+    Write-Host ' Menu   ' -ForegroundColor White -NoNewline
+    Write-Host ' 0 ' -BackgroundColor DarkGray -ForegroundColor White -NoNewline
+    Write-Host ' Exit' -ForegroundColor DarkGray
+    Write-Host ''
+    if (-not $Typed) { return (Read-MenuKey 'Choose 0-1' '01') }
+    while ($true) {
+        $a = "$(Read-Host '  Choose 0-1')".Trim()
+        if ($a -in '0', '1') { return $a }
+    }
+}
+# Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
+function Read-Confirm([string]$Prompt) {
+    Write-Host "  $Prompt [y/N]: " -ForegroundColor Red -NoNewline
+    return ("$(Read-Host)".Trim() -in 'y', 'yes')
 }
 # <<< menukey
 
@@ -311,50 +351,56 @@ function Switch-Shortcut([switch]$KeepCopy) {
         Say "  Could not change the shortcut: $($_.Exception.Message)" 'Red'
     }
 }
-# Settings submenu for scripts whose only setting is the shortcut; returns 'back' or 'quit'
-function Show-ShortcutSettings([switch]$KeepCopy) {
+# Settings submenu for scripts whose only setting is the shortcut; returns 'back' or 'quit'.
+# $Title is the tool's banner title (e.g. 'FILE MAP').
+function Show-ShortcutSettings([string]$Title, [switch]$KeepCopy) {
     while ($true) {
         $short = if (Test-Shortcut) { 'on' } else { 'off' }
-        Say ""
-        Say "  ---------------- SETTINGS -------------------" 'Cyan'
-        Say ""
-        Say ("    1  -  Shortcut '{0}'   [{1}]" -f (Get-ShortcutName), $short) 'White'
-        Say "    2  -  Back" 'White'
-        Say "    0  -  Quit" 'White'
-        Say ""
-        switch (Read-MenuKey 'Choose 0-2' '012') {
-            '1' { Switch-Shortcut -KeepCopy:$KeepCopy }
-            '2' { return 'back' }
-            '0' { return 'quit' }
-        }
+        Clear-Host
+        Write-Banner "$Title > Settings"
+        Write-Option '1' ("Shortcut '{0}'   [{1}]" -f (Get-ShortcutName), $short)
+        Write-Option '2' 'Back'
+        Write-Option '0' 'Exit'
+        Write-Host ''
+        $k = Read-MenuKey 'Choose 0-2' '012'
+        if ($k -eq '2') { return 'back' }
+        if ($k -eq '0') { return 'quit' }
+        Clear-Host
+        Write-Banner "$Title > Settings > Shortcut"
+        Switch-Shortcut -KeepCopy:$KeepCopy
+        if ((Read-Footer) -eq '0') { return 'quit' }
     }
 }
 # <<< shortcut
 
 function Show-Settings {
+    $labels = @{ '1' = 'Set password'; '2' = 'Set output location'; '3' = 'Set split size'; '4' = 'Shortcut' }
     while ($true) {
         $pw    = if ($Settings.Password) { 'saved' } else { 'not set' }
         $out   = if ($Settings.OutDir) { $Settings.OutDir } else { "Downloads" }
         $split = if ($Settings.SplitMB -gt 0) { "$($Settings.SplitMB) MB" } else { 'never' }
         $short = if (Test-Shortcut) { 'on' } else { 'off' }
-        Say ""
-        Say "  ---------------- SETTINGS -------------------" 'Cyan'
-        Say ""
-        Say "    1  -  Set password          [$pw]" 'White'
-        Say "    2  -  Set output location   [$out]" 'White'
-        Say "    3  -  Set split size        [$split]" 'White'
-        Say "    4  -  Shortcut 'zipper'     [$short]" 'White'
-        Say "    5  -  Back" 'White'
-        Say "    0  -  Quit" 'White'
-        Say ""
-        switch (Read-MenuKey 'Choose 0-5' '012345') {
+        Clear-Host
+        Write-Banner 'ZIPPER > Settings'
+        Write-Option '1' "Set password          [$pw]"
+        Write-Option '2' "Set output location   [$out]"
+        Write-Option '3' "Set split size        [$split]"
+        Write-Option '4' "Shortcut 'zipper'     [$short]"
+        Write-Option '5' 'Back'
+        Write-Option '0' 'Exit'
+        Write-Host ''
+        $k = Read-MenuKey 'Choose 0-5' '012345'
+        if ($k -eq '5') { return 'back' }
+        if ($k -eq '0') { return 'quit' }
+        Clear-Host
+        Write-Banner "ZIPPER > Settings > $($labels[$k])"
+        switch ($k) {
             '1' { Set-PasswordSetting; Export-Settings }
             '2' { Set-OutDirSetting;   Export-Settings }
             '3' { Set-SplitSetting;    Export-Settings }
             '4' { Switch-Shortcut }
-            '5' { return 'back' }
-            '0' { return 'quit' }
         }
+        if ((Read-Footer) -eq '0') { return 'quit' }
     }
 }
 
@@ -647,17 +693,14 @@ Clear-Host
 $SevenZip = $null
 $last     = ''
 $Settings = Import-Settings
+$labels = @{ '1' = 'Zip'; '2' = 'Unzip' }
 while ($true) {
-    Say ""
-    Say "  =============================================" 'Cyan'
-    Say "        ZIPPER" 'Cyan'
-    Say "  =============================================" 'Cyan'
-    Say ""
-    Say "    1  -  Zip" 'White'
-    Say "    2  -  Unzip" 'White'
-    Say "    3  -  Settings" 'White'
-    Say "    0  -  Quit" 'White'
-    Say ""
+    Write-Banner 'ZIPPER'
+    Write-Option '1' 'Zip'
+    Write-Option '2' 'Unzip'
+    Write-Option '3' 'Settings'
+    Write-Option '0' 'Exit'
+    Write-Host ''
     $choice = Read-MenuKey 'Choose 0-3' '0123' $last
     if ($choice -eq '0') { break }
     if ($choice -eq '3') {
@@ -665,12 +708,15 @@ while ($true) {
         Clear-Host
         continue
     }
+    Clear-Host
+    Write-Banner "ZIPPER > $($labels[$choice])"
     if (-not $SevenZip) { $SevenZip = Get-SevenZip }
     if ($SevenZip) {
         if ($choice -eq '1') { Invoke-Zip } else { Invoke-Unzip }
     }
     $last = $choice
-    Say ""
+    if ((Read-Footer) -eq '0') { break }
+    Clear-Host
 }
-# Quit closes this window, not just the menu (errors above skip this and leave it open)
+# Exit closes this window, not just the menu (errors above skip this and leave it open)
 [Environment]::Exit(0)
