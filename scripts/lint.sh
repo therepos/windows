@@ -132,6 +132,7 @@ for f in "${FILES[@]}"; do
         fi
     done
     LC_ALL=C grep -q '[^[:print:][:space:]]' "$f" && bad "$f" "non-ASCII characters (Windows PowerShell 5.1 misreads them)"
+    grep -Eq 'Split-Path [^|;)}]*-LiteralPath[^|;)}]*-(Parent|Leaf|Qualifier|NoQualifier)|Split-Path [^|;)}]*-(Parent|Leaf|Qualifier|NoQualifier)[^|;)}]*-LiteralPath' "$f" && bad "$f" "Split-Path -LiteralPath cannot take -Parent/-Leaf in 5.1: use [IO.Path]::GetDirectoryName / GetFileName"
 done
 if (( ${#PS[@]} )); then
     PARSE="$(mktemp --suffix=.ps1)"

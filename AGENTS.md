@@ -83,6 +83,7 @@ always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Cla
 ## PowerShell pitfalls
 
 - `"$var?"` reads a variable named `var?`: write `"${var}?..."`.
+- `Split-Path -LiteralPath <p> -Parent` (or `-Leaf`) fails in 5.1 (ambiguous parameter set): use `[IO.Path]::GetDirectoryName` / `GetFileName`.
 - `.BaseObject` on a hashtable reads a key; use `-is [hashtable]` / a cast for runspace results.
 - Running a program (`taskkill.exe`, `winget.exe`) hides `Write-Progress` until the next call; draw progress
   as text lines instead.

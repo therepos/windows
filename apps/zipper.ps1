@@ -243,7 +243,7 @@ function Test-Writable([string]$dir) {
 
 # The set folder, else the folder of the dropped file; Downloads when that cannot be written
 function Get-OutputDir([string]$source) {
-    $dir = if ($Settings.OutDir) { $Settings.OutDir } else { Split-Path -LiteralPath $source -Parent }
+    $dir = if ($Settings.OutDir) { $Settings.OutDir } else { [IO.Path]::GetDirectoryName($source) }
     if ($dir) {
         New-Item -ItemType Directory -Path $dir -Force -ErrorAction SilentlyContinue | Out-Null
         if ((Test-Path -LiteralPath $dir -PathType Container) -and (Test-Writable $dir)) { return $dir }
