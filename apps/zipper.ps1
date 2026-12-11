@@ -8,7 +8,7 @@
 #   0 = Exit
 #
 # Note:
-#   Password asked once, saved encrypted for this Windows user. Defaults: Downloads, split at 500 MB
+#   Password asked once, saved encrypted for this Windows user. Defaults: saved next to the file, split at 500 MB
 #   Uses an installed 7-Zip, else downloads 7za.exe into %LOCALAPPDATA%\zipper (no admin)
 # =============================================================================
 
@@ -232,10 +232,22 @@ function Get-Password([switch]$Confirm) {
     }
 }
 
-function Get-OutputDir {
-    $dir = if ($Settings.OutDir) { $Settings.OutDir } else { Get-DownloadsFolder }
-    New-Item -ItemType Directory -Path $dir -Force -ErrorAction SilentlyContinue | Out-Null
-    if (Test-Path -LiteralPath $dir -PathType Container) { return $dir }
+function Test-Writable([string]$dir) {
+    try {
+        $probe = Join-Path $dir ([IO.Path]::GetRandomFileName())
+        [IO.File]::WriteAllText($probe, '')
+        Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue
+        return $true
+    } catch { return $false }
+}
+
+# The set folder, else the folder of the dropped file; Downloads when that cannot be written
+function Get-OutputDir([string]$source) {
+    $dir = if ($Settings.OutDir) { $Settings.OutDir } else { Split-Path -LiteralPath $source -Parent }
+    if ($dir) {
+        New-Item -ItemType Directory -Path $dir -Force -ErrorAction SilentlyContinue | Out-Null
+        if ((Test-Path -LiteralPath $dir -PathType Container) -and (Test-Writable $dir)) { return $dir }
+    }
     Say "  Cannot use '$dir' - saving to Downloads instead." 'Yellow'
     return (Get-DownloadsFolder)
 }
@@ -258,8 +270,8 @@ function Set-PasswordSetting {
 function Set-OutDirSetting {
     Say ""
     while ($true) {
-        $answer = Read-Host "  Save to folder (blank = Downloads)"
-        if ([string]::IsNullOrWhiteSpace($answer)) { $Settings.OutDir = $null; Say "  Save to: Downloads" 'Green'; return }
+        $answer = Read-Host "  Save to folder (blank = same folder as the file)"
+        if ([string]::IsNullOrWhiteSpace($answer)) { $Settings.OutDir = $null; Say "  Save to: same folder as the file" 'Green'; return }
         $path = [Environment]::ExpandEnvironmentVariables($answer.Trim().Trim('"').Trim("'"))
         New-Item -ItemType Directory -Path $path -Force -ErrorAction SilentlyContinue | Out-Null
         if (Test-Path -LiteralPath $path -PathType Container) {
@@ -377,7 +389,7 @@ function Show-Settings {
     $labels = @{ '1' = 'Set password'; '2' = 'Set output location'; '3' = 'Set split size'; '4' = 'Shortcut' }
     while ($true) {
         $pw    = if ($Settings.Password) { 'saved' } else { 'not set' }
-        $out   = if ($Settings.OutDir) { $Settings.OutDir } else { "Downloads" }
+        $out   = if ($Settings.OutDir) { $Settings.OutDir } else { 'same as file' }
         $split = if ($Settings.SplitMB -gt 0) { "$($Settings.SplitMB) MB" } else { 'never' }
         $short = if (Test-Shortcut) { 'on' } else { 'off' }
         Clear-Host
@@ -443,7 +455,7 @@ function Invoke-Zip {
         if (Test-PathQuiet $p) { (Resolve-Path -LiteralPath $p).ProviderPath }
     }
     $password = Get-Password -Confirm
-    $outDir   = Get-OutputDir
+    $outDir   = Get-OutputDir $targets[0]
     $SplitMB  = $Settings.SplitMB
 
     $total = 0
@@ -529,7 +541,6 @@ function Test-SplitSet([string]$first) {
 function Invoke-Unzip {
     $archives = Read-DroppedPaths 'archives' { param($raw) Resolve-Archive $raw }
     $password = Get-Password
-    $outDir   = Get-OutputDir
     Say ""
 
     $ok = 0
@@ -540,7 +551,7 @@ function Invoke-Unzip {
             $problem = Test-SplitSet $arc
             if ($problem) { Say "  SKIPPED $stem - $problem" 'Red'; continue }
         }
-        $dest = Join-Path $outDir "$stem-extracted"
+        $dest = Join-Path (Get-OutputDir $arc) "$stem-extracted"
         New-Item -ItemType Directory -Path $dest -Force | Out-Null
 
         for ($attempt = 1; $attempt -le 4; $attempt++) {
@@ -557,7 +568,7 @@ function Invoke-Unzip {
         }
     }
     Say ""
-    Say "  DONE - $ok of $($archives.Count) extracted to $outDir" $(if ($ok -eq $archives.Count) { 'Green' } else { 'Yellow' })
+    Say "  DONE - $ok of $($archives.Count) extracted" $(if ($ok -eq $archives.Count) { 'Green' } else { 'Yellow' })
 }
 
 # =====================================================================
