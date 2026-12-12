@@ -63,6 +63,12 @@ always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Cla
   blank keeps the current value. Each change ends with `Read-Footer`.
 - Critical y/N (replace, delete, Recycle Bin, uninstall) uses `Read-Confirm` (red, typed, needs Enter; blank is no).
   Other y/n questions stay one keypress.
+- Status and instruction lines are terse: no filler such as "the copy of" or "then Enter" (`Restore paperless 2026-12-01`,
+  `A key opens an item. Space marks several`).
+- A list where several items can be chosen (as Restore in `setup-backup.sh`, therepos/proxmox): rows `name  [on]`/`[off]`,
+  then `All`, `None`, `Done`, `Back`, with `More` for the next page of a long list. A key opens that one item at once;
+  Space marks the highlighted row (arrows move, Shift+arrows a range); Enter or `Done` goes on with the marked ones.
+  Nothing but a critical y/N needs Enter after a typed answer.
 - Colours (16 console colours, the same in therepos/proxmox): banner Cyan, info Gray, warnings Yellow, errors Red,
   done Green, rules and dimmed options DarkGray.
 - Output files: `<Kind> <Subject> yyyyMMdd-HHmm`, device model names as one word with dashes.
