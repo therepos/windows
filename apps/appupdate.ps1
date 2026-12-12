@@ -93,12 +93,34 @@ function Log($msg, $color = 'Gray') {
 }
 
 # >>> menukey
+# Option rows on screen since the banner (key, text, line), for Read-MenuKey's White key
+$script:MenuRows = New-Object System.Collections.ArrayList
 function Read-MenuKey([string]$Prompt, [string]$Valid, [string]$Default = '') {
+    $rows = @($script:MenuRows | Where-Object { $Valid.Contains($_.Key) })
+    $script:MenuRows.Clear()
+    $cur = -1
+    for ($i = 0; $i -lt $rows.Count; $i++) { if ($rows[$i].Key -eq $Default) { $cur = $i } }
+    # The rows can be redrawn only while none has scrolled: the cursor is above the last line
+    $top = -1
+    try {
+        $y = [Console]::CursorTop
+        if ($rows.Count -and $y -lt [Console]::BufferHeight - 1 -and $rows[-1].Top -lt $y) { $top = $y }
+    } catch {}
     Write-Host "  $Prompt$(if ($Default) { " [$Default]" }): " -ForegroundColor White -NoNewline
+    if ($top -ge 0 -and $cur -ge 0 -and -not (Write-MenuPick $rows -1 $cur $Prompt $top)) { $top = -1 }
     while ($true) {
         try {
             $k = [Console]::ReadKey($true)
-            $c = if ($k.Key -eq 'Enter') { $Default } else { "$($k.KeyChar)" }
+            if ($top -ge 0 -and ($k.Key -eq 'UpArrow' -or $k.Key -eq 'DownArrow')) {
+                $n = $cur
+                if ($k.Key -eq 'UpArrow') { if ($cur -lt 0) { $n = $rows.Count - 1 } elseif ($cur -gt 0) { $n = $cur - 1 } }
+                elseif ($cur -lt $rows.Count - 1) { $n = $cur + 1 }
+                if ($n -ne $cur) {
+                    if (Write-MenuPick $rows $cur $n $Prompt $top) { $cur = $n; $Default = $rows[$n].Key } else { $top = -1 }
+                }
+                continue
+            }
+            $c = if ($k.Key -eq 'Enter') { $Default } elseif ($k.Key -eq 'Spacebar' -and $cur -ge 0) { $rows[$cur].Key } else { "$($k.KeyChar)" }
         } catch {
             # No keyboard (input redirected): fall back to a typed line
             $line = [Console]::ReadLine()
@@ -114,7 +136,23 @@ function Read-MenuKey([string]$Prompt, [string]$Valid, [string]$Default = '') {
         }
     }
 }
+# Moves the White key from row Old to row New (-1 = none) and shows New's key in the prompt; false if the console cannot
+function Write-MenuPick($Rows, [int]$Old, [int]$New, [string]$Prompt, [int]$Top) {
+    try {
+        foreach ($i in $Old, $New) {
+            if ($i -lt 0) { continue }
+            [Console]::SetCursorPosition(0, $Rows[$i].Top)
+            Write-MenuRow $Rows[$i].Key $Rows[$i].Text ($i -eq $New)
+        }
+        $text = "  $Prompt [$($Rows[$New].Key)]: "
+        [Console]::SetCursorPosition(0, $Top)
+        Write-Host $text -ForegroundColor White -NoNewline
+        [Console]::SetCursorPosition($text.Length, $Top)
+        return $true
+    } catch { return $false }
+}
 function Write-Banner([string]$Title) {
+    $script:MenuRows.Clear()
     $line = '  ' + ('=' * 45)
     Write-Host ''
     Write-Host $line -ForegroundColor Cyan
@@ -122,18 +160,22 @@ function Write-Banner([string]$Title) {
     Write-Host $line -ForegroundColor Cyan
     Write-Host ''
 }
-# "  [ 1 ] Text   [value]": key as a White block, a trailing [value] in DarkGray; Back and Exit dimmed
+# "  [ 1 ] Text   [value]": key as a DarkGray block (Read-MenuKey turns the key Enter picks White),
+# a trailing [value] in DarkGray; Back, More and Exit dimmed
 function Write-Option([string]$Key, [string]$Text) {
-    $dim = $Text -in 'Back', 'Exit'
+    try { if ($Key -ne '0') { [void]$script:MenuRows.Add([pscustomobject]@{ Key = $Key; Text = $Text; Top = [Console]::CursorTop }) } } catch {}
+    Write-MenuRow $Key $Text $false
+}
+function Write-MenuRow([string]$Key, [string]$Text, [bool]$On) {
     Write-Host '  ' -NoNewline
-    if ($dim) { Write-Host " $Key " -BackgroundColor DarkGray -ForegroundColor White -NoNewline }
-    else      { Write-Host " $Key " -BackgroundColor White -ForegroundColor Black -NoNewline }
+    if ($On) { Write-Host " $Key " -BackgroundColor White -ForegroundColor Black -NoNewline }
+    else     { Write-Host " $Key " -BackgroundColor DarkGray -ForegroundColor White -NoNewline }
     $label = $Text; $value = ''
     if ($Text -match '^(.*?\S)(\s+\[[^\]]*\])\s*$') { $label = $Matches[1]; $value = $Matches[2] }
-    Write-Host " $label" -ForegroundColor $(if ($dim) { 'DarkGray' } else { 'White' }) -NoNewline
+    Write-Host " $label" -ForegroundColor $(if ($Text -in 'Back', 'More', 'Exit') { 'DarkGray' } else { 'White' }) -NoNewline
     Write-Host $value -ForegroundColor DarkGray
 }
-# End of a result screen: rule, then 1 = back to the menu, 0 = exit. -Typed for PowerShell ISE.
+# End of a result screen: rule, then 1 = back to the menu (Enter too), 0 = exit. -Typed for PowerShell ISE.
 function Read-Footer([switch]$Typed) {
     Write-Host ''
     Write-Host ('  ' + ('-' * 45)) -ForegroundColor DarkGray
@@ -143,9 +185,12 @@ function Read-Footer([switch]$Typed) {
     Write-Host ' 0 ' -BackgroundColor DarkGray -ForegroundColor White -NoNewline
     Write-Host ' Exit' -ForegroundColor DarkGray
     Write-Host ''
-    if (-not $Typed) { return (Read-MenuKey 'Choose 0-1' '01') }
+    # Keys pressed while the result was coming would skip it
+    try { while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) } } catch {}
+    if (-not $Typed) { return (Read-MenuKey 'Choose 0-1' '01' '1') }
     while ($true) {
-        $a = "$(Read-Host '  Choose 0-1')".Trim()
+        $a = "$(Read-Host '  Choose 0-1 [1]')".Trim()
+        if (-not $a) { $a = '1' }
         if ($a -in '0', '1') { return $a }
     }
 }

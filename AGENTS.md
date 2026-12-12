@@ -24,8 +24,8 @@ always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Cla
   Never edit inside the markers; edit the block, then run `scripts/lint.sh --fix`. Shared look and
   behaviour belongs in a block. Blocks:
   - `say`: `Say <text> <colour>` (Cyan headings, White options, Gray info, Green done, Yellow warnings, Red errors, DarkGray progress)
-  - `menukey`: the menu look and input: `Write-Banner`, `Write-Option` (key blocks), `Read-MenuKey` (one keypress),
-    `Read-Footer` (ends a result screen), `Read-Confirm` (critical y/N, needs Enter)
+  - `menukey`: the menu look and input: `Write-Banner`, `Write-Option` (key blocks), `Read-MenuKey` (one keypress;
+    Up/Down move the White key), `Read-Footer` (ends a result screen), `Read-Confirm` (critical y/N, needs Enter)
   - `downloads`: `Get-DownloadsFolder`, the real Downloads folder (default output)
   - `elevate`: `if (-not (Test-Admin)) { Start-Elevated $ScriptUrl; return }`, only when admin is needed;
     `-NoExit` for one-shot scripts whose output must stay. Re-runs the bootstrap, or the local copy when
@@ -49,11 +49,14 @@ always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Cla
 ## Menus (see zipper.ps1)
 
 - `Clear-Host`, `Write-Banner '<TOOL NAME IN CAPS>'`, then `Write-Option '1' 'Zip'` per option (short labels; the key is a
-  White block, a trailing `[value]` DarkGray), `Write-Option '0' 'Exit'` last; Exit closes the window (`[Environment]::Exit(0)`).
+  DarkGray block, a trailing `[value]` DarkGray), `Write-Option '0' 'Exit'` last; Exit closes the window (`[Environment]::Exit(0)`).
+  Back, More and Exit labels are dimmed. The key Enter picks (the default) is a White block; Up/Down move it, Space or
+  Enter picks it, the same as the menu helper in therepos/proxmox. A list too long for one screen pages with `More`
+  (next page) and `Back` (previous page), `Page 1 of 2` on the status line, as `choose_long` there.
 - Prompt `Choose 0-N`, one keypress. Never write "press Enter"; defaults show as `[value]` or `(blank = ...)`.
 - One title per screen. Choosing an action clears the screen and shows `Write-Banner '<TOOL> > <Option>'` above
   its result; the action prints no title of its own. Repeated-use tools
-  then end the result with `Read-Footer` (`1 Menu`, `0 Exit`) and redraw the menu with the last choice as default
+  then end the result with `Read-Footer` (`1 Menu`, `0 Exit`, Enter is Menu) and redraw the menu with the last choice as default
   (`Choose 0-N [1]`); navigation (Settings, Back) skips the footer. One-shot tools run once and end (only an elevated
   window may pause before closing).
 - Settings is a submenu `<TOOL> > Settings`: `Set <thing>   [current value]`, `N  Back`, `0  Exit`, saved between runs;
