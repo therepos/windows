@@ -33,7 +33,8 @@ always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Cla
     setting for admin windows); classic console when Terminal is missing. Once it opens, the original
     window closes (only one window at a time); if the admin prompt is refused, it stays with `Cancelled.`
   - `layout`: `Set-WindowRight` at top level before the first screen (after the elevate check, never in a
-    hidden or scheduled run) puts the window on the right half of its screen.
+    hidden or scheduled run) puts the window on the right half of its screen. `Show-FolderLeft <folder>` after it
+    puts File Explorer (the front window, else a new one on `<folder>`) on the left half of that same screen.
   - `shortcut`: every script with a menu offers Settings > `Shortcut '<name>'  [on/off]`. It saves a local
     copy in `%LOCALAPPDATA%\<name>` and adds `function <name> { & "$env:LOCALAPPDATA\<name>\<name>.ps1" }`
     to `$PROFILE`; nothing is fetched when it runs, and off/on downloads the latest copy (keeping the old one if the download fails). Use `Show-ShortcutSettings '<TITLE>'`
