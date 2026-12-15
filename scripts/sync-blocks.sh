@@ -403,10 +403,12 @@ function Switch-Shortcut([switch]$KeepCopy) {
             return
         }
         New-Item -ItemType Directory -Path (Split-Path -Path $copy -Parent) -Force | Out-Null
-        $stale = $false
+        $stale = $false; $fetched = $false
         if ($PSCommandPath -and ($PSCommandPath -ne $copy) -and (Test-Path -LiteralPath $PSCommandPath)) {
             Copy-Item -LiteralPath $PSCommandPath -Destination $copy -Force
-        } elseif (-not (Save-ShortcutCopy $copy)) {
+        } elseif (Save-ShortcutCopy $copy) {
+            $fetched = $true
+        } else {
             if ($script:ShortcutKept -and -not (Test-Path -LiteralPath $copy)) { [IO.File]::WriteAllBytes($copy, $script:ShortcutKept) }
             if (-not (Test-Path -LiteralPath $copy)) { throw 'the download failed. Check the connection and try again.' }
             $stale = $true
@@ -417,8 +419,13 @@ function Switch-Shortcut([switch]$KeepCopy) {
         }
         if (-not (Test-Path -LiteralPath $PROFILE)) { New-Item -ItemType File -Path $PROFILE -Force | Out-Null }
         Add-Content -LiteralPath $PROFILE "`n$(Get-ShortcutLine)"
+        $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
+        $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
+        if ($fetched)    { Say "  Downloaded the latest copy from GitHub$v." 'Green' }
+        elseif ($stale)  { Say "  Could not download the latest version; kept the previous copy$v." 'Yellow' }
+        else             { Say "  Saved this script as the shortcut copy$v." 'Green' }
         Say "  Shortcut added. In a new PowerShell window, just type: $name" 'Green'
-        if ($stale) { Say "  Could not download the latest version; kept the previous copy." 'Yellow' }
+        Say "  It runs this saved copy, without downloading; turn the shortcut off and on to update it." 'Gray'
     } catch {
         Say "  Could not change the shortcut: $($_.Exception.Message)" 'Red'
     }
