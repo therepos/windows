@@ -37,7 +37,7 @@ always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Cla
     puts File Explorer (the front window, else a new one on `<folder>`) on the left half of that same screen.
   - `shortcut`: every script with a menu offers Settings > `Shortcut '<name>'  [on/off]`. It saves a local
     copy in `%LOCALAPPDATA%\<name>` and adds `function <name> { & "$env:LOCALAPPDATA\<name>\<name>.ps1" }`
-    to `$PROFILE`; nothing is fetched when it runs, and off/on downloads the latest copy (keeping the old one if the download fails). Use `Show-ShortcutSettings '<TITLE>'`
+    to `$PROFILE`; nothing is fetched when it runs, and off/on downloads the latest copy (keeping the old one if the download fails) and says which version it saved. Use `Show-ShortcutSettings '<TITLE>'`
     when the shortcut is the only setting, else `Test-Shortcut` / `Switch-Shortcut` in the script's Settings.
   - `progress`: long steps (installs, downloads, updates) show one live line, `[bar of steps done]  4 of 7   /  1:23`
     (spinner and time only when the total is unknown; none when `$script:ProgressHidden`). Set `$script:Progress =
