@@ -12,6 +12,7 @@
 #   Uses an installed 7-Zip, else downloads 7za.exe into %LOCALAPPDATA%\zipper (no admin)
 # =============================================================================
 
+$Version         = '2026.12.15'
 $DefaultSplitMB  = 500
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/zipper.ps1'
 $ToolDir         = Join-Path $env:LOCALAPPDATA 'zipper'
@@ -286,9 +287,10 @@ function Test-Writable([string]$dir) {
     } catch { return $false }
 }
 
-# The set folder, else the folder of the dropped file; Downloads when that cannot be written
+# The set folder, else the folder holding the dropped item (a drive root itself); Downloads when that cannot be written
 function Get-OutputDir([string]$source) {
     $dir = if ($Settings.OutDir) { $Settings.OutDir } else { [IO.Path]::GetDirectoryName($source) }
+    if (-not $dir) { $dir = $source }
     if ($dir) {
         New-Item -ItemType Directory -Path $dir -Force -ErrorAction SilentlyContinue | Out-Null
         if ((Test-Path -LiteralPath $dir -PathType Container) -and (Test-Writable $dir)) { return $dir }
@@ -494,11 +496,12 @@ function Read-DroppedPaths([string]$What, [scriptblock]$Resolve) {
 #  OPTION 1 - ZIP
 # =====================================================================
 function Invoke-Zip {
-    $targets = Read-DroppedPaths 'files or folders' {
+    # @(): one dropped item would come back as a string, and [0] its first letter
+    $targets = @(Read-DroppedPaths 'files or folders' {
         param($raw)
         $p = [Environment]::ExpandEnvironmentVariables($raw)
         if (Test-PathQuiet $p) { (Resolve-Path -LiteralPath $p).ProviderPath }
-    }
+    })
     $password = Get-Password -Confirm
     $outDir   = Get-OutputDir $targets[0]
     $SplitMB  = $Settings.SplitMB
@@ -584,7 +587,7 @@ function Test-SplitSet([string]$first) {
 }
 
 function Invoke-Unzip {
-    $archives = Read-DroppedPaths 'archives' { param($raw) Resolve-Archive $raw }
+    $archives = @(Read-DroppedPaths 'archives' { param($raw) Resolve-Archive $raw })
     $password = Get-Password
     Say ""
 
@@ -765,6 +768,8 @@ $Settings = Import-Settings
 $labels = @{ '1' = 'Zip'; '2' = 'Unzip' }
 while ($true) {
     Write-Banner 'ZIPPER'
+    Say "  Version $Version" 'Gray'
+    Write-Host ''
     Write-Option '1' 'Zip'
     Write-Option '2' 'Unzip'
     Write-Option '3' 'Settings'
