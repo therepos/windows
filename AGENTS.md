@@ -43,6 +43,8 @@ always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Cla
     (spinner and time only when the total is unknown; none when `$script:ProgressHidden`). Set `$script:Progress =
     @{ Index; Total }` per step and wait with `Wait-WithSpinner`, or run a program with `Invoke-Step <label> <exe> <args> <log>`:
     output goes to the log, then `[ OK ] <label>  m:ss`, or `[FAIL]` with its last lines and the log path.
+- `$Version = 'yyyy.MM.dd'` near the top (`.2` for a second change that day), bumped with every change, shown as a Gray
+  `Version <v>` info line under the main menu banner, so the user can tell which copy runs.
 - Per-tool files (tools, settings, logs, local copy) go in `%LOCALAPPDATA%\<name>`, fetched without admin.
 - Secrets: never hard-coded; ask once, save DPAPI-encrypted (`ConvertFrom-SecureString`) in `settings.json`.
 - Renaming a tool: on first run, move the old name's scheduled task, shortcut and files, then remove them.
@@ -94,6 +96,7 @@ always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Cla
 
 - `"$var?"` reads a variable named `var?`: write `"${var}?..."`.
 - `Split-Path -LiteralPath <p> -Parent` (or `-Leaf`) fails in 5.1 (ambiguous parameter set): use `[IO.Path]::GetDirectoryName` / `GetFileName`.
+- A function returning a one-item array returns a plain string, so `[0]` is its first letter: wrap the call in `@()`.
 - `.BaseObject` on a hashtable reads a key; use `-is [hashtable]` / a cast for runspace results.
 - Running a program (`taskkill.exe`, `winget.exe`) hides `Write-Progress` until the next call; draw progress
   as text lines instead.
