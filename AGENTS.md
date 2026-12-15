@@ -97,6 +97,9 @@ always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Cla
 - `"$var?"` reads a variable named `var?`: write `"${var}?..."`.
 - `Split-Path -LiteralPath <p> -Parent` (or `-Leaf`) fails in 5.1 (ambiguous parameter set): use `[IO.Path]::GetDirectoryName` / `GetFileName`.
 - A function returning a one-item array returns a plain string, so `[0]` is its first letter: wrap the call in `@()`.
+- An `Add-Type` type stays loaded for the whole session (a shortcut runs in the same one): give it a new name
+  whenever its members change (`WinLayout.Api3`).
+- `IsWindowVisible` is true for windows on another virtual desktop: also check DWM cloaking.
 - `.BaseObject` on a hashtable reads a key; use `-is [hashtable]` / a cast for runspace results.
 - Running a program (`taskkill.exe`, `winget.exe`) hides `Write-Progress` until the next call; draw progress
   as text lines instead.
