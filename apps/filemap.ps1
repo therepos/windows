@@ -491,8 +491,9 @@ function Finish([string[]]$Paths, [int]$Files, [long]$Bytes) {
 # =====================================================================
 # >>> layout
 function Initialize-Layout {
-    if ('WinLayout.Api2' -as [type]) { return }
-    Add-Type -Namespace WinLayout -Name Api2 -UsingNamespace System.Text, System.Collections.Generic -MemberDefinition @'
+    # A new name whenever the members change: a type loaded earlier in this session cannot be replaced
+    if ('WinLayout.Api3' -as [type]) { return }
+    Add-Type -Namespace WinLayout -Name Api3 -UsingNamespace System.Text, System.Collections.Generic -MemberDefinition @'
 [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
 [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
 [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
@@ -510,51 +511,62 @@ function Initialize-Layout {
 [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a, uint b, bool attach);
 [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassNameW(IntPtr h, StringBuilder sb, int n);
 [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out RECT r, int s);
+[DllImport("dwmapi.dll", EntryPoint = "DwmGetWindowAttribute")] public static extern int DwmGetCloaked(IntPtr h, int a, out int v, int s);
 [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
 [StructLayout(LayoutKind.Sequential)] public struct MONITORINFO { public int cbSize; public RECT rcMonitor; public RECT rcWork; public uint dwFlags; }
 public delegate bool EnumProc(IntPtr h, IntPtr l);
 [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
-// Visible top-level windows of one class, front to back
+// Top-level windows of one class shown on this desktop (not hidden, not on another virtual desktop), front to back
 public static IntPtr[] Windows(string cls) {
     var list = new List<IntPtr>();
     EnumWindows((h, l) => {
         var sb = new StringBuilder(64);
         GetClassNameW(h, sb, 64);
-        if (sb.ToString() == cls && IsWindowVisible(h)) list.Add(h);
+        int cloaked = 0;
+        if (sb.ToString() == cls && IsWindowVisible(h) && (DwmGetCloaked(h, 14, out cloaked, 4) != 0 || cloaked == 0)) list.Add(h);
         return true;
     }, IntPtr.Zero);
     return list.ToArray();
 }
 '@
 }
-# The window this script shows in. Classic console: its own window. Windows Terminal: the hidden
-# console window is owned by the Terminal window hosting this tab (it may still be opening: wait up to 3 s)
+function Get-WindowProcessName($h) {
+    $id = [uint32]0
+    [void][WinLayout.Api3]::GetWindowThreadProcessId($h, [ref]$id)
+    (Get-Process -Id $id -ErrorAction SilentlyContinue).ProcessName
+}
+# The window this script shows in, looked up once. Classic console: its own window. Windows Terminal: the
+# owner of the hidden console window, else (Terminal versions without an owner) the front Terminal window.
+# A new Terminal window may still be opening: wait up to 3 s.
 function Get-LayoutWindow {
+    if ($null -ne $script:LayoutWindow) { return $script:LayoutWindow }
     $h = [IntPtr]::Zero
-    # Owner first: Terminal's hidden console window still reports itself as visible
     for ($i = 0; $i -lt 15 -and $h -eq [IntPtr]::Zero; $i++) {
-        $c = [WinLayout.Api2]::GetConsoleWindow()
-        $o = if ($c -ne [IntPtr]::Zero) { [WinLayout.Api2]::GetAncestor($c, 3) } else { [IntPtr]::Zero }
-        if ($o -ne [IntPtr]::Zero -and $o -ne $c -and [WinLayout.Api2]::IsWindowVisible($o)) { $h = $o; break }
-        if ($c -ne [IntPtr]::Zero -and $o -eq $c -and [WinLayout.Api2]::IsWindowVisible($c)) { $h = $c; break }
-        Start-Sleep -Milliseconds 200
+        $c = [WinLayout.Api3]::GetConsoleWindow()
+        $o = if ($c -ne [IntPtr]::Zero) { [WinLayout.Api3]::GetAncestor($c, 3) } else { [IntPtr]::Zero }
+        $f = [WinLayout.Api3]::GetForegroundWindow()
+        # Owner first: Terminal's hidden console window still reports itself as visible
+        if ($o -ne [IntPtr]::Zero -and $o -ne $c -and [WinLayout.Api3]::IsWindowVisible($o)) { $h = $o }
+        elseif ($env:WT_SESSION -or (Get-WindowProcessName $c) -eq 'OpenConsole') {
+            if ($f -ne [IntPtr]::Zero -and (Get-WindowProcessName $f) -eq 'WindowsTerminal') { $h = $f }
+        }
+        elseif ($c -ne [IntPtr]::Zero -and [WinLayout.Api3]::IsWindowVisible($c)) { $h = $c }
+        if ($h -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 200 }
     }
-    if ($h -eq [IntPtr]::Zero) { return [IntPtr]::Zero }
-    $owner = [uint32]0
-    [void][WinLayout.Api2]::GetWindowThreadProcessId($h, [ref]$owner)
-    if ((Get-Process -Id $owner -ErrorAction SilentlyContinue).ProcessName -notin
-        'WindowsTerminal', 'conhost', 'OpenConsole', 'powershell', 'pwsh') { return [IntPtr]::Zero }
+    if ($h -ne [IntPtr]::Zero -and (Get-WindowProcessName $h) -notin
+        'WindowsTerminal', 'conhost', 'OpenConsole', 'powershell', 'pwsh') { $h = [IntPtr]::Zero }
+    $script:LayoutWindow = $h
     return $h
 }
-# Fits window $h to the left or right half of the screen that window $screenOf is on.
-# Returns $true when it was already there (nothing moved).
+# Fits window $h to the left or right half of the screen that window $screenOf is on (the main screen
+# when $screenOf is zero). Returns $true when it was already there (nothing moved).
 function Move-WindowHalf($h, $side, $screenOf) {
-    $oldDpi = [WinLayout.Api2]::SetThreadDpiAwarenessContext([IntPtr](-4))
+    $oldDpi = [WinLayout.Api3]::SetThreadDpiAwarenessContext([IntPtr](-4))
     try {
-        [void][WinLayout.Api2]::ShowWindow($h, 9)
-        $mi = New-Object WinLayout.Api2+MONITORINFO
+        [void][WinLayout.Api3]::ShowWindow($h, 9)
+        $mi = New-Object WinLayout.Api3+MONITORINFO
         $mi.cbSize = 40
-        [void][WinLayout.Api2]::GetMonitorInfo([WinLayout.Api2]::MonitorFromWindow($screenOf, 2), [ref]$mi)
+        [void][WinLayout.Api3]::GetMonitorInfo([WinLayout.Api3]::MonitorFromWindow($screenOf, $(if ($screenOf -eq [IntPtr]::Zero) { 1 } else { 2 })), [ref]$mi)
         $w = $mi.rcWork
         $half = [int][Math]::Floor(($w.Right - $w.Left) / 2)
         $x = if ($side -eq 'Left') { $w.Left } else { $w.Left + $half }
@@ -562,22 +574,22 @@ function Move-WindowHalf($h, $side, $screenOf) {
         # Twice: a move to a screen with other scaling makes the window rescale itself
         for ($pass = 0; $pass -lt 2; $pass++) {
             # Grow by the invisible resize borders so the visible frame fills the half exactly
-            $wr = New-Object WinLayout.Api2+RECT
-            $fr = New-Object WinLayout.Api2+RECT
-            [void][WinLayout.Api2]::GetWindowRect($h, [ref]$wr)
+            $wr = New-Object WinLayout.Api3+RECT
+            $fr = New-Object WinLayout.Api3+RECT
+            [void][WinLayout.Api3]::GetWindowRect($h, [ref]$wr)
             $l = 0; $r = 0; $b = 0
-            if ([WinLayout.Api2]::DwmGetWindowAttribute($h, 9, [ref]$fr, 16) -eq 0) {
+            if ([WinLayout.Api3]::DwmGetWindowAttribute($h, 9, [ref]$fr, 16) -eq 0) {
                 $l = $fr.Left - $wr.Left; $r = $wr.Right - $fr.Right; $b = $wr.Bottom - $fr.Bottom
             }
             $tx = $x - $l; $tw = $cx + $l + $r; $th = $w.Bottom - $w.Top + $b
             if ($wr.Left -eq $tx -and $wr.Top -eq $w.Top -and ($wr.Right - $wr.Left) -eq $tw -and ($wr.Bottom - $wr.Top) -eq $th) {
                 return ($pass -eq 0)
             }
-            [void][WinLayout.Api2]::SetWindowPos($h, [IntPtr]::Zero, $tx, $w.Top, $tw, $th, 0x0014)
+            [void][WinLayout.Api3]::SetWindowPos($h, [IntPtr]::Zero, $tx, $w.Top, $tw, $th, 0x0014)
         }
         return $false
     } finally {
-        if ($oldDpi -ne [IntPtr]::Zero) { [void][WinLayout.Api2]::SetThreadDpiAwarenessContext($oldDpi) }
+        if ($oldDpi -ne [IntPtr]::Zero) { [void][WinLayout.Api3]::SetThreadDpiAwarenessContext($oldDpi) }
     }
 }
 function Set-WindowRight {
@@ -587,20 +599,20 @@ function Set-WindowRight {
         if ($h -ne [IntPtr]::Zero) { [void](Move-WindowHalf $h 'Right' $h) }
     } catch {}
 }
-# File Explorer on the left half of this window's screen: the front Explorer window, else a new one on $folder
+# File Explorer on the left half of this window's screen (the main screen when this window is not found):
+# the front Explorer window, else a new one on $folder
 function Show-FolderLeft($folder) {
     try {
         Initialize-Layout
         $h = Get-LayoutWindow
-        if ($h -eq [IntPtr]::Zero) { return }
         $e = [IntPtr]::Zero
-        $open = @([WinLayout.Api2]::Windows('CabinetWClass'))
+        $open = @([WinLayout.Api3]::Windows('CabinetWClass'))
         if ($open.Count) { $e = $open[0] }
         else {
             Start-Process -FilePath 'explorer.exe' -ArgumentList "`"$folder`""
             for ($i = 0; $i -lt 50 -and $e -eq [IntPtr]::Zero; $i++) {
                 Start-Sleep -Milliseconds 200
-                $open = @([WinLayout.Api2]::Windows('CabinetWClass'))
+                $open = @([WinLayout.Api3]::Windows('CabinetWClass'))
                 if ($open.Count) { $e = $open[0] }
             }
         }
@@ -611,17 +623,17 @@ function Show-FolderLeft($folder) {
             Start-Sleep -Milliseconds 250
         }
         # Keys go to this window, not Explorer (joining the front window's input lets the focus move)
-        $fg = [WinLayout.Api2]::GetForegroundWindow()
-        if ($fg -eq $h) { return }
+        $fg = [WinLayout.Api3]::GetForegroundWindow()
+        if ($h -eq [IntPtr]::Zero -or $fg -eq $h) { return }
         $fgPid = [uint32]0
-        $fgThread = [WinLayout.Api2]::GetWindowThreadProcessId($fg, [ref]$fgPid)
-        $me = [WinLayout.Api2]::GetCurrentThreadId()
-        $joined = ($fgThread -ne 0 -and $fgThread -ne $me -and [WinLayout.Api2]::AttachThreadInput($me, $fgThread, $true))
+        $fgThread = [WinLayout.Api3]::GetWindowThreadProcessId($fg, [ref]$fgPid)
+        $me = [WinLayout.Api3]::GetCurrentThreadId()
+        $joined = ($fgThread -ne 0 -and $fgThread -ne $me -and [WinLayout.Api3]::AttachThreadInput($me, $fgThread, $true))
         try {
-            [void][WinLayout.Api2]::BringWindowToTop($h)
-            [void][WinLayout.Api2]::SetForegroundWindow($h)
+            [void][WinLayout.Api3]::BringWindowToTop($h)
+            [void][WinLayout.Api3]::SetForegroundWindow($h)
         } finally {
-            if ($joined) { [void][WinLayout.Api2]::AttachThreadInput($me, $fgThread, $false) }
+            if ($joined) { [void][WinLayout.Api3]::AttachThreadInput($me, $fgThread, $false) }
         }
     } catch {}
 }
