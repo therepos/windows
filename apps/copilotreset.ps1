@@ -1,0 +1,317 @@
+# irm "https://github.com/therepos/windows/raw/main/apps/copilotreset.ps1?$(Get-Random)" | iex
+# Purpose: Clear the Copilot desktop app's local data so its Recent list matches the web
+# =============================================================================
+# Note:
+#   Closes Copilot, renames %LOCALAPPDATA%\Microsoft\Copilot to Copilot.old (replacing an older one), reopens Copilot
+#   Chats stay online; sign in again when Copilot opens
+# =============================================================================
+
+$ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/copilotreset.ps1'
+$Version   = '2026.12.15'
+
+# >>> say
+function Say($msg, $color = 'Gray') { Write-Host $msg -ForegroundColor $color }
+# <<< say
+# >>> menukey
+# Option rows on screen since the banner (key, text, line), for Read-MenuKey's White key
+$script:MenuRows = New-Object System.Collections.ArrayList
+function Read-MenuKey([string]$Prompt, [string]$Valid, [string]$Default = '') {
+    $rows = @($script:MenuRows | Where-Object { $Valid.Contains($_.Key) })
+    $script:MenuRows.Clear()
+    $cur = -1
+    for ($i = 0; $i -lt $rows.Count; $i++) { if ($rows[$i].Key -eq $Default) { $cur = $i } }
+    # The rows can be redrawn only while none has scrolled: the cursor is above the last line
+    $top = -1
+    try {
+        $y = [Console]::CursorTop
+        if ($rows.Count -and $y -lt [Console]::BufferHeight - 1 -and $rows[-1].Top -lt $y) { $top = $y }
+    } catch {}
+    Write-Host "  $Prompt$(if ($Default) { " [$Default]" }): " -ForegroundColor White -NoNewline
+    if ($top -ge 0 -and $cur -ge 0 -and -not (Write-MenuPick $rows -1 $cur $Prompt $top)) { $top = -1 }
+    while ($true) {
+        try {
+            $k = [Console]::ReadKey($true)
+            if ($top -ge 0 -and ($k.Key -eq 'UpArrow' -or $k.Key -eq 'DownArrow')) {
+                $n = $cur
+                if ($k.Key -eq 'UpArrow') { if ($cur -lt 0) { $n = $rows.Count - 1 } elseif ($cur -gt 0) { $n = $cur - 1 } }
+                elseif ($cur -lt $rows.Count - 1) { $n = $cur + 1 }
+                if ($n -ne $cur) {
+                    if (Write-MenuPick $rows $cur $n $Prompt $top) { $cur = $n; $Default = $rows[$n].Key } else { $top = -1 }
+                }
+                continue
+            }
+            $c = if ($k.Key -eq 'Enter') { $Default } elseif ($k.Key -eq 'Spacebar' -and $cur -ge 0) { $rows[$cur].Key } else { "$($k.KeyChar)" }
+        } catch {
+            # No keyboard (input redirected): fall back to a typed line
+            $line = [Console]::ReadLine()
+            if ($null -eq $line) { throw 'No keyboard input available' }
+            $c = $line.Trim(); if (-not $c) { $c = $Default }
+        }
+        if ($c.Length -eq 1 -and $Valid.Contains($c)) {
+            Write-Host $c
+            # Swallow an Enter typed out of habit so it does not reach the next prompt
+            Start-Sleep -Milliseconds 300
+            try { while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) } } catch {}
+            return $c
+        }
+    }
+}
+# Moves the White key from row Old to row New (-1 = none) and shows New's key in the prompt; false if the console cannot
+function Write-MenuPick($Rows, [int]$Old, [int]$New, [string]$Prompt, [int]$Top) {
+    try {
+        foreach ($i in $Old, $New) {
+            if ($i -lt 0) { continue }
+            [Console]::SetCursorPosition(0, $Rows[$i].Top)
+            Write-MenuRow $Rows[$i].Key $Rows[$i].Text ($i -eq $New)
+        }
+        $text = "  $Prompt [$($Rows[$New].Key)]: "
+        [Console]::SetCursorPosition(0, $Top)
+        Write-Host $text -ForegroundColor White -NoNewline
+        [Console]::SetCursorPosition($text.Length, $Top)
+        return $true
+    } catch { return $false }
+}
+function Write-Banner([string]$Title) {
+    $script:MenuRows.Clear()
+    $line = '  ' + ('=' * 45)
+    Write-Host ''
+    Write-Host $line -ForegroundColor Cyan
+    Write-Host "        $Title" -ForegroundColor Cyan
+    Write-Host $line -ForegroundColor Cyan
+    Write-Host ''
+}
+# "  [ 1 ] Text   [value]": key as a DarkGray block (Read-MenuKey turns the key Enter picks White),
+# a trailing [value] in DarkGray; Back, More and Exit dimmed
+function Write-Option([string]$Key, [string]$Text) {
+    try { if ($Key -ne '0') { [void]$script:MenuRows.Add([pscustomobject]@{ Key = $Key; Text = $Text; Top = [Console]::CursorTop }) } } catch {}
+    Write-MenuRow $Key $Text $false
+}
+function Write-MenuRow([string]$Key, [string]$Text, [bool]$On) {
+    Write-Host '  ' -NoNewline
+    if ($On) { Write-Host " $Key " -BackgroundColor White -ForegroundColor Black -NoNewline }
+    else     { Write-Host " $Key " -BackgroundColor DarkGray -ForegroundColor White -NoNewline }
+    $label = $Text; $value = ''
+    if ($Text -match '^(.*?\S)(\s+\[[^\]]*\])\s*$') { $label = $Matches[1]; $value = $Matches[2] }
+    Write-Host " $label" -ForegroundColor $(if ($Text -in 'Back', 'More', 'Exit') { 'DarkGray' } else { 'White' }) -NoNewline
+    Write-Host $value -ForegroundColor DarkGray
+}
+# End of a result screen: rule, then 1 = back to the menu (Enter too), 0 = exit. -Typed for PowerShell ISE.
+function Read-Footer([switch]$Typed) {
+    Write-Host ''
+    Write-Host ('  ' + ('-' * 45)) -ForegroundColor DarkGray
+    Write-Host '  ' -NoNewline
+    Write-Host ' 1 ' -BackgroundColor White -ForegroundColor Black -NoNewline
+    Write-Host ' Menu   ' -ForegroundColor White -NoNewline
+    Write-Host ' 0 ' -BackgroundColor DarkGray -ForegroundColor White -NoNewline
+    Write-Host ' Exit' -ForegroundColor DarkGray
+    Write-Host ''
+    # Keys pressed while the result was coming would skip it
+    try { while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) } } catch {}
+    if (-not $Typed) { return (Read-MenuKey 'Choose 0-1' '01' '1') }
+    while ($true) {
+        $a = "$(Read-Host '  Choose 0-1 [1]')".Trim()
+        if (-not $a) { $a = '1' }
+        if ($a -in '0', '1') { return $a }
+    }
+}
+# Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
+function Read-Confirm([string]$Prompt) {
+    Write-Host "  $Prompt [y/N]: " -ForegroundColor Red -NoNewline
+    return ("$(Read-Host)".Trim() -in 'y', 'yes')
+}
+# <<< menukey
+# >>> layout
+function Initialize-Layout {
+    # A new name whenever the members change: a type loaded earlier in this session cannot be replaced
+    if ('WinLayout.Api3' -as [type]) { return }
+    Add-Type -Namespace WinLayout -Name Api3 -UsingNamespace System.Text, System.Collections.Generic -MemberDefinition @'
+[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
+[DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+[DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);
+[DllImport("user32.dll")] public static extern IntPtr MonitorFromWindow(IntPtr h, uint f);
+[DllImport("user32.dll")] public static extern bool GetMonitorInfo(IntPtr m, ref MONITORINFO mi);
+[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
+[DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint f);
+[DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int cx, int cy, uint f);
+[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+[DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
+[DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a, uint b, bool attach);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassNameW(IntPtr h, StringBuilder sb, int n);
+[DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out RECT r, int s);
+[DllImport("dwmapi.dll", EntryPoint = "DwmGetWindowAttribute")] public static extern int DwmGetCloaked(IntPtr h, int a, out int v, int s);
+[StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+[StructLayout(LayoutKind.Sequential)] public struct MONITORINFO { public int cbSize; public RECT rcMonitor; public RECT rcWork; public uint dwFlags; }
+public delegate bool EnumProc(IntPtr h, IntPtr l);
+[DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
+// Top-level windows of one class shown on this desktop (not hidden, not on another virtual desktop), front to back
+public static IntPtr[] Windows(string cls) {
+    var list = new List<IntPtr>();
+    EnumWindows((h, l) => {
+        var sb = new StringBuilder(64);
+        GetClassNameW(h, sb, 64);
+        int cloaked = 0;
+        if (sb.ToString() == cls && IsWindowVisible(h) && (DwmGetCloaked(h, 14, out cloaked, 4) != 0 || cloaked == 0)) list.Add(h);
+        return true;
+    }, IntPtr.Zero);
+    return list.ToArray();
+}
+'@
+}
+function Get-WindowProcessName($h) {
+    $id = [uint32]0
+    [void][WinLayout.Api3]::GetWindowThreadProcessId($h, [ref]$id)
+    (Get-Process -Id $id -ErrorAction SilentlyContinue).ProcessName
+}
+# The window this script shows in, looked up once. Classic console: its own window. Windows Terminal: the
+# owner of the hidden console window, else (Terminal versions without an owner) the front Terminal window.
+# A new Terminal window may still be opening: wait up to 3 s.
+function Get-LayoutWindow {
+    if ($null -ne $script:LayoutWindow) { return $script:LayoutWindow }
+    $h = [IntPtr]::Zero
+    for ($i = 0; $i -lt 15 -and $h -eq [IntPtr]::Zero; $i++) {
+        $c = [WinLayout.Api3]::GetConsoleWindow()
+        $o = if ($c -ne [IntPtr]::Zero) { [WinLayout.Api3]::GetAncestor($c, 3) } else { [IntPtr]::Zero }
+        $f = [WinLayout.Api3]::GetForegroundWindow()
+        # Owner first: Terminal's hidden console window still reports itself as visible
+        if ($o -ne [IntPtr]::Zero -and $o -ne $c -and [WinLayout.Api3]::IsWindowVisible($o)) { $h = $o }
+        elseif ($env:WT_SESSION -or (Get-WindowProcessName $c) -eq 'OpenConsole') {
+            if ($f -ne [IntPtr]::Zero -and (Get-WindowProcessName $f) -eq 'WindowsTerminal') { $h = $f }
+        }
+        elseif ($c -ne [IntPtr]::Zero -and [WinLayout.Api3]::IsWindowVisible($c)) { $h = $c }
+        if ($h -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 200 }
+    }
+    if ($h -ne [IntPtr]::Zero -and (Get-WindowProcessName $h) -notin
+        'WindowsTerminal', 'conhost', 'OpenConsole', 'powershell', 'pwsh') { $h = [IntPtr]::Zero }
+    $script:LayoutWindow = $h
+    return $h
+}
+# Fits window $h to the left or right half of the screen that window $screenOf is on (the main screen
+# when $screenOf is zero). Returns $true when it was already there (nothing moved).
+function Move-WindowHalf($h, $side, $screenOf) {
+    $oldDpi = [WinLayout.Api3]::SetThreadDpiAwarenessContext([IntPtr](-4))
+    try {
+        [void][WinLayout.Api3]::ShowWindow($h, 9)
+        $mi = New-Object WinLayout.Api3+MONITORINFO
+        $mi.cbSize = 40
+        [void][WinLayout.Api3]::GetMonitorInfo([WinLayout.Api3]::MonitorFromWindow($screenOf, $(if ($screenOf -eq [IntPtr]::Zero) { 1 } else { 2 })), [ref]$mi)
+        $w = $mi.rcWork
+        $half = [int][Math]::Floor(($w.Right - $w.Left) / 2)
+        $x = if ($side -eq 'Left') { $w.Left } else { $w.Left + $half }
+        $cx = if ($side -eq 'Left') { $half } else { $w.Right - $w.Left - $half }
+        # Twice: a move to a screen with other scaling makes the window rescale itself
+        for ($pass = 0; $pass -lt 2; $pass++) {
+            # Grow by the invisible resize borders so the visible frame fills the half exactly
+            $wr = New-Object WinLayout.Api3+RECT
+            $fr = New-Object WinLayout.Api3+RECT
+            [void][WinLayout.Api3]::GetWindowRect($h, [ref]$wr)
+            $l = 0; $r = 0; $b = 0
+            if ([WinLayout.Api3]::DwmGetWindowAttribute($h, 9, [ref]$fr, 16) -eq 0) {
+                $l = $fr.Left - $wr.Left; $r = $wr.Right - $fr.Right; $b = $wr.Bottom - $fr.Bottom
+            }
+            $tx = $x - $l; $tw = $cx + $l + $r; $th = $w.Bottom - $w.Top + $b
+            if ($wr.Left -eq $tx -and $wr.Top -eq $w.Top -and ($wr.Right - $wr.Left) -eq $tw -and ($wr.Bottom - $wr.Top) -eq $th) {
+                return ($pass -eq 0)
+            }
+            [void][WinLayout.Api3]::SetWindowPos($h, [IntPtr]::Zero, $tx, $w.Top, $tw, $th, 0x0014)
+        }
+        return $false
+    } finally {
+        if ($oldDpi -ne [IntPtr]::Zero) { [void][WinLayout.Api3]::SetThreadDpiAwarenessContext($oldDpi) }
+    }
+}
+function Set-WindowRight {
+    try {
+        Initialize-Layout
+        $h = Get-LayoutWindow
+        if ($h -ne [IntPtr]::Zero) { [void](Move-WindowHalf $h 'Right' $h) }
+    } catch {}
+}
+# File Explorer on the left half of this window's screen (the main screen when this window is not found):
+# the front Explorer window, else a new one on $folder
+function Show-FolderLeft($folder) {
+    try {
+        Initialize-Layout
+        $h = Get-LayoutWindow
+        $e = [IntPtr]::Zero
+        $open = @([WinLayout.Api3]::Windows('CabinetWClass'))
+        if ($open.Count) { $e = $open[0] }
+        else {
+            Start-Process -FilePath 'explorer.exe' -ArgumentList "`"$folder`""
+            for ($i = 0; $i -lt 50 -and $e -eq [IntPtr]::Zero; $i++) {
+                Start-Sleep -Milliseconds 200
+                $open = @([WinLayout.Api3]::Windows('CabinetWClass'))
+                if ($open.Count) { $e = $open[0] }
+            }
+        }
+        if ($e -eq [IntPtr]::Zero) { return }
+        # A new Explorer window restores its last position just after it shows: repeat until it stays
+        for ($i = 0; $i -lt 8; $i++) {
+            if (Move-WindowHalf $e 'Left' $h) { break }
+            Start-Sleep -Milliseconds 250
+        }
+        # Keys go to this window, not Explorer (joining the front window's input lets the focus move)
+        $fg = [WinLayout.Api3]::GetForegroundWindow()
+        if ($h -eq [IntPtr]::Zero -or $fg -eq $h) { return }
+        $fgPid = [uint32]0
+        $fgThread = [WinLayout.Api3]::GetWindowThreadProcessId($fg, [ref]$fgPid)
+        $me = [WinLayout.Api3]::GetCurrentThreadId()
+        $joined = ($fgThread -ne 0 -and $fgThread -ne $me -and [WinLayout.Api3]::AttachThreadInput($me, $fgThread, $true))
+        try {
+            [void][WinLayout.Api3]::BringWindowToTop($h)
+            [void][WinLayout.Api3]::SetForegroundWindow($h)
+        } finally {
+            if ($joined) { [void][WinLayout.Api3]::AttachThreadInput($me, $fgThread, $false) }
+        }
+    } catch {}
+}
+# <<< layout
+Set-WindowRight
+
+Clear-Host
+Write-Banner 'COPILOT RESET'
+Say "  Version $Version" 'Gray'
+Say ''
+
+$data   = Join-Path $env:LOCALAPPDATA 'Microsoft\Copilot'
+$backup = Join-Path $env:LOCALAPPDATA 'Microsoft\Copilot.old'
+$exe    = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Copilot\Application\copilotapp.exe'
+
+$running = @(Get-Process -Name copilotapp -ErrorAction SilentlyContinue)
+foreach ($p in $running) { if ($p.Path) { $exe = $p.Path; break } }
+
+if (-not (Test-Path -LiteralPath $data)) {
+    Say "  Nothing to clear: $data not found." 'Yellow'
+    return
+}
+
+if ($running.Count) {
+    Say '  Closing Copilot' 'DarkGray'
+    $running | Stop-Process -Force -ErrorAction SilentlyContinue
+    for ($i = 0; $i -lt 20 -and (Get-Process -Name copilotapp -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 }
+}
+
+try {
+    if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction Stop }
+    # Files can stay locked for a moment after the app closes
+    $done = $false
+    for ($i = 0; $i -lt 10 -and -not $done; $i++) {
+        try { Rename-Item -LiteralPath $data -NewName 'Copilot.old' -ErrorAction Stop; $done = $true }
+        catch { if ($i -eq 9) { throw }; Start-Sleep -Milliseconds 500 }
+    }
+    Say '  Local Copilot data cleared (old copy in Copilot.old).' 'Green'
+} catch {
+    Say "  Failed: $($_.Exception.Message)" 'Red'
+    Say '  Close Copilot (also in the system tray) and run this again.' 'Yellow'
+    return
+}
+
+if (Test-Path -LiteralPath $exe) {
+    Start-Process -FilePath $exe
+    Say '  Copilot reopened. Sign in again if asked.' 'Gray'
+} else {
+    Say '  Open Copilot and sign in again.' 'Gray'
+}
