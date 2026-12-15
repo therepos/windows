@@ -24,6 +24,7 @@ NAMES = {
     'agentprofiler': 'Agent Profiler',
     'appupdate': 'App Update',
     'checkenv': 'Check Env',
+    'copilotreset': 'Copilot Reset',
     'dedupe': 'Dedupe',
     'displayswitch': 'Display Switch',
     'extractfiles': 'Extract Files',
