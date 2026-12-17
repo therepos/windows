@@ -25,13 +25,14 @@ always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Cla
   behaviour belongs in a block. Blocks:
   - `say`: `Say <text> <colour>` (Cyan headings, White options, Gray info, Green done, Yellow warnings, Red errors, DarkGray progress)
   - `menukey`: the menu look and input: `Write-Banner`, `Write-Option` (key blocks), `Read-MenuKey` (one keypress;
-    Up/Down move the White key), `Read-Footer` (ends a result screen), `Read-Confirm` (critical y/N, needs Enter)
+    Up/Down move the White key), `Read-Footer` (ends a result screen; `-Again '<Action>'` offers the action again), `Read-Confirm` (critical y/N, needs Enter)
   - `downloads`: `Get-DownloadsFolder`, the real Downloads folder (default output)
-  - `elevate`: `if (-not (Test-Admin)) { Start-Elevated $ScriptUrl; return }`, only when admin is needed;
-    `-NoExit` for one-shot scripts whose output must stay. Re-runs the bootstrap, or the local copy when
+  - `elevate`: `if (-not (Test-Admin)) { Start-Elevated $ScriptUrl; return }`, only when admin is needed.
+    Re-runs the bootstrap, or the local copy when
     started from a shortcut, in an admin Windows Terminal window (Windows ignores the default-terminal
     setting for admin windows); classic console when Terminal is missing. Once it opens, the original
     window closes (only one window at a time); if the admin prompt is refused, it stays with `Cancelled.`
+    The admin window stays open at a PowerShell prompt when the script ends (`-NoExit`).
   - `layout`: `Set-WindowRight` at top level before the first screen (after the elevate check, never in a
     hidden or scheduled run) puts the window on the right half of its screen. `Show-FolderLeft <folder>` after it
     puts File Explorer (the front window, else a new one on `<folder>`) on the left half of that same screen.
@@ -52,7 +53,8 @@ always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Cla
 ## Menus (see zipper.ps1)
 
 - `Clear-Host`, `Write-Banner '<TOOL NAME IN CAPS>'`, then `Write-Option '1' 'Zip'` per option (short labels; the key is a
-  DarkGray block, a trailing `[value]` DarkGray), `Write-Option '0' 'Exit'` last; Exit closes the window (`[Environment]::Exit(0)`).
+  DarkGray block, a trailing `[value]` DarkGray), `Write-Option '0' 'Exit'` last; Exit ends the script and
+  leaves the PowerShell prompt (`break` / `return`, never `[Environment]::Exit`; lint checks).
   Back, More and Exit labels are dimmed. The key Enter picks (the default) is a White block; Up/Down move it, Space or
   Enter picks it, the same as the menu helper in therepos/proxmox. A list too long for one screen pages with `More`
   (next page) and `Back` (previous page), `Page 1 of 2` on the status line, as `choose_long` there.
@@ -60,8 +62,9 @@ always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Cla
 - One title per screen. Choosing an action clears the screen and shows `Write-Banner '<TOOL> > <Option>'` above
   its result; the action prints no title of its own. Repeated-use tools
   then end the result with `Read-Footer` (`1 Menu`, `0 Exit`, Enter is Menu) and redraw the menu with the last choice as default
-  (`Choose 0-N [1]`); navigation (Settings, Back) skips the footer. One-shot tools run once and end (only an elevated
-  window may pause before closing).
+  (`Choose 0-N [1]`); navigation (Settings, Back) skips the footer. An action the user repeats (zipper's Zip, Unzip) ends with
+  `Read-Footer -Again '<Action>'` (`1 <Action>`, `2 Menu`, `0 Exit`, Enter runs it again on a fresh screen). One-shot tools
+  run once and end at the prompt, with no pause.
 - Settings is a submenu `<TOOL> > Settings`: `Set <thing>   [current value]`, `N  Back`, `0  Exit`, saved between runs;
   blank keeps the current value. Each change ends with `Read-Footer`.
 - Critical y/N (replace, delete, Recycle Bin, uninstall) uses `Read-Confirm` (red, typed, needs Enter; blank is no).
