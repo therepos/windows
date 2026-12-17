@@ -2,17 +2,19 @@
 # Purpose: Send files and folders straight to another Windows PC on the same network, encrypted with a shared code
 # =============================================================================
 # Usage:
-#   1 = Send       files or folders -> a PC that has Receive open (found on the network, or by name or address)
-#   2 = Receive    wait for files; saved to Downloads, never replacing a file (name (2).ext)
-#   3 = Settings   transfer code, save-to folder, and the 'filesend' shortcut (local copy in %LOCALAPPDATA%\filesend)
+#   1 = Send       push files or folders -> a PC that has Receive open (found on the network, or by name or address)
+#   2 = Fetch      pull the files a PC has Receive open and shared; both Send and Fetch only connect out (no open port)
+#   3 = Receive    wait; take pushed files, and optionally share files for the other PC to Fetch; saves to Downloads
+#   4 = Settings   transfer code, save-to folder, and the 'filesend' shortcut (local copy in %LOCALAPPDATA%\filesend)
 #   0 = Exit
 #
 # Note:
 #   Same transfer code on both PCs: asked once, saved encrypted for this Windows user
-#   Receive asks for admin once per PC, to add the firewall rule 'filesend' (port 53318, local network only)
+#   Only the PC on Receive needs the firewall rule 'filesend' (admin once, port 53318, local network only); the other
+#   PC only connects out, so a locked-down PC can Send and Fetch even when it cannot open a port
 # =============================================================================
 
-$Version   = '2026.12.17'
+$Version   = '2026.12.17.2'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/filesend.ps1'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'filesend'
 $Port      = 53318
@@ -467,7 +469,7 @@ function Split-Dropped([string]$line) {
     }
 }
 
-function Read-DroppedPaths([string]$What) {
+function Read-DroppedPaths([string]$What, [switch]$AllowEmpty) {
     $items = New-Object System.Collections.Generic.List[string]
     Say ""
     Say "  Drop $What here (one or many, then a blank line):" 'Cyan'
@@ -475,7 +477,7 @@ function Read-DroppedPaths([string]$What) {
         Write-Host '  > ' -NoNewline
         $line = [Console]::ReadLine()
         if ([string]::IsNullOrWhiteSpace($line)) {
-            if ($items.Count) { return $items.ToArray() }
+            if ($items.Count -or $AllowEmpty) { return $items.ToArray() }
             continue
         }
         foreach ($raw in Split-Dropped $line) {
@@ -557,20 +559,25 @@ function Find-Receivers([string[]]$Known, [int]$WaitMs = 1500) {
             try { $data = $udp.Receive([ref]$ep) } catch { continue }
             $text = [Text.Encoding]::UTF8.GetString($data)
             if (-not $text.StartsWith("${Magic}!")) { continue }
+            # Reply is "<Magic>!<name>|<sharedCount>"; the name itself never holds '|' (not valid in a PC name)
+            $rest = $text.Substring($Magic.Length + 1)
+            $bar = $rest.LastIndexOf('|')
+            $shared = 0
+            if ($bar -ge 0) { [void][int]::TryParse($rest.Substring($bar + 1), [ref]$shared); $rest = $rest.Substring(0, $bar) }
             # One row per PC, even when it answers on two addresses (cable and Wi-Fi)
-            $name = Format-PeerName $text.Substring($Magic.Length + 1)
-            if (-not $found.Contains($name)) { $found[$name] = [pscustomobject]@{ Name = $name; Address = $ep.Address.ToString() } }
+            $name = Format-PeerName $rest
+            if (-not $found.Contains($name)) { $found[$name] = [pscustomobject]@{ Name = $name; Address = $ep.Address.ToString(); Shared = $shared } }
         }
     } catch {} finally { $udp.Close() }
     return , @($found.Values)
 }
 
-function Send-DiscoveryReply($Udp) {
+function Send-DiscoveryReply($Udp, [int]$SharedCount) {
     $ep = New-Object Net.IPEndPoint ([Net.IPAddress]::Any, 0)
     try {
         $data = $Udp.Receive([ref]$ep)
         if ([Text.Encoding]::ASCII.GetString($data) -ne "${Magic}?") { return }
-        $reply = [Text.Encoding]::UTF8.GetBytes("${Magic}!" + [Environment]::MachineName)
+        $reply = [Text.Encoding]::UTF8.GetBytes("${Magic}!" + [Environment]::MachineName + '|' + $SharedCount)
         [void]$Udp.Send($reply, $reply.Length, $ep)
     } catch {}
 }
@@ -737,9 +744,11 @@ function Write-Transfer([long]$Done, [long]$Total, $Watch) {
 }
 
 # =====================================================================
-#  OPTION 1 - SEND
+#  TRANSFER: connect, and the two stream halves (push data out / pull data in).
+#  The PC that connects is always the TCP client; files flow whichever way the
+#  hello message asks, so only the PC on Receive ever needs an open port.
 # =====================================================================
-function Connect-Receiver([string]$Address) {
+function Connect-Host([string]$Address) {
     $client = New-Object Net.Sockets.TcpClient
     try {
         $ar = $client.BeginConnect($Address, $Port, $null, $null)
@@ -754,70 +763,113 @@ function Connect-Receiver([string]$Address) {
     return $client
 }
 
-# Returns Name (the receiver's), Count, Bytes and Skipped (files that could not be opened)
-function Send-Files([string]$Address, $Items, [string]$Code) {
+# Streams $Items out over an open channel, then waits for the far side to confirm.
+# Returns Count, Bytes and Skipped (files that could not be opened).
+function Write-Items($Ch, $Items) {
     $total = [long]0
     foreach ($it in $Items) { $total += $it.Size }
-    $client = Connect-Receiver $Address
-    $ch = $null
-    try {
-        $ch = Open-Channel $client.GetStream() $Code $true
-        Write-Control $ch @{ t = 'hello'; name = [Environment]::MachineName; count = @($Items).Count; total = $total }
-        $reply = Read-Control $ch
-        if ($reply.t -ne 'ok') { throw 'Unexpected data from the other PC' }
-        $buf = New-Object byte[] ($Chunk + 1)
-        $buf[0] = 1
-        $done = [long]0
-        $count = 0
-        $skipped = New-Object System.Collections.ArrayList
-        $sw = [Diagnostics.Stopwatch]::StartNew()
-        $script:LastDraw = [long]0
-        foreach ($it in $Items) {
-            $fs = $null
-            try { $fs = [IO.File]::Open($it.Full, 'Open', 'Read', 'ReadWrite') }
-            catch { [void]$skipped.Add($it.Rel); $total -= $it.Size; continue }
-            try {
-                $size = [long]$fs.Length
-                $total += $size - $it.Size
-                Write-Control $ch @{ t = 'file'; path = $it.Rel; size = $size }
-                $left = $size
-                while ($left -gt 0) {
-                    $n = $fs.Read($buf, 1, [int][Math]::Min([long]$Chunk, $left))
-                    if ($n -le 0) { throw "'$($it.Rel)' changed while it was sent" }
-                    Write-Frame $ch $buf ($n + 1)
-                    $left -= $n
-                    $done += $n
-                    Write-Transfer $done $total $sw
-                }
-            } finally { $fs.Dispose() }
-            $count++
-        }
-        Write-Control $ch @{ t = 'done' }
-        $end = Read-Control $ch
-        if ($end.t -ne 'done' -or [int]$end.count -ne $count) { throw 'The other PC did not confirm every file' }
-        return [pscustomobject]@{ Name = (Format-PeerName ([string]$reply.name)); Count = $count; Bytes = $done; Skipped = $skipped.ToArray() }
-    } finally {
-        if (-not $script:ProgressHidden) { Clear-LiveLine }
-        Close-Channel $ch
-        $client.Close()
+    $buf = New-Object byte[] ($Chunk + 1)
+    $buf[0] = 1
+    $done = [long]0
+    $count = 0
+    $skipped = New-Object System.Collections.ArrayList
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $script:LastDraw = [long]0
+    foreach ($it in $Items) {
+        $fs = $null
+        try { $fs = [IO.File]::Open($it.Full, 'Open', 'Read', 'ReadWrite') }
+        catch { [void]$skipped.Add($it.Rel); $total -= $it.Size; continue }
+        try {
+            $size = [long]$fs.Length
+            $total += $size - $it.Size
+            Write-Control $Ch @{ t = 'file'; path = $it.Rel; size = $size }
+            $left = $size
+            while ($left -gt 0) {
+                $n = $fs.Read($buf, 1, [int][Math]::Min([long]$Chunk, $left))
+                if ($n -le 0) { throw "'$($it.Rel)' changed while it was sent" }
+                Write-Frame $Ch $buf ($n + 1)
+                $left -= $n
+                $done += $n
+                Write-Transfer $done $total $sw
+            }
+        } finally { $fs.Dispose() }
+        $count++
     }
+    Write-Control $Ch @{ t = 'done' }
+    $end = Read-Control $Ch
+    if ($end.t -ne 'done' -or [int]$end.count -ne $count) { throw 'The other PC did not confirm every file' }
+    return [pscustomobject]@{ Count = $count; Bytes = $done; Skipped = $skipped.ToArray() }
 }
 
-# Pick the PC to send to; returns its Name and Address, or 'back' / 'quit'
-function Select-Receiver([string]$Summary) {
+# Saves files coming in over an open channel until 'done', then confirms.
+# Returns Count, Bytes and Saved (top-level names). (Resolve-Target is defined below.)
+function Read-Items($Ch, [string]$SaveDir, [long]$Total) {
+    $tops  = @{}
+    $saved = New-Object System.Collections.ArrayList
+    $bytes = [long]0
+    $count = 0
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $script:LastDraw = [long]0
+    while ($true) {
+        $msg = Read-Control $Ch
+        if ($msg.t -eq 'done') { break }
+        if ($msg.t -ne 'file') { throw 'Unexpected data from the other PC' }
+        $target = Resolve-Target $SaveDir ([string]$msg.path) $tops
+        $left = [long]$msg.size
+        if ($left -lt 0) { throw 'Unexpected data from the other PC' }
+        $part = "$target.part"
+        $fs = [IO.File]::Open($part, 'Create', 'Write', 'None')
+        $ok = $false
+        try {
+            while ($left -gt 0) {
+                $p = Read-Frame $Ch
+                $n = $p.Length - 1
+                if ($p[0] -ne 1 -or $n -lt 1 -or $n -gt $left) { throw 'Unexpected data from the other PC' }
+                $fs.Write($p, 1, $n)
+                $left -= $n
+                $bytes += $n
+                Write-Transfer $bytes ([Math]::Max($Total, $bytes)) $sw
+            }
+            $ok = $true
+        } finally {
+            $fs.Dispose()
+            if (-not $ok) { Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue }
+        }
+        [IO.File]::Move($part, $target)
+        $count++
+        $top = $target.Substring([IO.Path]::GetFullPath($SaveDir).TrimEnd('\', '/').Length + 1) -split '[\\/]' | Select-Object -First 1
+        if ($saved -notcontains $top) { [void]$saved.Add($top) }
+    }
+    Write-Control $Ch @{ t = 'done'; count = $count }
+    return [pscustomobject]@{ Count = $count; Bytes = $bytes; Saved = $saved.ToArray() }
+}
+
+# Pick the PC to connect to; returns the chosen row (Name, Address, Shared) or 'back' / 'quit'.
+# -Pull lists how many files each PC is sharing instead of its address.
+function Select-Host([string]$Action, [string]$Summary, [switch]$Pull) {
     while ($true) {
         Clear-Host
-        Write-Banner 'FILESEND > Send'
+        Write-Banner "FILESEND > $Action"
         Say "  $Summary" 'Gray'
         Say "  Searching..." 'DarkGray'
         $found = @(Find-Receivers $Settings.Peers | Select-Object -First 6)
         Clear-Host
-        Write-Banner 'FILESEND > Send'
+        Write-Banner "FILESEND > $Action"
         Say "  $Summary" 'Gray'
-        if (-not $found.Count) { Say "  No PC found. Open Receive on the other PC." 'Yellow' }
+        if (-not $found.Count) {
+            Say "  No PC found. Open Receive on the other PC." 'Yellow'
+        } elseif ($Pull -and -not @($found | Where-Object { $_.Shared -gt 0 }).Count) {
+            Say "  No PC is sharing files. On the other PC choose Receive and drop files to share." 'Yellow'
+        }
         Write-Host ''
         $n = 0
-        foreach ($f in $found) { $n++; Write-Option "$n" ('{0}   [{1}]' -f $f.Name, $f.Address) }
+        foreach ($f in $found) {
+            $n++
+            $tag = if ($Pull) {
+                if ($f.Shared -gt 0) { '{0} file{1}' -f $f.Shared, $(if ($f.Shared -ne 1) { 's' }) } else { 'nothing shared' }
+            } else { $f.Address }
+            Write-Option "$n" ('{0}   [{1}]' -f $f.Name, $tag)
+        }
         Write-Option "$($n + 1)" 'Type address'
         Write-Option "$($n + 2)" 'Search again'
         Write-Option "$($n + 3)" 'Back'
@@ -831,39 +883,96 @@ function Select-Receiver([string]$Summary) {
         if ($k -le $n) { return $found[$k - 1] }
         Write-Host ''
         $a = "$(Read-Host '  PC name or address (blank = back)')".Trim()
-        if ($a) { return [pscustomobject]@{ Name = $a; Address = $a } }
+        if ($a) { return [pscustomobject]@{ Name = $a; Address = $a; Shared = 0 } }
     }
 }
 
+function Save-Peer([string]$Address) {
+    $Settings.Peers = @(@($Address) + @($Settings.Peers | Where-Object { $_ -ne $Address }) | Select-Object -First 5)
+    Export-Settings
+}
+
+# =====================================================================
+#  OPTION 1 - SEND  (push files to a PC that has Receive open)
+# =====================================================================
 function Invoke-Send {
     $code  = Get-Code
     $paths = @(Read-DroppedPaths 'files or folders')
-    $items = Get-SendItems $paths
+    $items = @(Get-SendItems $paths)
     if (-not $items.Count) { Say "  Nothing to send: no files in there." 'Yellow'; return }
     $total = [long]0
     foreach ($it in $items) { $total += $it.Size }
     $summary = '{0} file{1}, {2}' -f $items.Count, $(if ($items.Count -ne 1) { 's' }), (Format-Size $total)
-    $to = Select-Receiver $summary
+    $to = Select-Host 'Send' $summary
     if ($to -is [string]) { return $to }
     Clear-Host
     Write-Banner 'FILESEND > Send'
     Say "  $summary -> $($to.Name)" 'Gray'
     Write-Host ''
     $sw = [Diagnostics.Stopwatch]::StartNew()
+    $client = $null
+    $ch = $null
     try {
-        $r = Send-Files $to.Address $items $code
-        Write-StepResult $true ('{0} file{1} to {2}, {3}' -f $r.Count, $(if ($r.Count -ne 1) { 's' }), $r.Name, (Format-Size $r.Bytes)) $sw.Elapsed
+        $client = Connect-Host $to.Address
+        $ch = Open-Channel $client.GetStream() $code $true
+        Write-Control $ch @{ t = 'hello'; mode = 'push'; name = [Environment]::MachineName; count = $items.Count; total = $total }
+        $reply = Read-Control $ch
+        if ($reply.t -ne 'ok') { throw 'Unexpected data from the other PC' }
+        $r = Write-Items $ch $items
+        $name = Format-PeerName ([string]$reply.name)
+        Write-StepResult $true ('{0} file{1} to {2}, {3}' -f $r.Count, $(if ($r.Count -ne 1) { 's' }), $name, (Format-Size $r.Bytes)) $sw.Elapsed
         foreach ($s in $r.Skipped) { Say "    skipped (in use or no access): $s" 'Yellow' }
-        $Settings.Peers = @(@($to.Address) + @($Settings.Peers | Where-Object { $_ -ne $to.Address }) | Select-Object -First 5)
-        Export-Settings
+        Save-Peer $to.Address
     } catch {
         Write-StepResult $false "Not sent to $($to.Name)" $sw.Elapsed
         Say "  $($_.Exception.Message)" 'Red'
+    } finally {
+        if (-not $script:ProgressHidden) { Clear-LiveLine }
+        Close-Channel $ch
+        if ($client) { $client.Close() }
     }
 }
 
 # =====================================================================
-#  OPTION 2 - RECEIVE
+#  OPTION 2 - FETCH  (pull files a PC has Receive open and shared)
+# =====================================================================
+function Invoke-Fetch {
+    $code = Get-Code
+    $dir  = Get-SaveDir
+    $from = Select-Host 'Fetch' 'Pull files from a PC that has Receive open and shared' -Pull
+    if ($from -is [string]) { return $from }
+    Clear-Host
+    Write-Banner 'FILESEND > Fetch'
+    Say "  From $($from.Name)   Save to $dir" 'Gray'
+    Write-Host ''
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $client = $null
+    $ch = $null
+    try {
+        $client = Connect-Host $from.Address
+        $ch = Open-Channel $client.GetStream() $code $true
+        Write-Control $ch @{ t = 'hello'; mode = 'pull'; name = [Environment]::MachineName }
+        $reply = Read-Control $ch
+        if ($reply.t -eq 'no') { Say "  $($reply.reason)" 'Yellow'; return }
+        if ($reply.t -ne 'ok') { throw 'Unexpected data from the other PC' }
+        $r = Read-Items $ch $dir ([long]$reply.total)
+        $name = Format-PeerName ([string]$reply.name)
+        Write-StepResult $true ('{0} file{1} from {2}, {3}' -f $r.Count, $(if ($r.Count -ne 1) { 's' }), $name, (Format-Size $r.Bytes)) $sw.Elapsed
+        foreach ($s in @($r.Saved | Select-Object -First 10)) { Say "    $s" 'Gray' }
+        if ($r.Saved.Count -gt 10) { Say "    and $($r.Saved.Count - 10) more" 'Gray' }
+        Save-Peer $from.Address
+    } catch {
+        Write-StepResult $false "Not fetched from $($from.Name)" $sw.Elapsed
+        Say "  $($_.Exception.Message)" 'Red'
+    } finally {
+        if (-not $script:ProgressHidden) { Clear-LiveLine }
+        Close-Channel $ch
+        if ($client) { $client.Close() }
+    }
+}
+
+# =====================================================================
+#  OPTION 3 - RECEIVE  (wait; take pushed files, serve shared files to a Fetch)
 # =====================================================================
 function ConvertTo-SafeName([string]$name) {
     $n = $name
@@ -906,8 +1015,9 @@ function Resolve-Target([string]$Root, [string]$Rel, [hashtable]$Tops) {
     return $full
 }
 
-# One sender, from hello to done; returns From, Count, Bytes and Saved (top-level names)
-function Receive-Session($Client, [string]$Code, [string]$SaveDir) {
+# One connection. A 'push' sender streams files in; a 'pull' fetcher receives $ShareItems.
+# Returns a result tagged Kind = recv | sent | rejected.
+function Serve-Connection($Client, [string]$Code, [string]$SaveDir, $ShareItems) {
     $Client.ReceiveTimeout = 30000
     $Client.SendTimeout    = 30000
     $net = $Client.GetStream()
@@ -916,51 +1026,28 @@ function Receive-Session($Client, [string]$Code, [string]$SaveDir) {
         $ch = Open-Channel $net $Code $false
         try { $hello = Read-Control $ch }
         catch {
-            # Tell the sender why, in the one message that needs no key
+            # Tell the other PC why, in the one message that needs no key
             if ($_.Exception.Message -eq $BadCode) { try { $net.Write([BitConverter]::GetBytes([int]-1), 0, 4) } catch {} }
             throw
         }
         if ($hello.t -ne 'hello') { throw 'Unexpected data from the other PC' }
-        Write-Control $ch @{ t = 'ok'; name = [Environment]::MachineName }
-        $total = [long]$hello.total
-        $tops  = @{}
-        $saved = New-Object System.Collections.ArrayList
-        $bytes = [long]0
-        $count = 0
-        $sw = [Diagnostics.Stopwatch]::StartNew()
-        $script:LastDraw = [long]0
-        while ($true) {
-            $msg = Read-Control $ch
-            if ($msg.t -eq 'done') { break }
-            if ($msg.t -ne 'file') { throw 'Unexpected data from the other PC' }
-            $target = Resolve-Target $SaveDir ([string]$msg.path) $tops
-            $left = [long]$msg.size
-            if ($left -lt 0) { throw 'Unexpected data from the other PC' }
-            $part = "$target.part"
-            $fs = [IO.File]::Open($part, 'Create', 'Write', 'None')
-            $ok = $false
-            try {
-                while ($left -gt 0) {
-                    $p = Read-Frame $ch
-                    $n = $p.Length - 1
-                    if ($p[0] -ne 1 -or $n -lt 1 -or $n -gt $left) { throw 'Unexpected data from the other PC' }
-                    $fs.Write($p, 1, $n)
-                    $left -= $n
-                    $bytes += $n
-                    Write-Transfer $bytes ([Math]::Max($total, $bytes)) $sw
-                }
-                $ok = $true
-            } finally {
-                $fs.Dispose()
-                if (-not $ok) { Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue }
+        $peer = Format-PeerName ([string]$hello.name)
+        # An empty list can arrive as $null, and @($null).Count is 1: normalize before counting
+        $share = @(); if ($ShareItems) { $share = @($ShareItems) }
+        if ("$($hello.mode)" -eq 'pull') {
+            if (-not $share.Count) {
+                Write-Control $ch @{ t = 'no'; reason = 'This PC is not sharing any files for Fetch' }
+                return [pscustomobject]@{ Kind = 'rejected'; Peer = $peer }
             }
-            [IO.File]::Move($part, $target)
-            $count++
-            $top = $target.Substring([IO.Path]::GetFullPath($SaveDir).TrimEnd('\', '/').Length + 1) -split '[\\/]' | Select-Object -First 1
-            if ($saved -notcontains $top) { [void]$saved.Add($top) }
+            $total = [long]0
+            foreach ($it in $share) { $total += $it.Size }
+            Write-Control $ch @{ t = 'ok'; name = [Environment]::MachineName; count = $share.Count; total = $total }
+            $r = Write-Items $ch $share
+            return [pscustomobject]@{ Kind = 'sent'; Peer = $peer; Count = $r.Count; Bytes = $r.Bytes; Skipped = $r.Skipped }
         }
-        Write-Control $ch @{ t = 'done'; count = $count }
-        return [pscustomobject]@{ From = (Format-PeerName ([string]$hello.name)); Count = $count; Bytes = $bytes; Saved = $saved.ToArray() }
+        Write-Control $ch @{ t = 'ok'; name = [Environment]::MachineName }
+        $r = Read-Items $ch $SaveDir ([long]$hello.total)
+        return [pscustomobject]@{ Kind = 'recv'; Peer = $peer; Count = $r.Count; Bytes = $r.Bytes; Saved = $r.Saved }
     } finally {
         if (-not $script:ProgressHidden) { Clear-LiveLine }
         Close-Channel $ch
@@ -970,6 +1057,10 @@ function Receive-Session($Client, [string]$Code, [string]$SaveDir) {
 function Invoke-Receive {
     $code = Get-Code
     $dir  = Get-SaveDir
+    Say ""
+    Say "  Share files for the other PC to Fetch? Drop them here, or a blank line to only receive." 'Cyan'
+    $dropped = @(Read-DroppedPaths 'files to share' -AllowEmpty)
+    $shareItems = @(); if ($dropped.Count) { $shareItems = @(Get-SendItems $dropped) }
     Enable-Firewall
     $listener = New-Object Net.Sockets.TcpListener ([Net.IPAddress]::Any, $Port)
     try { $listener.Start() }
@@ -980,8 +1071,12 @@ function Invoke-Receive {
     Say ""
     Say "  This PC   $([Environment]::MachineName)   $addresses" 'White'
     Say "  Save to   $dir" 'Gray'
+    if (@($shareItems).Count) {
+        $st = [long]0; foreach ($it in $shareItems) { $st += $it.Size }
+        Say ("  Sharing   {0} file{1}, {2} for Fetch" -f @($shareItems).Count, $(if (@($shareItems).Count -ne 1) { 's' }), (Format-Size $st)) 'Gray'
+    }
     Say ""
-    Say "  Waiting for files. Any key stops." 'Cyan'
+    Say "  Waiting. Any key stops." 'Cyan'
     Say ""
     try { while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) } } catch {}
     try {
@@ -989,16 +1084,23 @@ function Invoke-Receive {
             $key = $false
             try { $key = [Console]::KeyAvailable } catch {}
             if ($key) { [void][Console]::ReadKey($true); break }
-            if ($udp -and $udp.Available -gt 0) { Send-DiscoveryReply $udp; continue }
+            if ($udp -and $udp.Available -gt 0) { Send-DiscoveryReply $udp (@($shareItems).Count); continue }
             if (-not $listener.Pending()) { Start-Sleep -Milliseconds 100; continue }
             $client = $listener.AcceptTcpClient()
             $who = "$($client.Client.RemoteEndPoint.Address)"
             $sw = [Diagnostics.Stopwatch]::StartNew()
             try {
-                $r = Receive-Session $client $code $dir
-                Write-StepResult $true ('{0} file{1} from {2}, {3}' -f $r.Count, $(if ($r.Count -ne 1) { 's' }), $r.From, (Format-Size $r.Bytes)) $sw.Elapsed
-                foreach ($s in @($r.Saved | Select-Object -First 10)) { Say "    $s" 'Gray' }
-                if ($r.Saved.Count -gt 10) { Say "    and $($r.Saved.Count - 10) more" 'Gray' }
+                $r = Serve-Connection $client $code $dir $shareItems
+                if ($r.Kind -eq 'rejected') {
+                    Say "  $($r.Peer) tried to Fetch, but nothing is shared." 'Yellow'
+                } elseif ($r.Kind -eq 'sent') {
+                    Write-StepResult $true ('{0} file{1} to {2} (fetched), {3}' -f $r.Count, $(if ($r.Count -ne 1) { 's' }), $r.Peer, (Format-Size $r.Bytes)) $sw.Elapsed
+                    foreach ($s in $r.Skipped) { Say "    skipped (in use or no access): $s" 'Yellow' }
+                } else {
+                    Write-StepResult $true ('{0} file{1} from {2}, {3}' -f $r.Count, $(if ($r.Count -ne 1) { 's' }), $r.Peer, (Format-Size $r.Bytes)) $sw.Elapsed
+                    foreach ($s in @($r.Saved | Select-Object -First 10)) { Say "    $s" 'Gray' }
+                    if ($r.Saved.Count -gt 10) { Say "    and $($r.Saved.Count - 10) more" 'Gray' }
+                }
             } catch {
                 Write-StepResult $false "From $who" $sw.Elapsed
                 Say "    $($_.Exception.Message)" 'Red'
@@ -1167,19 +1269,20 @@ Clear-Host
 $last     = ''
 $Settings = Import-Settings
 Show-FolderLeft (Get-SaveDir)
-$labels = @{ '1' = 'Send'; '2' = 'Receive' }
+$labels = @{ '1' = 'Send'; '2' = 'Fetch'; '3' = 'Receive' }
 while ($true) {
     Write-Banner 'FILESEND'
     Say "  Version $Version" 'Gray'
     Write-Host ''
     Write-Option '1' 'Send'
-    Write-Option '2' 'Receive'
-    Write-Option '3' 'Settings'
+    Write-Option '2' 'Fetch'
+    Write-Option '3' 'Receive'
+    Write-Option '4' 'Settings'
     Write-Option '0' 'Exit'
     Write-Host ''
-    $choice = Read-MenuKey 'Choose 0-3' '0123' $last
+    $choice = Read-MenuKey 'Choose 0-4' '01234' $last
     if ($choice -eq '0') { break }
-    if ($choice -eq '3') {
+    if ($choice -eq '4') {
         if (@(Show-Settings) -contains 'quit') { break }
         Clear-Host
         continue
@@ -1187,7 +1290,7 @@ while ($true) {
     Clear-Host
     Write-Banner "FILESEND > $($labels[$choice])"
     $last = $choice
-    $nav = if ($choice -eq '1') { @(Invoke-Send) } else { @(Invoke-Receive) }
+    $nav = switch ($choice) { '1' { @(Invoke-Send) } '2' { @(Invoke-Fetch) } '3' { @(Invoke-Receive) } }
     if ($nav -contains 'quit') { break }
     if ($nav -notcontains 'back' -and (Read-Footer) -eq '0') { break }
     Clear-Host
