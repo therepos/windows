@@ -1,0 +1,600 @@
+# irm "https://github.com/therepos/windows/raw/main/apps/shortcuts.ps1?$(Get-Random)" | iex
+# Purpose: List every script in this repo and turn its typed shortcut on or off, so no command needs copying again
+# =============================================================================
+# Usage:
+#   1 = Scripts    every script with its shortcut [on] or [off]; a key switches it
+#   2 = Update     download the latest copy of every shortcut that is on
+#   3 = Settings   'shortcuts' shortcut (runs a local copy in %LOCALAPPDATA%\shortcuts)
+#   0 = Exit
+#
+# Note:
+#   On: saves the script in %LOCALAPPDATA%\<name> and adds its name to the PowerShell profile; then just type the name
+#   Off: removes the name from the profile; the saved copy stays (a scheduled task may still run it)
+#   No admin. The list is apps/index.json in the repo (built by scripts/docgen-pages.py)
+# =============================================================================
+
+$Version   = '2026.12.17'
+$ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/shortcuts.ps1'
+$IndexUrl  = 'https://github.com/therepos/windows/raw/main/apps/index.json'
+$PageSize  = 7
+
+$ProgressPreference = 'SilentlyContinue'
+
+# >>> say
+function Say($msg, $color = 'Gray') { Write-Host $msg -ForegroundColor $color }
+# <<< say
+
+# >>> menukey
+# Option rows on screen since the banner (key, text, line), for Read-MenuKey's White key
+$script:MenuRows = New-Object System.Collections.ArrayList
+function Read-MenuKey([string]$Prompt, [string]$Valid, [string]$Default = '') {
+    $rows = @($script:MenuRows | Where-Object { $Valid.Contains($_.Key) })
+    $script:MenuRows.Clear()
+    $cur = -1
+    for ($i = 0; $i -lt $rows.Count; $i++) { if ($rows[$i].Key -eq $Default) { $cur = $i } }
+    # The rows can be redrawn only while none has scrolled: the cursor is above the last line
+    $top = -1
+    try {
+        $y = [Console]::CursorTop
+        if ($rows.Count -and $y -lt [Console]::BufferHeight - 1 -and $rows[-1].Top -lt $y) { $top = $y }
+    } catch {}
+    Write-Host "  $Prompt$(if ($Default) { " [$Default]" }): " -ForegroundColor White -NoNewline
+    if ($top -ge 0 -and $cur -ge 0 -and -not (Write-MenuPick $rows -1 $cur $Prompt $top)) { $top = -1 }
+    while ($true) {
+        try {
+            $k = [Console]::ReadKey($true)
+            if ($top -ge 0 -and ($k.Key -eq 'UpArrow' -or $k.Key -eq 'DownArrow')) {
+                $n = $cur
+                if ($k.Key -eq 'UpArrow') { if ($cur -lt 0) { $n = $rows.Count - 1 } elseif ($cur -gt 0) { $n = $cur - 1 } }
+                elseif ($cur -lt $rows.Count - 1) { $n = $cur + 1 }
+                if ($n -ne $cur) {
+                    if (Write-MenuPick $rows $cur $n $Prompt $top) { $cur = $n; $Default = $rows[$n].Key } else { $top = -1 }
+                }
+                continue
+            }
+            $c = if ($k.Key -eq 'Enter') { $Default } elseif ($k.Key -eq 'Spacebar' -and $cur -ge 0) { $rows[$cur].Key } else { "$($k.KeyChar)" }
+        } catch {
+            # No keyboard (input redirected): fall back to a typed line
+            $line = [Console]::ReadLine()
+            if ($null -eq $line) { throw 'No keyboard input available' }
+            $c = $line.Trim(); if (-not $c) { $c = $Default }
+        }
+        if ($c.Length -eq 1 -and $Valid.Contains($c)) {
+            Write-Host $c
+            # Swallow an Enter typed out of habit so it does not reach the next prompt
+            Start-Sleep -Milliseconds 300
+            try { while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) } } catch {}
+            return $c
+        }
+    }
+}
+# Moves the White key from row Old to row New (-1 = none) and shows New's key in the prompt; false if the console cannot
+function Write-MenuPick($Rows, [int]$Old, [int]$New, [string]$Prompt, [int]$Top) {
+    try {
+        foreach ($i in $Old, $New) {
+            if ($i -lt 0) { continue }
+            [Console]::SetCursorPosition(0, $Rows[$i].Top)
+            Write-MenuRow $Rows[$i].Key $Rows[$i].Text ($i -eq $New)
+        }
+        $text = "  $Prompt [$($Rows[$New].Key)]: "
+        [Console]::SetCursorPosition(0, $Top)
+        Write-Host $text -ForegroundColor White -NoNewline
+        [Console]::SetCursorPosition($text.Length, $Top)
+        return $true
+    } catch { return $false }
+}
+function Write-Banner([string]$Title) {
+    $script:MenuRows.Clear()
+    $line = '  ' + ('=' * 45)
+    Write-Host ''
+    Write-Host $line -ForegroundColor Cyan
+    Write-Host "        $Title" -ForegroundColor Cyan
+    Write-Host $line -ForegroundColor Cyan
+    Write-Host ''
+}
+# "  [ 1 ] Text   [value]": key as a DarkGray block (Read-MenuKey turns the key Enter picks White),
+# a trailing [value] in DarkGray; Back, More and Exit dimmed
+function Write-Option([string]$Key, [string]$Text) {
+    try { if ($Key -ne '0') { [void]$script:MenuRows.Add([pscustomobject]@{ Key = $Key; Text = $Text; Top = [Console]::CursorTop }) } } catch {}
+    Write-MenuRow $Key $Text $false
+}
+function Write-MenuRow([string]$Key, [string]$Text, [bool]$On) {
+    Write-Host '  ' -NoNewline
+    if ($On) { Write-Host " $Key " -BackgroundColor White -ForegroundColor Black -NoNewline }
+    else     { Write-Host " $Key " -BackgroundColor DarkGray -ForegroundColor White -NoNewline }
+    $label = $Text; $value = ''
+    if ($Text -match '^(.*?\S)(\s+\[[^\]]*\])\s*$') { $label = $Matches[1]; $value = $Matches[2] }
+    Write-Host " $label" -ForegroundColor $(if ($Text -in 'Back', 'More', 'Exit') { 'DarkGray' } else { 'White' }) -NoNewline
+    Write-Host $value -ForegroundColor DarkGray
+}
+# End of a result screen: rule, then 1 = back to the menu (Enter too), 0 = exit. -Again '<Action>' puts the
+# action first: 1 = run it again (Enter too), 2 = menu, 0 = exit. -Typed for PowerShell ISE.
+function Read-Footer([switch]$Typed, [string]$Again) {
+    $labels = if ($Again) { @($Again, 'Menu') } else { @('Menu') }
+    Write-Host ''
+    Write-Host ('  ' + ('-' * 45)) -ForegroundColor DarkGray
+    Write-Host '  ' -NoNewline
+    for ($i = 0; $i -lt $labels.Count; $i++) {
+        if ($i -eq 0) { Write-Host ' 1 ' -BackgroundColor White -ForegroundColor Black -NoNewline }
+        else          { Write-Host " $($i + 1) " -BackgroundColor DarkGray -ForegroundColor White -NoNewline }
+        Write-Host " $($labels[$i])   " -ForegroundColor White -NoNewline
+    }
+    Write-Host ' 0 ' -BackgroundColor DarkGray -ForegroundColor White -NoNewline
+    Write-Host ' Exit' -ForegroundColor DarkGray
+    Write-Host ''
+    # Keys pressed while the result was coming would skip it
+    try { while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) } } catch {}
+    $max = $labels.Count
+    $valid = '012'.Substring(0, $max + 1)
+    if (-not $Typed) { return (Read-MenuKey "Choose 0-$max" $valid '1') }
+    while ($true) {
+        $a = "$(Read-Host "  Choose 0-$max [1]")".Trim()
+        if (-not $a) { $a = '1' }
+        if ($a.Length -eq 1 -and $valid.Contains($a)) { return $a }
+    }
+}
+# Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
+function Read-Confirm([string]$Prompt) {
+    Write-Host "  $Prompt [y/N]: " -ForegroundColor Red -NoNewline
+    return ("$(Read-Host)".Trim() -in 'y', 'yes')
+}
+# <<< menukey
+
+# >>> shortcut
+function Get-ShortcutName { [IO.Path]::GetFileNameWithoutExtension(([uri]$ScriptUrl).AbsolutePath) }
+function Get-ShortcutCopy { $n = Get-ShortcutName; Join-Path (Join-Path $env:LOCALAPPDATA $n) "$n.ps1" }
+function Get-ShortcutLine { 'function {0} {{ & "$env:LOCALAPPDATA\{0}\{0}.ps1" }}' -f (Get-ShortcutName) }
+function Test-Shortcut {
+    (Test-Path -LiteralPath $PROFILE) -and (Test-Path -LiteralPath (Get-ShortcutCopy)) -and
+        (@(Get-Content -LiteralPath $PROFILE -ErrorAction SilentlyContinue) -contains (Get-ShortcutLine))
+}
+# Downloads the latest script over the local copy; the copy is only replaced by a complete download
+function Save-ShortcutCopy($copy) {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $tmp = "$copy.new"
+    $raw = $ScriptUrl -replace '^https://github\.com/([^/]+/[^/]+)/raw/', 'https://raw.githubusercontent.com/$1/'
+    foreach ($url in $ScriptUrl, $raw, $ScriptUrl) {
+        try {
+            Invoke-WebRequest -Uri "${url}?$(Get-Random)" -OutFile $tmp -UseBasicParsing -ErrorAction Stop
+            if (Select-String -LiteralPath $tmp -SimpleMatch '$ScriptUrl' -Quiet) {
+                Move-Item -LiteralPath $tmp -Destination $copy -Force
+                return $true
+            }
+        } catch {}
+        Start-Sleep -Seconds 2
+    }
+    Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    return $false
+}
+function Switch-Shortcut([switch]$KeepCopy) {
+    $name = Get-ShortcutName
+    $copy = Get-ShortcutCopy
+    try {
+        $on = Test-Shortcut
+        # Remove any shortcut of this name, including older ones that downloaded the script each time
+        if (Test-Path -LiteralPath $PROFILE) {
+            @(Get-Content -LiteralPath $PROFILE) | Where-Object { $_ -notmatch "^function $name " } | Set-Content -LiteralPath $PROFILE
+        }
+        if ($on) {
+            if (-not $KeepCopy) {
+                # Kept in memory so a failed download on the next "on" can restore it
+                if (Test-Path -LiteralPath $copy) { $script:ShortcutKept = [IO.File]::ReadAllBytes($copy) }
+                Remove-Item -LiteralPath $copy -Force -ErrorAction SilentlyContinue
+            }
+            Say "  Shortcut removed." 'Green'
+            return
+        }
+        New-Item -ItemType Directory -Path (Split-Path -Path $copy -Parent) -Force | Out-Null
+        $stale = $false; $fetched = $false
+        if ($PSCommandPath -and ($PSCommandPath -ne $copy) -and (Test-Path -LiteralPath $PSCommandPath)) {
+            Copy-Item -LiteralPath $PSCommandPath -Destination $copy -Force
+        } elseif (Save-ShortcutCopy $copy) {
+            $fetched = $true
+        } else {
+            if ($script:ShortcutKept -and -not (Test-Path -LiteralPath $copy)) { [IO.File]::WriteAllBytes($copy, $script:ShortcutKept) }
+            if (-not (Test-Path -LiteralPath $copy)) { throw 'the download failed. Check the connection and try again.' }
+            $stale = $true
+        }
+        Unblock-File -LiteralPath $copy -ErrorAction SilentlyContinue
+        if ((Get-ExecutionPolicy -Scope CurrentUser) -in 'Undefined', 'Restricted', 'AllSigned') {
+            Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force
+        }
+        if (-not (Test-Path -LiteralPath $PROFILE)) { New-Item -ItemType File -Path $PROFILE -Force | Out-Null }
+        Add-Content -LiteralPath $PROFILE "`n$(Get-ShortcutLine)"
+        $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
+        $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
+        if ($fetched)    { Say "  Downloaded the latest copy from GitHub$v." 'Green' }
+        elseif ($stale)  { Say "  Could not download the latest version; kept the previous copy$v." 'Yellow' }
+        else             { Say "  Saved this script as the shortcut copy$v." 'Green' }
+        Say "  Shortcut added. In a new PowerShell window, just type: $name" 'Green'
+        Say "  It runs this saved copy, without downloading; turn the shortcut off and on to update it." 'Gray'
+    } catch {
+        Say "  Could not change the shortcut: $($_.Exception.Message)" 'Red'
+    }
+}
+# Settings submenu for scripts whose only setting is the shortcut; returns 'back' or 'quit'.
+# $Title is the tool's banner title (e.g. 'FILE MAP').
+function Show-ShortcutSettings([string]$Title, [switch]$KeepCopy) {
+    while ($true) {
+        $short = if (Test-Shortcut) { 'on' } else { 'off' }
+        Clear-Host
+        Write-Banner "$Title > Settings"
+        Write-Option '1' ("Shortcut '{0}'   [{1}]" -f (Get-ShortcutName), $short)
+        Write-Option '2' 'Back'
+        Write-Option '0' 'Exit'
+        Write-Host ''
+        $k = Read-MenuKey 'Choose 0-2' '012'
+        if ($k -eq '2') { return 'back' }
+        if ($k -eq '0') { return 'quit' }
+        Clear-Host
+        Write-Banner "$Title > Settings > Shortcut"
+        Switch-Shortcut -KeepCopy:$KeepCopy
+        if ((Read-Footer) -eq '0') { return 'quit' }
+    }
+}
+# <<< shortcut
+
+# =====================================================================
+#  ONE SCRIPT'S SHORTCUT
+#  The shortcut block works on $ScriptUrl: a local $ScriptUrl points it at another script
+# =====================================================================
+$Self = Get-ShortcutName
+
+function Get-ScriptUrl([string]$Name) { $ScriptUrl -replace '[^/]+\.ps1$', "$Name.ps1" }
+function Test-ScriptOn([string]$Name) { $ScriptUrl = Get-ScriptUrl $Name; Test-Shortcut }
+function Get-CopyVersion([string]$Name) {
+    $ScriptUrl = Get-ScriptUrl $Name
+    $v = Select-String -LiteralPath (Get-ShortcutCopy) -Pattern "^\`$Version\s*=\s*'([^']+)'" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($v) { $v.Matches[0].Groups[1].Value } else { '' }
+}
+function Remove-ProfileLine([string]$Name) {
+    if (Test-Path -LiteralPath $PROFILE) {
+        @(Get-Content -LiteralPath $PROFILE) | Where-Object { $_ -notmatch "^function $Name " } | Set-Content -LiteralPath $PROFILE
+    }
+}
+# Names with a shortcut line in the profile and a saved copy
+function Get-OnNames {
+    if (-not (Test-Path -LiteralPath $PROFILE)) { return }
+    @(Get-Content -LiteralPath $PROFILE -ErrorAction SilentlyContinue) | ForEach-Object {
+        if ($_ -match '^function ([a-z0-9]+) \{ & "\$env:LOCALAPPDATA\\\1\\\1\.ps1" \}$') { $Matches[1] }
+    } | Select-Object -Unique | Where-Object { Test-ScriptOn $_ }
+}
+# Both return the line to show: Text and Color
+function Enable-Script([string]$Name) {
+    $ScriptUrl = Get-ScriptUrl $Name
+    $copy = Get-ShortcutCopy
+    try {
+        New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($copy)) -Force | Out-Null
+        $fetched = Save-ShortcutCopy $copy
+        if (-not $fetched -and -not (Test-Path -LiteralPath $copy)) { throw 'the download failed. Check the connection and try again.' }
+        Unblock-File -LiteralPath $copy -ErrorAction SilentlyContinue
+        if ((Get-ExecutionPolicy -Scope CurrentUser) -in 'Undefined', 'Restricted', 'AllSigned') {
+            Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force
+        }
+        Remove-ProfileLine $Name
+        if (-not (Test-Path -LiteralPath $PROFILE)) { New-Item -ItemType File -Path $PROFILE -Force | Out-Null }
+        Add-Content -LiteralPath $PROFILE "`n$(Get-ShortcutLine)"
+        # Works in this window too, not only in new ones
+        Set-Item -Path "function:global:$Name" -Value ([scriptblock]::Create("& `"`$env:LOCALAPPDATA\$Name\$Name.ps1`""))
+        $v = Get-CopyVersion $Name
+        $v = if ($v) { " (version $v)" } else { '' }
+        if ($fetched) { return @{ Text = "$Name on$v. At the PowerShell prompt, type: $Name"; Color = 'Green' } }
+        return @{ Text = "$Name on$v, but the download failed: this is the copy saved before."; Color = 'Yellow' }
+    } catch {
+        return @{ Text = "Could not turn $Name on: $($_.Exception.Message)"; Color = 'Red' }
+    }
+}
+function Disable-Script([string]$Name) {
+    try {
+        Remove-ProfileLine $Name
+        Remove-Item -Path "function:global:$Name" -ErrorAction SilentlyContinue
+        return @{ Text = "$Name off."; Color = 'Green' }
+    } catch {
+        return @{ Text = "Could not turn $Name off: $($_.Exception.Message)"; Color = 'Red' }
+    }
+}
+
+# =====================================================================
+#  SCRIPT LIST  (apps/index.json: name and purpose of every bootstrap script)
+# =====================================================================
+$script:Catalog = @()
+$script:CatalogLoaded = $false
+
+function Get-Index {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) "shortcuts-index-$PID.json"
+    $raw = $IndexUrl -replace '^https://github\.com/([^/]+/[^/]+)/raw/', 'https://raw.githubusercontent.com/$1/'
+    try {
+        foreach ($url in $IndexUrl, $raw, $IndexUrl) {
+            try {
+                Invoke-WebRequest -Uri "${url}?$(Get-Random)" -OutFile $tmp -UseBasicParsing -ErrorAction Stop
+                $list = @((Get-Content -LiteralPath $tmp -Raw | ConvertFrom-Json).scripts |
+                    Where-Object { "$($_.name)" -match '^[a-z0-9]+$' })
+                if ($list.Count) { return $list }
+            } catch {}
+            Start-Sleep -Seconds 1
+        }
+    } finally {
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    }
+}
+# The repo's scripts, then shortcuts that are on but no longer in the repo; this script itself is under Settings
+function Update-Catalog {
+    $list = @(Get-Index)
+    $script:CatalogLoaded = [bool]$list.Count
+    $items = @($list | Where-Object { $_.name -ne $Self } |
+        ForEach-Object { [pscustomobject]@{ Name = "$($_.name)"; Purpose = "$($_.purpose)" } })
+    $known = @($items | ForEach-Object { $_.Name })
+    foreach ($n in @(Get-OnNames)) {
+        if ($n -ne $Self -and $known -notcontains $n) {
+            $items += [pscustomobject]@{ Name = $n; Purpose = $(if ($script:CatalogLoaded) { 'No longer in the repo.' } else { '' }) }
+        }
+    }
+    $script:Catalog = $items
+}
+
+# "name   purpose   [on]", the purpose cut so the row stays on one line
+function Format-Row($Item) {
+    $state = if (Test-ScriptOn $Item.Name) { '[on]' } else { '[off]' }
+    $width = 100
+    try { if ([Console]::WindowWidth -gt 0) { $width = [Console]::WindowWidth } } catch {}
+    $label = '{0,-14}' -f $Item.Name
+    $room = $width - 26 - $state.Length
+    if ($Item.Purpose -and $room -ge 20) {
+        $p = $Item.Purpose
+        if ($p.Length -gt $room) { $p = $p.Substring(0, $room - 3).TrimEnd() + '...' }
+        $label = "$label $p"
+    }
+    return "$($label.TrimEnd())   $state"
+}
+
+# Returns 'back' or 'quit'
+function Show-Scripts {
+    $page = 0; $last = ''; $note = $null
+    while ($true) {
+        if (-not $script:CatalogLoaded) { Update-Catalog }
+        $items = @($script:Catalog)
+        $pages = [Math]::Max(1, [int][Math]::Ceiling($items.Count / $PageSize))
+        if ($page -ge $pages) { $page = $pages - 1 }
+        $shown = @($items | Select-Object -Skip ($page * $PageSize) -First $PageSize)
+        Clear-Host
+        Write-Banner 'SHORTCUTS > Scripts'
+        if (-not $script:CatalogLoaded) { Say '  Script list not loaded (no connection?): only shortcuts that are on' 'Yellow' }
+        if (-not $items.Count) { Say '  Nothing to show.' 'Gray' }
+        else { Say "  A key switches a shortcut on or off.$(if ($pages -gt 1) { "  Page $($page + 1) of $pages" })" 'Gray' }
+        if ($note) { Say "  $($note.Text)" $note.Color }
+        Write-Host ''
+        $valid = '0'
+        for ($i = 0; $i -lt $shown.Count; $i++) {
+            Write-Option "$($i + 1)" (Format-Row $shown[$i])
+            $valid += "$($i + 1)"
+        }
+        if ($page -lt $pages - 1) { Write-Option '8' 'More'; $valid += '8' }
+        Write-Option '9' 'Back'; $valid += '9'
+        Write-Option '0' 'Exit'
+        Write-Host ''
+        $k = Read-MenuKey 'Choose 0-9' $valid $last
+        $note = $null
+        if ($k -eq '0') { return 'quit' }
+        if ($k -eq '8') { $page++; $last = ''; continue }
+        if ($k -eq '9') {
+            if ($page -eq 0) { return 'back' }
+            $page--; $last = ''; continue
+        }
+        $last = $k
+        $name = $shown[[int]$k - 1].Name
+        if (Test-ScriptOn $name) { $note = Disable-Script $name }
+        else {
+            Say "  Downloading $name ..." 'DarkGray'
+            $note = Enable-Script $name
+        }
+    }
+}
+
+function Invoke-Update {
+    $names = @(Get-OnNames)
+    if (-not $names.Count) { Say '  No shortcut is on.' 'Yellow'; return }
+    $failed = 0
+    foreach ($n in $names) {
+        $ScriptUrl = Get-ScriptUrl $n
+        $old = Get-CopyVersion $n
+        if (Save-ShortcutCopy (Get-ShortcutCopy)) {
+            Unblock-File -LiteralPath (Get-ShortcutCopy) -ErrorAction SilentlyContinue
+            $new = Get-CopyVersion $n
+            $v = if ($new -and $old -and $new -ne $old) { "$old -> $new" } elseif ($new) { "$new" } else { 'latest' }
+            Say ("  [ OK ] {0,-14} {1}" -f $n, $v) 'Green'
+        } else {
+            $failed++
+            Say ("  [FAIL] {0,-14} download failed, kept the saved copy" -f $n) 'Red'
+        }
+    }
+    Say ''
+    if ($failed) { Say "  $failed of $($names.Count) not updated. Check the connection and try again." 'Yellow' }
+    else { Say "  $($names.Count) updated." 'Green' }
+}
+
+# >>> layout
+function Initialize-Layout {
+    # A new name whenever the members change: a type loaded earlier in this session cannot be replaced
+    if ('WinLayout.Api3' -as [type]) { return }
+    Add-Type -Namespace WinLayout -Name Api3 -UsingNamespace System.Text, System.Collections.Generic -MemberDefinition @'
+[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
+[DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+[DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);
+[DllImport("user32.dll")] public static extern IntPtr MonitorFromWindow(IntPtr h, uint f);
+[DllImport("user32.dll")] public static extern bool GetMonitorInfo(IntPtr m, ref MONITORINFO mi);
+[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
+[DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint f);
+[DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int cx, int cy, uint f);
+[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+[DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
+[DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a, uint b, bool attach);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassNameW(IntPtr h, StringBuilder sb, int n);
+[DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out RECT r, int s);
+[DllImport("dwmapi.dll", EntryPoint = "DwmGetWindowAttribute")] public static extern int DwmGetCloaked(IntPtr h, int a, out int v, int s);
+[StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+[StructLayout(LayoutKind.Sequential)] public struct MONITORINFO { public int cbSize; public RECT rcMonitor; public RECT rcWork; public uint dwFlags; }
+public delegate bool EnumProc(IntPtr h, IntPtr l);
+[DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
+// Top-level windows of one class shown on this desktop (not hidden, not on another virtual desktop), front to back
+public static IntPtr[] Windows(string cls) {
+    var list = new List<IntPtr>();
+    EnumWindows((h, l) => {
+        var sb = new StringBuilder(64);
+        GetClassNameW(h, sb, 64);
+        int cloaked = 0;
+        if (sb.ToString() == cls && IsWindowVisible(h) && (DwmGetCloaked(h, 14, out cloaked, 4) != 0 || cloaked == 0)) list.Add(h);
+        return true;
+    }, IntPtr.Zero);
+    return list.ToArray();
+}
+'@
+}
+function Get-WindowProcessName($h) {
+    $id = [uint32]0
+    [void][WinLayout.Api3]::GetWindowThreadProcessId($h, [ref]$id)
+    (Get-Process -Id $id -ErrorAction SilentlyContinue).ProcessName
+}
+# The window this script shows in, looked up once. Classic console: its own window. Windows Terminal: the
+# owner of the hidden console window, else (Terminal versions without an owner) the front Terminal window.
+# A new Terminal window may still be opening: wait up to 3 s.
+function Get-LayoutWindow {
+    if ($null -ne $script:LayoutWindow) { return $script:LayoutWindow }
+    $h = [IntPtr]::Zero
+    for ($i = 0; $i -lt 15 -and $h -eq [IntPtr]::Zero; $i++) {
+        $c = [WinLayout.Api3]::GetConsoleWindow()
+        $o = if ($c -ne [IntPtr]::Zero) { [WinLayout.Api3]::GetAncestor($c, 3) } else { [IntPtr]::Zero }
+        $f = [WinLayout.Api3]::GetForegroundWindow()
+        # Owner first: Terminal's hidden console window still reports itself as visible
+        if ($o -ne [IntPtr]::Zero -and $o -ne $c -and [WinLayout.Api3]::IsWindowVisible($o)) { $h = $o }
+        elseif ($env:WT_SESSION -or (Get-WindowProcessName $c) -eq 'OpenConsole') {
+            if ($f -ne [IntPtr]::Zero -and (Get-WindowProcessName $f) -eq 'WindowsTerminal') { $h = $f }
+        }
+        elseif ($c -ne [IntPtr]::Zero -and [WinLayout.Api3]::IsWindowVisible($c)) { $h = $c }
+        if ($h -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 200 }
+    }
+    if ($h -ne [IntPtr]::Zero -and (Get-WindowProcessName $h) -notin
+        'WindowsTerminal', 'conhost', 'OpenConsole', 'powershell', 'pwsh') { $h = [IntPtr]::Zero }
+    $script:LayoutWindow = $h
+    return $h
+}
+# Fits window $h to the left or right half of the screen that window $screenOf is on (the main screen
+# when $screenOf is zero). Returns $true when it was already there (nothing moved).
+function Move-WindowHalf($h, $side, $screenOf) {
+    $oldDpi = [WinLayout.Api3]::SetThreadDpiAwarenessContext([IntPtr](-4))
+    try {
+        [void][WinLayout.Api3]::ShowWindow($h, 9)
+        $mi = New-Object WinLayout.Api3+MONITORINFO
+        $mi.cbSize = 40
+        [void][WinLayout.Api3]::GetMonitorInfo([WinLayout.Api3]::MonitorFromWindow($screenOf, $(if ($screenOf -eq [IntPtr]::Zero) { 1 } else { 2 })), [ref]$mi)
+        $w = $mi.rcWork
+        $half = [int][Math]::Floor(($w.Right - $w.Left) / 2)
+        $x = if ($side -eq 'Left') { $w.Left } else { $w.Left + $half }
+        $cx = if ($side -eq 'Left') { $half } else { $w.Right - $w.Left - $half }
+        # Twice: a move to a screen with other scaling makes the window rescale itself
+        for ($pass = 0; $pass -lt 2; $pass++) {
+            # Grow by the invisible resize borders so the visible frame fills the half exactly
+            $wr = New-Object WinLayout.Api3+RECT
+            $fr = New-Object WinLayout.Api3+RECT
+            [void][WinLayout.Api3]::GetWindowRect($h, [ref]$wr)
+            $l = 0; $r = 0; $b = 0
+            if ([WinLayout.Api3]::DwmGetWindowAttribute($h, 9, [ref]$fr, 16) -eq 0) {
+                $l = $fr.Left - $wr.Left; $r = $wr.Right - $fr.Right; $b = $wr.Bottom - $fr.Bottom
+            }
+            $tx = $x - $l; $tw = $cx + $l + $r; $th = $w.Bottom - $w.Top + $b
+            if ($wr.Left -eq $tx -and $wr.Top -eq $w.Top -and ($wr.Right - $wr.Left) -eq $tw -and ($wr.Bottom - $wr.Top) -eq $th) {
+                return ($pass -eq 0)
+            }
+            [void][WinLayout.Api3]::SetWindowPos($h, [IntPtr]::Zero, $tx, $w.Top, $tw, $th, 0x0014)
+        }
+        return $false
+    } finally {
+        if ($oldDpi -ne [IntPtr]::Zero) { [void][WinLayout.Api3]::SetThreadDpiAwarenessContext($oldDpi) }
+    }
+}
+function Set-WindowRight {
+    try {
+        Initialize-Layout
+        $h = Get-LayoutWindow
+        if ($h -ne [IntPtr]::Zero) { [void](Move-WindowHalf $h 'Right' $h) }
+    } catch {}
+}
+# File Explorer on the left half of this window's screen (the main screen when this window is not found):
+# the front Explorer window, else a new one on $folder
+function Show-FolderLeft($folder) {
+    try {
+        Initialize-Layout
+        $h = Get-LayoutWindow
+        $e = [IntPtr]::Zero
+        $open = @([WinLayout.Api3]::Windows('CabinetWClass'))
+        if ($open.Count) { $e = $open[0] }
+        else {
+            Start-Process -FilePath 'explorer.exe' -ArgumentList "`"$folder`""
+            for ($i = 0; $i -lt 50 -and $e -eq [IntPtr]::Zero; $i++) {
+                Start-Sleep -Milliseconds 200
+                $open = @([WinLayout.Api3]::Windows('CabinetWClass'))
+                if ($open.Count) { $e = $open[0] }
+            }
+        }
+        if ($e -eq [IntPtr]::Zero) { return }
+        # A new Explorer window restores its last position just after it shows: repeat until it stays
+        for ($i = 0; $i -lt 8; $i++) {
+            if (Move-WindowHalf $e 'Left' $h) { break }
+            Start-Sleep -Milliseconds 250
+        }
+        # Keys go to this window, not Explorer (joining the front window's input lets the focus move)
+        $fg = [WinLayout.Api3]::GetForegroundWindow()
+        if ($h -eq [IntPtr]::Zero -or $fg -eq $h) { return }
+        $fgPid = [uint32]0
+        $fgThread = [WinLayout.Api3]::GetWindowThreadProcessId($fg, [ref]$fgPid)
+        $me = [WinLayout.Api3]::GetCurrentThreadId()
+        $joined = ($fgThread -ne 0 -and $fgThread -ne $me -and [WinLayout.Api3]::AttachThreadInput($me, $fgThread, $true))
+        try {
+            [void][WinLayout.Api3]::BringWindowToTop($h)
+            [void][WinLayout.Api3]::SetForegroundWindow($h)
+        } finally {
+            if ($joined) { [void][WinLayout.Api3]::AttachThreadInput($me, $fgThread, $false) }
+        }
+    } catch {}
+}
+# <<< layout
+Set-WindowRight
+Clear-Host
+Say ''
+Say '  Loading the script list ...' 'DarkGray'
+Update-Catalog
+Clear-Host
+$last = ''
+while ($true) {
+    $on = @($script:Catalog | Where-Object { Test-ScriptOn $_.Name }).Count
+    Write-Banner 'SHORTCUTS'
+    Say "  Version $Version" 'Gray'
+    Write-Host ''
+    Write-Option '1' "Scripts   [$on of $(@($script:Catalog).Count) on]"
+    Write-Option '2' 'Update'
+    Write-Option '3' 'Settings'
+    Write-Option '0' 'Exit'
+    Write-Host ''
+    $choice = Read-MenuKey 'Choose 0-3' '0123' $last
+    if ($choice -eq '0') { break }
+    if ($choice -eq '3') {
+        if (@(Show-ShortcutSettings 'SHORTCUTS') -contains 'quit') { break }
+        Clear-Host
+        continue
+    }
+    $last = $choice
+    if ($choice -eq '1') {
+        if (@(Show-Scripts) -contains 'quit') { break }
+        Clear-Host
+        continue
+    }
+    Clear-Host
+    Write-Banner 'SHORTCUTS > Update'
+    Invoke-Update
+    if ((Read-Footer) -eq '0') { break }
+    Clear-Host
+}

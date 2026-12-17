@@ -3,10 +3,12 @@
 # =============================================================================
 # Usage:
 #   python3 scripts/docgen-pages.py [out_dir]   write index.html and downloadable files (default: _site)
-#   python3 scripts/docgen-pages.py --check     list scripts with no display name in NAMES
+#   python3 scripts/docgen-pages.py --index     write apps/index.json, the script list apps/shortcuts.ps1 shows
+#   python3 scripts/docgen-pages.py --check     list scripts with no display name in NAMES; say if apps/index.json is stale
 # =============================================================================
 
 import html
+import json
 import os
 import shutil
 import sys
@@ -16,6 +18,7 @@ OUTPUT_HTML = os.path.join(OUT_DIR, 'index.html')
 
 KINDS = {'.ps1': 'PowerShell', '.bat': 'Batch', '.cmd': 'Batch', '.py': 'Python'}
 REPO_URL = 'https://github.com/therepos/windows'
+INDEX_JSON = os.path.join('apps', 'index.json')
 
 # Display name per script: Title Case words, acronyms in caps (lint fails on a missing entry)
 NAMES = {
@@ -38,6 +41,7 @@ NAMES = {
     'kbrcm': 'KB RCM',
     'oleextract': 'OLE Extract',
     'scanfiles': 'Scan Files',
+    'shortcuts': 'Shortcuts',
     'smbcache': 'SMB Cache',
     'systeminfo': 'System Info',
     'usbclean': 'USB Clean',
@@ -184,14 +188,40 @@ def generate_html():
     with open(OUTPUT_HTML, 'w') as out:
         out.write(page)
 
+# Bootstrap scripts (name, display name, purpose): the ones a shortcut can run
+def index_text():
+    items = []
+    for filename in scripts():
+        stem, ext = os.path.splitext(filename)
+        l1, l2 = header(os.path.join('apps', filename))
+        if ext == '.ps1' and l1.startswith('# irm '):
+            items.append({'name': stem, 'title': NAMES.get(stem, stem), 'purpose': purpose_of(l2)})
+    return json.dumps({'scripts': items}, indent=1) + '\n'
+
+def index_current():
+    try:
+        with open(INDEX_JSON, 'r', encoding='utf-8') as f:
+            return f.read() == index_text()
+    except OSError:
+        return False
+
 def check():
     missing = [f for f in scripts() if os.path.splitext(f)[0] not in NAMES]
     for f in missing:
         print('apps/{}: no display name in NAMES (scripts/docgen-pages.py)'.format(f))
-    return 1 if missing else 0
+    stale = not index_current()
+    if stale:
+        print('{}: out of date (scripts/lint.sh --fix)'.format(INDEX_JSON))
+    return 1 if missing or stale else 0
 
 if __name__ == "__main__":
     if OUT_DIR == '--check':
         sys.exit(check())
+    if OUT_DIR == '--index':
+        if not index_current():
+            with open(INDEX_JSON, 'w', encoding='utf-8', newline='\n') as f:
+                f.write(index_text())
+            print('updated: ' + INDEX_JSON)
+        sys.exit(0)
     os.makedirs(OUT_DIR, exist_ok=True)
     generate_html()
