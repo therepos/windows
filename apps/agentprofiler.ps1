@@ -1,14 +1,143 @@
 # irm "https://github.com/therepos/windows/raw/main/apps/agentprofiler.ps1?$(Get-Random)" | iex
-# Purpose: Test what corporate monitoring agents can see during local vs internet file transfers
+# Purpose: List the monitoring agents running on this PC, or test what they can see during file transfers
 # =============================================================================
+# Usage:
+#   1 = Scan        list the monitoring agents running now and what each can and cannot see (no admin, no network)
+#   2 = Full test   measure which agents react to a local vs internet transfer (needs admin; makes real transfers)
+#   3 = Settings    the 'agentprofiler' shortcut (local copy in %LOCALAPPDATA%\agentprofiler)
+#   0 = Exit
+#
 # Note:
-#   Runs once, no menu: which agents react, and what each can capture (IO spike != content inspection)
-#   Output: monitoring_test_log_<timestamp>.txt on the Desktop
+#   Scan only reads the running process list - no admin, no network, nothing written
+#   Full test needs admin and uploads a test file to the internet; output: monitoring_test_log_<timestamp>.txt on the Desktop
 # =============================================================================
 
-$ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/agentprofiler.ps1'
+$Version    = '2026.12.17'
+$ScriptUrl  = 'https://github.com/therepos/windows/raw/main/apps/agentprofiler.ps1'
+$ToolDir    = Join-Path $env:LOCALAPPDATA 'agentprofiler'
+$MarkerFile = Join-Path $ToolDir 'run-fulltest.flag'
 
-# Admin is needed to read IO counters and owning PIDs of security agents
+# >>> say
+function Say($msg, $color = 'Gray') { Write-Host $msg -ForegroundColor $color }
+# <<< say
+
+# >>> menukey
+# Option rows on screen since the banner (key, text, line), for Read-MenuKey's White key
+$script:MenuRows = New-Object System.Collections.ArrayList
+function Read-MenuKey([string]$Prompt, [string]$Valid, [string]$Default = '') {
+    $rows = @($script:MenuRows | Where-Object { $Valid.Contains($_.Key) })
+    $script:MenuRows.Clear()
+    $cur = -1
+    for ($i = 0; $i -lt $rows.Count; $i++) { if ($rows[$i].Key -eq $Default) { $cur = $i } }
+    # The rows can be redrawn only while none has scrolled: the cursor is above the last line
+    $top = -1
+    try {
+        $y = [Console]::CursorTop
+        if ($rows.Count -and $y -lt [Console]::BufferHeight - 1 -and $rows[-1].Top -lt $y) { $top = $y }
+    } catch {}
+    Write-Host "  $Prompt$(if ($Default) { " [$Default]" }): " -ForegroundColor White -NoNewline
+    if ($top -ge 0 -and $cur -ge 0 -and -not (Write-MenuPick $rows -1 $cur $Prompt $top)) { $top = -1 }
+    while ($true) {
+        try {
+            $k = [Console]::ReadKey($true)
+            if ($top -ge 0 -and ($k.Key -eq 'UpArrow' -or $k.Key -eq 'DownArrow')) {
+                $n = $cur
+                if ($k.Key -eq 'UpArrow') { if ($cur -lt 0) { $n = $rows.Count - 1 } elseif ($cur -gt 0) { $n = $cur - 1 } }
+                elseif ($cur -lt $rows.Count - 1) { $n = $cur + 1 }
+                if ($n -ne $cur) {
+                    if (Write-MenuPick $rows $cur $n $Prompt $top) { $cur = $n; $Default = $rows[$n].Key } else { $top = -1 }
+                }
+                continue
+            }
+            $c = if ($k.Key -eq 'Enter') { $Default } elseif ($k.Key -eq 'Spacebar' -and $cur -ge 0) { $rows[$cur].Key } else { "$($k.KeyChar)" }
+        } catch {
+            # No keyboard (input redirected): fall back to a typed line
+            $line = [Console]::ReadLine()
+            if ($null -eq $line) { throw 'No keyboard input available' }
+            $c = $line.Trim(); if (-not $c) { $c = $Default }
+        }
+        if ($c.Length -eq 1 -and $Valid.Contains($c)) {
+            Write-Host $c
+            # Swallow an Enter typed out of habit so it does not reach the next prompt
+            Start-Sleep -Milliseconds 300
+            try { while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) } } catch {}
+            return $c
+        }
+    }
+}
+# Moves the White key from row Old to row New (-1 = none) and shows New's key in the prompt; false if the console cannot
+function Write-MenuPick($Rows, [int]$Old, [int]$New, [string]$Prompt, [int]$Top) {
+    try {
+        foreach ($i in $Old, $New) {
+            if ($i -lt 0) { continue }
+            [Console]::SetCursorPosition(0, $Rows[$i].Top)
+            Write-MenuRow $Rows[$i].Key $Rows[$i].Text ($i -eq $New)
+        }
+        $text = "  $Prompt [$($Rows[$New].Key)]: "
+        [Console]::SetCursorPosition(0, $Top)
+        Write-Host $text -ForegroundColor White -NoNewline
+        [Console]::SetCursorPosition($text.Length, $Top)
+        return $true
+    } catch { return $false }
+}
+function Write-Banner([string]$Title) {
+    $script:MenuRows.Clear()
+    $line = '  ' + ('=' * 45)
+    Write-Host ''
+    Write-Host $line -ForegroundColor Cyan
+    Write-Host "        $Title" -ForegroundColor Cyan
+    Write-Host $line -ForegroundColor Cyan
+    Write-Host ''
+}
+# "  [ 1 ] Text   [value]": key as a DarkGray block (Read-MenuKey turns the key Enter picks White),
+# a trailing [value] in DarkGray; Back, More and Exit dimmed
+function Write-Option([string]$Key, [string]$Text) {
+    try { if ($Key -ne '0') { [void]$script:MenuRows.Add([pscustomobject]@{ Key = $Key; Text = $Text; Top = [Console]::CursorTop }) } } catch {}
+    Write-MenuRow $Key $Text $false
+}
+function Write-MenuRow([string]$Key, [string]$Text, [bool]$On) {
+    Write-Host '  ' -NoNewline
+    if ($On) { Write-Host " $Key " -BackgroundColor White -ForegroundColor Black -NoNewline }
+    else     { Write-Host " $Key " -BackgroundColor DarkGray -ForegroundColor White -NoNewline }
+    $label = $Text; $value = ''
+    if ($Text -match '^(.*?\S)(\s+\[[^\]]*\])\s*$') { $label = $Matches[1]; $value = $Matches[2] }
+    Write-Host " $label" -ForegroundColor $(if ($Text -in 'Back', 'More', 'Exit') { 'DarkGray' } else { 'White' }) -NoNewline
+    Write-Host $value -ForegroundColor DarkGray
+}
+# End of a result screen: rule, then 1 = back to the menu (Enter too), 0 = exit. -Again '<Action>' puts the
+# action first: 1 = run it again (Enter too), 2 = menu, 0 = exit. -Typed for PowerShell ISE.
+function Read-Footer([switch]$Typed, [string]$Again) {
+    $labels = if ($Again) { @($Again, 'Menu') } else { @('Menu') }
+    Write-Host ''
+    Write-Host ('  ' + ('-' * 45)) -ForegroundColor DarkGray
+    Write-Host '  ' -NoNewline
+    for ($i = 0; $i -lt $labels.Count; $i++) {
+        if ($i -eq 0) { Write-Host ' 1 ' -BackgroundColor White -ForegroundColor Black -NoNewline }
+        else          { Write-Host " $($i + 1) " -BackgroundColor DarkGray -ForegroundColor White -NoNewline }
+        Write-Host " $($labels[$i])   " -ForegroundColor White -NoNewline
+    }
+    Write-Host ' 0 ' -BackgroundColor DarkGray -ForegroundColor White -NoNewline
+    Write-Host ' Exit' -ForegroundColor DarkGray
+    Write-Host ''
+    # Keys pressed while the result was coming would skip it
+    try { while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) } } catch {}
+    $max = $labels.Count
+    $valid = '012'.Substring(0, $max + 1)
+    if (-not $Typed) { return (Read-MenuKey "Choose 0-$max" $valid '1') }
+    while ($true) {
+        $a = "$(Read-Host "  Choose 0-$max [1]")".Trim()
+        if (-not $a) { $a = '1' }
+        if ($a.Length -eq 1 -and $valid.Contains($a)) { return $a }
+    }
+}
+# Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
+function Read-Confirm([string]$Prompt) {
+    Write-Host "  $Prompt [y/N]: " -ForegroundColor Red -NoNewline
+    return ("$(Read-Host)".Trim() -in 'y', 'yes')
+}
+# <<< menukey
+
+# Admin is needed by the full test to read IO counters and owning PIDs of security agents
 # >>> elevate
 function Test-Admin {
     ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
@@ -49,8 +178,6 @@ function Start-Elevated([string]$ScriptUrl) {
     [Environment]::Exit(0)
 }
 # <<< elevate
-$IsAdmin = Test-Admin
-if (-not $IsAdmin) { Start-Elevated $ScriptUrl; return }
 # >>> layout
 function Initialize-Layout {
     # A new name whenever the members change: a type loaded earlier in this session cannot be replaced
@@ -200,6 +327,99 @@ function Show-FolderLeft($folder) {
     } catch {}
 }
 # <<< layout
+# >>> shortcut
+function Get-ShortcutName { [IO.Path]::GetFileNameWithoutExtension(([uri]$ScriptUrl).AbsolutePath) }
+function Get-ShortcutCopy { $n = Get-ShortcutName; Join-Path (Join-Path $env:LOCALAPPDATA $n) "$n.ps1" }
+function Get-ShortcutLine { 'function {0} {{ & "$env:LOCALAPPDATA\{0}\{0}.ps1" }}' -f (Get-ShortcutName) }
+function Test-Shortcut {
+    (Test-Path -LiteralPath $PROFILE) -and (Test-Path -LiteralPath (Get-ShortcutCopy)) -and
+        (@(Get-Content -LiteralPath $PROFILE -ErrorAction SilentlyContinue) -contains (Get-ShortcutLine))
+}
+# Downloads the latest script over the local copy; the copy is only replaced by a complete download
+function Save-ShortcutCopy($copy) {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $tmp = "$copy.new"
+    $raw = $ScriptUrl -replace '^https://github\.com/([^/]+/[^/]+)/raw/', 'https://raw.githubusercontent.com/$1/'
+    foreach ($url in $ScriptUrl, $raw, $ScriptUrl) {
+        try {
+            Invoke-WebRequest -Uri "${url}?$(Get-Random)" -OutFile $tmp -UseBasicParsing -ErrorAction Stop
+            if (Select-String -LiteralPath $tmp -SimpleMatch '$ScriptUrl' -Quiet) {
+                Move-Item -LiteralPath $tmp -Destination $copy -Force
+                return $true
+            }
+        } catch {}
+        Start-Sleep -Seconds 2
+    }
+    Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    return $false
+}
+function Switch-Shortcut([switch]$KeepCopy) {
+    $name = Get-ShortcutName
+    $copy = Get-ShortcutCopy
+    try {
+        $on = Test-Shortcut
+        # Remove any shortcut of this name, including older ones that downloaded the script each time
+        if (Test-Path -LiteralPath $PROFILE) {
+            @(Get-Content -LiteralPath $PROFILE) | Where-Object { $_ -notmatch "^function $name " } | Set-Content -LiteralPath $PROFILE
+        }
+        if ($on) {
+            if (-not $KeepCopy) {
+                # Kept in memory so a failed download on the next "on" can restore it
+                if (Test-Path -LiteralPath $copy) { $script:ShortcutKept = [IO.File]::ReadAllBytes($copy) }
+                Remove-Item -LiteralPath $copy -Force -ErrorAction SilentlyContinue
+            }
+            Say "  Shortcut removed." 'Green'
+            return
+        }
+        New-Item -ItemType Directory -Path (Split-Path -Path $copy -Parent) -Force | Out-Null
+        $stale = $false; $fetched = $false
+        if ($PSCommandPath -and ($PSCommandPath -ne $copy) -and (Test-Path -LiteralPath $PSCommandPath)) {
+            Copy-Item -LiteralPath $PSCommandPath -Destination $copy -Force
+        } elseif (Save-ShortcutCopy $copy) {
+            $fetched = $true
+        } else {
+            if ($script:ShortcutKept -and -not (Test-Path -LiteralPath $copy)) { [IO.File]::WriteAllBytes($copy, $script:ShortcutKept) }
+            if (-not (Test-Path -LiteralPath $copy)) { throw 'the download failed. Check the connection and try again.' }
+            $stale = $true
+        }
+        Unblock-File -LiteralPath $copy -ErrorAction SilentlyContinue
+        if ((Get-ExecutionPolicy -Scope CurrentUser) -in 'Undefined', 'Restricted', 'AllSigned') {
+            Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force
+        }
+        if (-not (Test-Path -LiteralPath $PROFILE)) { New-Item -ItemType File -Path $PROFILE -Force | Out-Null }
+        Add-Content -LiteralPath $PROFILE "`n$(Get-ShortcutLine)"
+        $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
+        $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
+        if ($fetched)    { Say "  Downloaded the latest copy from GitHub$v." 'Green' }
+        elseif ($stale)  { Say "  Could not download the latest version; kept the previous copy$v." 'Yellow' }
+        else             { Say "  Saved this script as the shortcut copy$v." 'Green' }
+        Say "  Shortcut added. In a new PowerShell window, just type: $name" 'Green'
+        Say "  It runs this saved copy, without downloading; turn the shortcut off and on to update it." 'Gray'
+    } catch {
+        Say "  Could not change the shortcut: $($_.Exception.Message)" 'Red'
+    }
+}
+# Settings submenu for scripts whose only setting is the shortcut; returns 'back' or 'quit'.
+# $Title is the tool's banner title (e.g. 'FILE MAP').
+function Show-ShortcutSettings([string]$Title, [switch]$KeepCopy) {
+    while ($true) {
+        $short = if (Test-Shortcut) { 'on' } else { 'off' }
+        Clear-Host
+        Write-Banner "$Title > Settings"
+        Write-Option '1' ("Shortcut '{0}'   [{1}]" -f (Get-ShortcutName), $short)
+        Write-Option '2' 'Back'
+        Write-Option '0' 'Exit'
+        Write-Host ''
+        $k = Read-MenuKey 'Choose 0-2' '012'
+        if ($k -eq '2') { return 'back' }
+        if ($k -eq '0') { return 'quit' }
+        Clear-Host
+        Write-Banner "$Title > Settings > Shortcut"
+        Switch-Shortcut -KeepCopy:$KeepCopy
+        if ((Read-Footer) -eq '0') { return 'quit' }
+    }
+}
+# <<< shortcut
 Set-WindowRight
 
 $ErrorActionPreference = 'SilentlyContinue'
@@ -539,8 +759,10 @@ function Invoke-TransferTest($testFunc, $waitSeconds = 8) {
 }
 
 # =============================================================================
-#  MAIN
+#  OPTION 2 - FULL TEST  (the original monitoring test; needs admin)
 # =============================================================================
+function Invoke-FullTest {
+$script:LogLines = New-Object System.Collections.Generic.List[string]
 $Desktop = [Environment]::GetFolderPath('Desktop')
 if ([string]::IsNullOrWhiteSpace($Desktop) -or -not (Test-Path $Desktop)) { $Desktop = $env:USERPROFILE }
 $timestamp = Get-Date -Format 'yyyyMMdd_HHmmss'
@@ -884,3 +1106,84 @@ Remove-Item -Path $testDir -Recurse -Force -ErrorAction SilentlyContinue
 [System.IO.File]::WriteAllText($logPath, ($script:LogLines -join "`r`n"))
 Log ''
 Log ("  Full log saved to: {0}" -f $logPath)
+}
+
+# =====================================================================
+#  OPTION 1 - SCAN  (passive: list the monitoring agents running now)
+# =====================================================================
+function Invoke-Scan {
+    $agents = Get-AgentIO
+    Say ""
+    if (-not $agents.Count) {
+        Say "  No known monitoring agents are running." 'Green'
+        Say "  (Known products only; an unlisted agent would not show here.)" 'DarkGray'
+        return
+    }
+    Say ("  {0} known monitoring agent{1} running:" -f $agents.Count, $(if ($agents.Count -ne 1) { 's' })) 'White'
+    foreach ($pname in $agents.Keys) {
+        $p = Get-Profile $pname
+        Say ""
+        Say ("  {0}  ({1}, PID {2})" -f $p.Label, $pname, $agents[$pname].Pid) 'Cyan'
+        Say ("  {0} - {1}" -f $p.Category, $p.Purpose) 'Gray'
+        Say "  Can see:" 'White'
+        foreach ($i in $p.CanSee) { Say "    + $i" 'Gray' }
+        Say "  Cannot see:" 'White'
+        foreach ($i in $p.CannotSee) { Say "    - $i" 'Gray' }
+    }
+    Say ""
+    Say "  This is what each agent is capable of, not how it is configured here." 'DarkGray'
+}
+
+# =====================================================================
+#  MENU
+# =====================================================================
+Clear-Host
+# An elevated relaunch (the full test needs admin) carries this marker: run the test, then stop
+if ((Test-Admin) -and (Test-Path -LiteralPath $MarkerFile)) {
+    Remove-Item -LiteralPath $MarkerFile -Force -ErrorAction SilentlyContinue
+    Clear-Host
+    Write-Banner 'AGENT PROFILER > Full Test'
+    Invoke-FullTest
+    return
+}
+$last = ''
+$labels = @{ '1' = 'Scan'; '2' = 'Full Test' }
+while ($true) {
+    Write-Banner 'AGENT PROFILER'
+    Say "  Version $Version" 'Gray'
+    Write-Host ''
+    Write-Option '1' 'Scan'
+    Write-Option '2' 'Full Test'
+    Write-Option '3' 'Settings'
+    Write-Option '0' 'Exit'
+    Write-Host ''
+    $choice = Read-MenuKey 'Choose 0-3' '0123' $last
+    if ($choice -eq '0') { break }
+    if ($choice -eq '3') {
+        if (@(Show-ShortcutSettings 'AGENT PROFILER') -contains 'quit') { break }
+        Clear-Host
+        continue
+    }
+    $last = $choice
+    # Full test needs admin: relaunch elevated (that window auto-runs the test), then close this one
+    if ($choice -eq '2' -and -not (Test-Admin)) {
+        Clear-Host
+        Write-Banner 'AGENT PROFILER > Full Test'
+        Say "  The full test needs administrator rights and makes real file transfers," 'Yellow'
+        Say "  including a test upload to the internet. Opening an elevated window..." 'Yellow'
+        New-Item -ItemType Directory -Path $ToolDir -Force | Out-Null
+        Set-Content -LiteralPath $MarkerFile -Value '1' -Encoding ASCII
+        Start-Elevated $ScriptUrl -NoExit
+        return
+    }
+    do {
+        $again = $false
+        Clear-Host
+        Write-Banner "AGENT PROFILER > $($labels[$choice])"
+        if ($choice -eq '1') { Invoke-Scan } else { Invoke-FullTest }
+        $next = Read-Footer -Again $labels[$choice]
+        if ($next -eq '0') { return }
+        if ($next -eq '1') { $again = $true }
+    } while ($again)
+    Clear-Host
+}
