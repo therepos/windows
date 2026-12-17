@@ -34,7 +34,7 @@ if [[ -n "$BASE" ]]; then
                              git ls-files --others --exclude-standard; } 2>/dev/null | sort -u)
     full=0
     for t in "${FULL_CHECK_TRIGGERS[@]}"; do
-        printf '%s\n' "${CHANGED[@]}" | grep -qx "$t" && { full=1; echo "[INFO] $t changed: checking every script"; }
+        grep -qx "$t" < <(printf '%s\n' "${CHANGED[@]}") && { full=1; echo "[INFO] $t changed: checking every script"; }
     done
     if (( ! full )); then
         FILES=()
@@ -71,7 +71,7 @@ if (( FIX )); then
                     echo "[FIX ] $f: bootstrap"
                 fi ;;
             *.bat|*.cmd)
-                if sed -n '$!p' "$f" | grep -qv $'\r$'; then
+                if grep -qv $'\r$' < <(sed -n '$!p' "$f"); then
                     sed -i 's/\r$//; s/$/\r/' "$f"
                     echo "[FIX ] $f: CRLF line endings"
                 fi ;;
@@ -154,7 +154,7 @@ for f in "${FILES[@]}"; do
     [[ "$(line "$f" 1 | tr 'A-Z' 'a-z')" == "@echo off" ]] || bad "$f" "line 1 must be '@echo off'"
     [[ "$(line "$f" 2)" == ":: Purpose: "* ]] || bad "$f" "line 2 must be ':: Purpose: ...'"
     header_ok "$f" "$BFENCE" 3
-    sed -n '$!p' "$f" | grep -qv $'\r$' && bad "$f" "needs CRLF line endings (scripts/lint.sh --fix)"
+    grep -qv $'\r$' < <(sed -n '$!p' "$f") && bad "$f" "needs CRLF line endings (scripts/lint.sh --fix)"
 done
 
 # --- Python ------------------------------------------------------------------
