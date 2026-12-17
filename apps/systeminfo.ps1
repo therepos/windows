@@ -21,15 +21,14 @@ function Test-Admin {
     ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
     ).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
-function Start-Elevated([string]$ScriptUrl, [switch]$NoExit) {
+function Start-Elevated([string]$ScriptUrl) {
     Write-Host "  Requesting administrator rights..." -ForegroundColor Yellow
     $run = if ($PSCommandPath) { "& '$($PSCommandPath -replace "'", "''")'" } else { "irm '${ScriptUrl}?$(Get-Random)' | iex" }
-    $cmd = "[Net.ServicePointManager]::SecurityProtocol = 'Tls12'; try { $run } catch { Write-Host `$_ -ForegroundColor Red; Read-Host 'Press Enter to exit' }"
+    $cmd = "[Net.ServicePointManager]::SecurityProtocol = 'Tls12'; try { $run } catch { Write-Host `$_ -ForegroundColor Red }"
     # Encoded, so Windows Terminal does not split the command at ';' or mangle quotes
     $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))
-    $psArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass')
-    if ($NoExit) { $psArgs += '-NoExit' }
-    $psArgs += @('-EncodedCommand', $enc)
+    # -NoExit: Exit, or the end of the script, leaves a PowerShell prompt instead of closing the window
+    $psArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-NoExit', '-EncodedCommand', $enc)
     $opened = $false
     if (Get-Command wt.exe -ErrorAction SilentlyContinue) {
         try {
@@ -169,23 +168,30 @@ function Write-MenuRow([string]$Key, [string]$Text, [bool]$On) {
     Write-Host " $label" -ForegroundColor $(if ($Text -in 'Back', 'More', 'Exit') { 'DarkGray' } else { 'White' }) -NoNewline
     Write-Host $value -ForegroundColor DarkGray
 }
-# End of a result screen: rule, then 1 = back to the menu (Enter too), 0 = exit. -Typed for PowerShell ISE.
-function Read-Footer([switch]$Typed) {
+# End of a result screen: rule, then 1 = back to the menu (Enter too), 0 = exit. -Again '<Action>' puts the
+# action first: 1 = run it again (Enter too), 2 = menu, 0 = exit. -Typed for PowerShell ISE.
+function Read-Footer([switch]$Typed, [string]$Again) {
+    $labels = if ($Again) { @($Again, 'Menu') } else { @('Menu') }
     Write-Host ''
     Write-Host ('  ' + ('-' * 45)) -ForegroundColor DarkGray
     Write-Host '  ' -NoNewline
-    Write-Host ' 1 ' -BackgroundColor White -ForegroundColor Black -NoNewline
-    Write-Host ' Menu   ' -ForegroundColor White -NoNewline
+    for ($i = 0; $i -lt $labels.Count; $i++) {
+        if ($i -eq 0) { Write-Host ' 1 ' -BackgroundColor White -ForegroundColor Black -NoNewline }
+        else          { Write-Host " $($i + 1) " -BackgroundColor DarkGray -ForegroundColor White -NoNewline }
+        Write-Host " $($labels[$i])   " -ForegroundColor White -NoNewline
+    }
     Write-Host ' 0 ' -BackgroundColor DarkGray -ForegroundColor White -NoNewline
     Write-Host ' Exit' -ForegroundColor DarkGray
     Write-Host ''
     # Keys pressed while the result was coming would skip it
     try { while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) } } catch {}
-    if (-not $Typed) { return (Read-MenuKey 'Choose 0-1' '01' '1') }
+    $max = $labels.Count
+    $valid = '012'.Substring(0, $max + 1)
+    if (-not $Typed) { return (Read-MenuKey "Choose 0-$max" $valid '1') }
     while ($true) {
-        $a = "$(Read-Host '  Choose 0-1 [1]')".Trim()
+        $a = "$(Read-Host "  Choose 0-$max [1]")".Trim()
         if (-not $a) { $a = '1' }
-        if ($a -in '0', '1') { return $a }
+        if ($a.Length -eq 1 -and $valid.Contains($a)) { return $a }
     }
 }
 # Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
@@ -2025,9 +2031,9 @@ while ($true) {
     Write-Option '0' 'Exit'
     Write-Host ''
     $choice = Read-MenuKey 'Choose 0-5' '012345'
-    if ($choice -eq '0') { [Environment]::Exit(0) }   # Exit closes this window
+    if ($choice -eq '0') { return }
     if ($choice -ne '5') { break }
-    if (@(Show-ShortcutSettings 'SYSTEM INFO COLLECTOR') -contains 'quit') { [Environment]::Exit(0) }
+    if (@(Show-ShortcutSettings 'SYSTEM INFO COLLECTOR') -contains 'quit') { return }
     Clear-Host
 }
 Clear-Host
@@ -2043,7 +2049,3 @@ switch ($choice) {
 
 Say ""
 Say "  Reports are in: $OutDir" 'Green'
-Say ""
-# This window was opened just for the report, so pause before it closes
-Say "  Press any key to close this window" 'DarkGray'
-try { [void][Console]::ReadKey($true) } catch { [void][Console]::ReadLine() }

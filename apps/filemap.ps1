@@ -128,23 +128,30 @@ function Write-MenuRow([string]$Key, [string]$Text, [bool]$On) {
     Write-Host " $label" -ForegroundColor $(if ($Text -in 'Back', 'More', 'Exit') { 'DarkGray' } else { 'White' }) -NoNewline
     Write-Host $value -ForegroundColor DarkGray
 }
-# End of a result screen: rule, then 1 = back to the menu (Enter too), 0 = exit. -Typed for PowerShell ISE.
-function Read-Footer([switch]$Typed) {
+# End of a result screen: rule, then 1 = back to the menu (Enter too), 0 = exit. -Again '<Action>' puts the
+# action first: 1 = run it again (Enter too), 2 = menu, 0 = exit. -Typed for PowerShell ISE.
+function Read-Footer([switch]$Typed, [string]$Again) {
+    $labels = if ($Again) { @($Again, 'Menu') } else { @('Menu') }
     Write-Host ''
     Write-Host ('  ' + ('-' * 45)) -ForegroundColor DarkGray
     Write-Host '  ' -NoNewline
-    Write-Host ' 1 ' -BackgroundColor White -ForegroundColor Black -NoNewline
-    Write-Host ' Menu   ' -ForegroundColor White -NoNewline
+    for ($i = 0; $i -lt $labels.Count; $i++) {
+        if ($i -eq 0) { Write-Host ' 1 ' -BackgroundColor White -ForegroundColor Black -NoNewline }
+        else          { Write-Host " $($i + 1) " -BackgroundColor DarkGray -ForegroundColor White -NoNewline }
+        Write-Host " $($labels[$i])   " -ForegroundColor White -NoNewline
+    }
     Write-Host ' 0 ' -BackgroundColor DarkGray -ForegroundColor White -NoNewline
     Write-Host ' Exit' -ForegroundColor DarkGray
     Write-Host ''
     # Keys pressed while the result was coming would skip it
     try { while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) } } catch {}
-    if (-not $Typed) { return (Read-MenuKey 'Choose 0-1' '01' '1') }
+    $max = $labels.Count
+    $valid = '012'.Substring(0, $max + 1)
+    if (-not $Typed) { return (Read-MenuKey "Choose 0-$max" $valid '1') }
     while ($true) {
-        $a = "$(Read-Host '  Choose 0-1 [1]')".Trim()
+        $a = "$(Read-Host "  Choose 0-$max [1]")".Trim()
         if (-not $a) { $a = '1' }
-        if ($a -in '0', '1') { return $a }
+        if ($a.Length -eq 1 -and $valid.Contains($a)) { return $a }
     }
 }
 # Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes

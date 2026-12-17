@@ -126,6 +126,7 @@ for f in "${FILES[@]}"; do
     if grep -Eq "Read-MenuKey 'Choose 0-[0-9]+' '[0-9]+' \\\$last" <<<"$o" && ! grep -q 'Read-Footer' <<<"$o"; then
         bad "$f" "a menu that returns after each result must end the result with Read-Footer"
     fi
+    grep -Fq '[Environment]::Exit' <<<"$o" && bad "$f" "Exit ends the script (break / return) and leaves the PowerShell prompt: no [Environment]::Exit"
     for b in menukey:'Write-Option|Write-Banner|Read-Footer|Read-Confirm|Read-MenuKey' progress:'Invoke-Step|Wait-WithSpinner|Write-LiveLine'; do
         if grep -Eq "(^|[^-])(${b#*:})\\b" <<<"$o" && ! grep -q "^# >>> ${b%%:*}$" "$f"; then
             bad "$f" "uses the ${b%%:*} block's functions without its markers"
