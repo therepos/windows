@@ -12,7 +12,7 @@
 #   Full test needs admin and uploads a test file to the internet; output: monitoring_test_log_<timestamp>.txt on the Desktop
 # =============================================================================
 
-$Version    = '2026.12.17'
+$Version    = '2026.12.17.2'
 $ScriptUrl  = 'https://github.com/therepos/windows/raw/main/apps/agentprofiler.ps1'
 $ToolDir    = Join-Path $env:LOCALAPPDATA 'agentprofiler'
 $MarkerFile = Join-Path $ToolDir 'run-fulltest.flag'
@@ -107,7 +107,7 @@ function Write-MenuRow([string]$Key, [string]$Text, [bool]$On) {
 # End of a result screen: rule, then 1 = back to the menu (Enter too), 0 = exit. -Again '<Action>' puts the
 # action first: 1 = run it again (Enter too), 2 = menu, 0 = exit. -Typed for PowerShell ISE.
 function Read-Footer([switch]$Typed, [string]$Again) {
-    $labels = if ($Again) { @($Again, 'Menu') } else { @('Menu') }
+    $labels = @(if ($Again) { $Again, 'Menu' } else { 'Menu' })
     Write-Host ''
     Write-Host ('  ' + ('-' * 45)) -ForegroundColor DarkGray
     Write-Host '  ' -NoNewline
