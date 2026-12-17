@@ -12,7 +12,7 @@
 #   Uses an installed 7-Zip, else downloads 7za.exe into %LOCALAPPDATA%\zipper (no admin)
 # =============================================================================
 
-$Version         = '2026.12.15.3'
+$Version         = '2026.12.17'
 $DefaultSplitMB  = 500
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/zipper.ps1'
 $ToolDir         = Join-Path $env:LOCALAPPDATA 'zipper'
@@ -204,23 +204,30 @@ function Write-MenuRow([string]$Key, [string]$Text, [bool]$On) {
     Write-Host " $label" -ForegroundColor $(if ($Text -in 'Back', 'More', 'Exit') { 'DarkGray' } else { 'White' }) -NoNewline
     Write-Host $value -ForegroundColor DarkGray
 }
-# End of a result screen: rule, then 1 = back to the menu (Enter too), 0 = exit. -Typed for PowerShell ISE.
-function Read-Footer([switch]$Typed) {
+# End of a result screen: rule, then 1 = back to the menu (Enter too), 0 = exit. -Again '<Action>' puts the
+# action first: 1 = run it again (Enter too), 2 = menu, 0 = exit. -Typed for PowerShell ISE.
+function Read-Footer([switch]$Typed, [string]$Again) {
+    $labels = if ($Again) { @($Again, 'Menu') } else { @('Menu') }
     Write-Host ''
     Write-Host ('  ' + ('-' * 45)) -ForegroundColor DarkGray
     Write-Host '  ' -NoNewline
-    Write-Host ' 1 ' -BackgroundColor White -ForegroundColor Black -NoNewline
-    Write-Host ' Menu   ' -ForegroundColor White -NoNewline
+    for ($i = 0; $i -lt $labels.Count; $i++) {
+        if ($i -eq 0) { Write-Host ' 1 ' -BackgroundColor White -ForegroundColor Black -NoNewline }
+        else          { Write-Host " $($i + 1) " -BackgroundColor DarkGray -ForegroundColor White -NoNewline }
+        Write-Host " $($labels[$i])   " -ForegroundColor White -NoNewline
+    }
     Write-Host ' 0 ' -BackgroundColor DarkGray -ForegroundColor White -NoNewline
     Write-Host ' Exit' -ForegroundColor DarkGray
     Write-Host ''
     # Keys pressed while the result was coming would skip it
     try { while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) } } catch {}
-    if (-not $Typed) { return (Read-MenuKey 'Choose 0-1' '01' '1') }
+    $max = $labels.Count
+    $valid = '012'.Substring(0, $max + 1)
+    if (-not $Typed) { return (Read-MenuKey "Choose 0-$max" $valid '1') }
     while ($true) {
-        $a = "$(Read-Host '  Choose 0-1 [1]')".Trim()
+        $a = "$(Read-Host "  Choose 0-$max [1]")".Trim()
         if (-not $a) { $a = '1' }
-        if ($a -in '0', '1') { return $a }
+        if ($a.Length -eq 1 -and $valid.Contains($a)) { return $a }
     }
 }
 # Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
@@ -801,15 +808,17 @@ while ($true) {
         Clear-Host
         continue
     }
-    Clear-Host
-    Write-Banner "ZIPPER > $($labels[$choice])"
-    if (-not $SevenZip) { $SevenZip = Get-SevenZip }
-    if ($SevenZip) {
-        if ($choice -eq '1') { Invoke-Zip } else { Invoke-Unzip }
-    }
     $last = $choice
-    if ((Read-Footer) -eq '0') { break }
+    # The footer offers the same action again: 1 = again, 2 = menu, 0 = exit
+    do {
+        Clear-Host
+        Write-Banner "ZIPPER > $($labels[$choice])"
+        if (-not $SevenZip) { $SevenZip = Get-SevenZip }
+        if ($SevenZip) {
+            if ($choice -eq '1') { Invoke-Zip } else { Invoke-Unzip }
+        }
+        $next = Read-Footer -Again $labels[$choice]
+    } while ($next -eq '1')
+    if ($next -eq '0') { break }
     Clear-Host
 }
-# Exit closes this window, not just the menu (errors above skip this and leave it open)
-[Environment]::Exit(0)

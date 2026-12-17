@@ -14,15 +14,14 @@ function Test-Admin {
     ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
     ).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
-function Start-Elevated([string]$ScriptUrl, [switch]$NoExit) {
+function Start-Elevated([string]$ScriptUrl) {
     Write-Host "  Requesting administrator rights..." -ForegroundColor Yellow
     $run = if ($PSCommandPath) { "& '$($PSCommandPath -replace "'", "''")'" } else { "irm '${ScriptUrl}?$(Get-Random)' | iex" }
-    $cmd = "[Net.ServicePointManager]::SecurityProtocol = 'Tls12'; try { $run } catch { Write-Host `$_ -ForegroundColor Red; Read-Host 'Press Enter to exit' }"
+    $cmd = "[Net.ServicePointManager]::SecurityProtocol = 'Tls12'; try { $run } catch { Write-Host `$_ -ForegroundColor Red }"
     # Encoded, so Windows Terminal does not split the command at ';' or mangle quotes
     $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))
-    $psArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass')
-    if ($NoExit) { $psArgs += '-NoExit' }
-    $psArgs += @('-EncodedCommand', $enc)
+    # -NoExit: Exit, or the end of the script, leaves a PowerShell prompt instead of closing the window
+    $psArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-NoExit', '-EncodedCommand', $enc)
     $opened = $false
     if (Get-Command wt.exe -ErrorAction SilentlyContinue) {
         try {
@@ -51,7 +50,7 @@ function Start-Elevated([string]$ScriptUrl, [switch]$NoExit) {
 }
 # <<< elevate
 $IsAdmin = Test-Admin
-if (-not $IsAdmin) { Start-Elevated $ScriptUrl -NoExit; return }
+if (-not $IsAdmin) { Start-Elevated $ScriptUrl; return }
 # >>> layout
 function Initialize-Layout {
     # A new name whenever the members change: a type loaded earlier in this session cannot be replaced
@@ -885,5 +884,3 @@ Remove-Item -Path $testDir -Recurse -Force -ErrorAction SilentlyContinue
 [System.IO.File]::WriteAllText($logPath, ($script:LogLines -join "`r`n"))
 Log ''
 Log ("  Full log saved to: {0}" -f $logPath)
-
-Read-Host "`n  Press Enter to close"
