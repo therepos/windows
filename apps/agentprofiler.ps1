@@ -1113,25 +1113,83 @@ Log ("  Full log saved to: {0}" -f $logPath)
 # =====================================================================
 function Invoke-Scan {
     $agents = Get-AgentIO
+    # Full process list with publisher and description, so an unlisted agent can still be identified
+    $procs = @(Get-Process -ErrorAction SilentlyContinue | Sort-Object Name | Group-Object Name | ForEach-Object {
+        $one = $_.Group[0]
+        $company = ''; $desc = ''
+        try { $company = "$($one.Company)".Trim() } catch {}
+        try { $desc = "$($one.Description)".Trim() } catch {}
+        [pscustomobject]@{ Name = $_.Name; Count = $_.Count; Company = $company; Description = $desc }
+    })
+
+    # Build a self-contained report (safe to share: process names, publishers and descriptions only;
+    # no file contents, no paths, no network data, nothing user-identifying beyond the host name)
+    $rep = New-Object System.Collections.Generic.List[string]
+    $osName = ''
+    try { $osName = (Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue).Caption } catch {}
+    $rep.Add("AGENT SCAN - $env:COMPUTERNAME - $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')")
+    $rep.Add(('=' * 64))
+    $rep.Add("Host: $env:COMPUTERNAME")
+    $rep.Add("OS:   $osName")
+    $rep.Add('')
+    $rep.Add('========== KNOWN MONITORING AGENTS ==========')
+    if (-not $agents.Count) {
+        $rep.Add('None of the known products are running (an unlisted agent may still be - see the process list below).')
+    } else {
+        foreach ($pname in $agents.Keys) {
+            $p = Get-Profile $pname
+            $rep.Add('')
+            $rep.Add(('---- {0} ({1}, PID {2}) ----' -f $p.Label, $pname, $agents[$pname].Pid))
+            $rep.Add("Category: $($p.Category)")
+            $rep.Add("Purpose:  $($p.Purpose)")
+            $rep.Add('Can see:')
+            foreach ($i in $p.CanSee) { $rep.Add("  + $i") }
+            $rep.Add('Cannot see:')
+            foreach ($i in $p.CannotSee) { $rep.Add("  - $i") }
+        }
+    }
+    $rep.Add('')
+    $rep.Add('========== ALL RUNNING PROCESSES (name, publisher, description) ==========')
+    $rep.Add(('{0,-28} {1,-34} {2}' -f 'Name', 'Publisher', 'Description'))
+    $rep.Add(('{0,-28} {1,-34} {2}' -f ('-' * 28), ('-' * 34), ('-' * 20)))
+    foreach ($pr in $procs) {
+        $co = ($pr.Company -replace '\s+', ' ')
+        $de = ($pr.Description -replace '\s+', ' ')
+        $rep.Add(('{0,-28} {1,-34} {2}' -f $pr.Name, $co, $de))
+    }
+    $rep.Add('')
+    $rep.Add('Notes:')
+    $rep.Add('- Capabilities above are what each product can do, not how it is configured on this PC.')
+    $rep.Add('- Only known products are identified; the process list lets an unlisted agent be recognized.')
+    $rep.Add('- No file contents, file paths, or network data are included.')
+    $rep.Add('END OF REPORT')
+
+    $desktop = [Environment]::GetFolderPath('Desktop')
+    if ([string]::IsNullOrWhiteSpace($desktop) -or -not (Test-Path -LiteralPath $desktop)) { $desktop = $env:USERPROFILE }
+    $file = Join-Path $desktop ('Scan Agents {0} {1}.txt' -f $env:COMPUTERNAME, (Get-Date -Format 'yyyyMMdd-HHmm'))
+    try { [IO.File]::WriteAllText($file, ($rep -join "`r`n")) } catch { $file = $null }
+
+    # Screen: concise summary; the file holds the full detail to share
     Say ""
     if (-not $agents.Count) {
         Say "  No known monitoring agents are running." 'Green'
-        Say "  (Known products only; an unlisted agent would not show here.)" 'DarkGray'
-        return
+        Say "  (Known products only; the saved report lists every process so an unlisted one can be found.)" 'DarkGray'
+    } else {
+        Say ("  {0} known monitoring agent{1} running:" -f $agents.Count, $(if ($agents.Count -ne 1) { 's' })) 'White'
+        foreach ($pname in $agents.Keys) {
+            $p = Get-Profile $pname
+            Say ("    {0}  ({1})" -f $p.Label, $p.Category) 'Cyan'
+        }
     }
-    Say ("  {0} known monitoring agent{1} running:" -f $agents.Count, $(if ($agents.Count -ne 1) { 's' })) 'White'
-    foreach ($pname in $agents.Keys) {
-        $p = Get-Profile $pname
-        Say ""
-        Say ("  {0}  ({1}, PID {2})" -f $p.Label, $pname, $agents[$pname].Pid) 'Cyan'
-        Say ("  {0} - {1}" -f $p.Category, $p.Purpose) 'Gray'
-        Say "  Can see:" 'White'
-        foreach ($i in $p.CanSee) { Say "    + $i" 'Gray' }
-        Say "  Cannot see:" 'White'
-        foreach ($i in $p.CannotSee) { Say "    - $i" 'Gray' }
-    }
+    Say ("  {0} processes running." -f $procs.Count) 'Gray'
     Say ""
-    Say "  This is what each agent is capable of, not how it is configured here." 'DarkGray'
+    if ($file) {
+        Say "  Full report saved (safe to share for analysis):" 'Green'
+        Say "    $file" 'White'
+    } else {
+        Say "  Could not save the report file." 'Yellow'
+    }
+    Say "  It lists each agent's capabilities (not its live configuration) and every running process." 'DarkGray'
 }
 
 # =====================================================================
