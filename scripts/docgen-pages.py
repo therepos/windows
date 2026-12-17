@@ -29,6 +29,7 @@ NAMES = {
     'displayswitch': 'Display Switch',
     'extractfiles': 'Extract Files',
     'filefind': 'File Find',
+    'filesend': 'File Send',
     'filemap': 'File Map',
     'filesync': 'File Sync',
     'hibernate': 'Hibernate',
