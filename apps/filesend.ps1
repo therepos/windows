@@ -14,7 +14,7 @@
 #   PC only connects out, so a locked-down PC can Send and Fetch even when it cannot open a port
 # =============================================================================
 
-$Version   = '2026.12.17.3'
+$Version   = '2026.12.17.4'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/filesend.ps1'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'filesend'
 $Port      = 53318
@@ -139,7 +139,7 @@ function Write-MenuRow([string]$Key, [string]$Text, [bool]$On) {
 # End of a result screen: rule, then 1 = back to the menu (Enter too), 0 = exit. -Again '<Action>' puts the
 # action first: 1 = run it again (Enter too), 2 = menu, 0 = exit. -Typed for PowerShell ISE.
 function Read-Footer([switch]$Typed, [string]$Again) {
-    $labels = if ($Again) { @($Again, 'Menu') } else { @('Menu') }
+    $labels = @(if ($Again) { $Again, 'Menu' } else { 'Menu' })
     Write-Host ''
     Write-Host ('  ' + ('-' * 45)) -ForegroundColor DarkGray
     Write-Host '  ' -NoNewline

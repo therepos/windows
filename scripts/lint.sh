@@ -78,6 +78,7 @@ if (( FIX )); then
         esac
     done
     scripts/sync-blocks.sh | sed -n 's/^updated: /[FIX ] shared blocks: /p'
+    python3 scripts/docgen-pages.py --index | sed -n 's/^updated: /[FIX ] script list: /p'
 fi
 
 for tool in shellcheck pwsh; do
@@ -178,7 +179,7 @@ for f in "${FILES[@]}"; do
         && bad "$f" "Usage entries must be one line each (no wrapping)"
 done
 
-# --- Script page: every script has a display name (all scripts; fast) -------
+# --- Script page: every script has a display name, apps/index.json is current (all scripts; fast) ---
 while IFS= read -r msg; do bad "${msg%%:*}" "${msg#*: }"; done < <(python3 scripts/docgen-pages.py --check)
 
 # --- Shared-block copies match the source (all scripts; fast) ----------------

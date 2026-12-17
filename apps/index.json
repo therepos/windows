@@ -1,0 +1,54 @@
+{
+ "scripts": [
+  {
+   "name": "agentprofiler",
+   "title": "Agent Profiler",
+   "purpose": "List the monitoring agents running on this PC, or test what they can see during file transfers."
+  },
+  {
+   "name": "appupdate",
+   "title": "App Update",
+   "purpose": "Update all apps with winget weekly (default Sunday 23:45), closing open apps first and reopening them after."
+  },
+  {
+   "name": "copilotreset",
+   "title": "Copilot Reset",
+   "purpose": "Clear the Copilot desktop app's local data so its Recent list matches the web."
+  },
+  {
+   "name": "filemap",
+   "title": "File Map",
+   "purpose": "List every file in a folder and its subfolders, as a text list or a clickable Excel index."
+  },
+  {
+   "name": "filesend",
+   "title": "File Send",
+   "purpose": "Send files and folders straight to another Windows PC on the same network, encrypted with a shared code."
+  },
+  {
+   "name": "filesync",
+   "title": "File Sync",
+   "purpose": "Compare two folders by file content, copy what is missing, replace older versions, remove duplicates."
+  },
+  {
+   "name": "hibernate",
+   "title": "Hibernate",
+   "purpose": "Enable hibernation on Windows (powercfg /hibernate on)."
+  },
+  {
+   "name": "shortcuts",
+   "title": "Shortcuts",
+   "purpose": "List every script in this repo and turn its typed shortcut on or off, so no command needs copying again."
+  },
+  {
+   "name": "systeminfo",
+   "title": "System Info",
+   "purpose": "Write a health report of a Windows laptop or Android phone, or find what makes a PC laggy, to a text file."
+  },
+  {
+   "name": "zipper",
+   "title": "Zipper",
+   "purpose": "Zip files into a password-protected 7z (auto-split over 500 MB) or unzip one, split sets included."
+  }
+ ]
+}
