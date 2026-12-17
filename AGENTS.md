@@ -14,6 +14,9 @@ always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Cla
   bootstrap scripts, download for every script; hover text `Copy command` / `Download .<ext>`), GitHub icon link in the footer.
   Each script needs a display name in `NAMES` in `docgen-pages.py` (lint checks): Title Case words split at
   word boundaries, acronyms in caps (`KB RCM`, `SMB Cache`, `Add-in Setup`).
+- `apps/index.json`: name, display name and purpose of every bootstrap `.ps1`, written by `docgen-pages.py --index`
+  (`lint.sh --fix` runs it; lint fails when it is stale). `apps/shortcuts.ps1` reads it from `main` to list every
+  script and switch its shortcut on or off, so a new bootstrap script appears there with no other change.
 
 ## Scripts
 
@@ -40,6 +43,7 @@ always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Cla
     copy in `%LOCALAPPDATA%\<name>` and adds `function <name> { & "$env:LOCALAPPDATA\<name>\<name>.ps1" }`
     to `$PROFILE`; nothing is fetched when it runs, and off/on downloads the latest copy (keeping the old one if the download fails) and says which version it saved. Use `Show-ShortcutSettings '<TITLE>'`
     when the shortcut is the only setting, else `Test-Shortcut` / `Switch-Shortcut` in the script's Settings.
+    The block works on `$ScriptUrl`: a function that sets a local `$ScriptUrl` points it at another script (as `shortcuts.ps1` does).
   - `progress`: long steps (installs, downloads, updates) show one live line, `[bar of steps done]  4 of 7   /  1:23`
     (spinner and time only when the total is unknown; none when `$script:ProgressHidden`). Set `$script:Progress =
     @{ Index; Total }` per step and wait with `Wait-WithSpinner`, or run a program with `Invoke-Step <label> <exe> <args> <log>`:
@@ -99,7 +103,8 @@ always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Cla
 
 - `"$var?"` reads a variable named `var?`: write `"${var}?..."`.
 - `Split-Path -LiteralPath <p> -Parent` (or `-Leaf`) fails in 5.1 (ambiguous parameter set): use `[IO.Path]::GetDirectoryName` / `GetFileName`.
-- A function returning a one-item array returns a plain string, so `[0]` is its first letter: wrap the call in `@()`.
+- A function or an `if` returning a one-item array returns a plain string, so `[0]` is its first letter: wrap the call
+  (or the whole `if`) in `@()`.
 - An `Add-Type` type stays loaded for the whole session (a shortcut runs in the same one): give it a new name
   whenever its members change (`WinLayout.Api3`).
 - `IsWindowVisible` is true for windows on another virtual desktop: also check DWM cloaking.
