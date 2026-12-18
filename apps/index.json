@@ -2,67 +2,54 @@
  "scripts": [
   {
    "name": "addinsetup",
-   "title": "Add-in Setup",
    "purpose": "Install or remove Office add-ins (.xlam, .ppam, .dotm) from a folder, default Downloads."
   },
   {
    "name": "agentprofiler",
-   "title": "Agent Profiler",
    "purpose": "List the monitoring agents on this PC, or measure which of them react to file transfers."
   },
   {
    "name": "appupdate",
-   "title": "App Update",
    "purpose": "Update all apps with winget weekly (default Sunday 23:45), closing open apps first and reopening them after."
   },
   {
    "name": "cleanup",
-   "title": "Cleanup",
    "purpose": "Clean up Windows: sweep the Desktop into Downloads, run Disk Cleanup, clear temp files, repair system files."
   },
   {
    "name": "copilotreset",
-   "title": "Copilot Reset",
    "purpose": "Clear the Copilot desktop app's local data so its Recent list matches the web."
   },
   {
    "name": "filemap",
-   "title": "File Map",
    "purpose": "List every file in a folder and its subfolders, as a text list or a clickable Excel index, or find files by name."
   },
   {
    "name": "filesend",
-   "title": "File Send",
    "purpose": "Send files and folders straight to another Windows PC on the same network, encrypted with a shared code."
   },
   {
    "name": "filesync",
-   "title": "File Sync",
    "purpose": "Compare two folders by file content, copy what is missing, replace older versions, remove duplicates."
   },
   {
    "name": "shortcuts",
-   "title": "Shortcuts",
    "purpose": "List every script in this repo and turn its typed shortcut on or off, so no command needs copying again."
   },
   {
    "name": "systeminfo",
-   "title": "System Info",
    "purpose": "Write a health report of a Windows laptop or Android phone, or find what makes a PC laggy, to a text file."
   },
   {
    "name": "tweaks",
-   "title": "Tweaks",
    "purpose": "Switch small Windows settings on or off (hibernate, network drive cache, second screen) and erase a USB drive."
   },
   {
    "name": "win11setup",
-   "title": "Win11 Setup",
    "purpose": "Set up a fresh Windows 11 install: remove preinstalled apps and install the usual ones with winget."
   },
   {
    "name": "zipper",
-   "title": "Zipper",
    "purpose": "Zip files into a password-protected 7z (auto-split over 500 MB) or unzip one, split sets included."
   }
  ]

@@ -10,11 +10,10 @@ always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Cla
   (knowledge-base stages `kbprofile`, `kbrcm`, `kbbundle`; plan in `apps/kbplan.md`).
 - `scripts/` (repo helpers, never run by users): `sync-blocks.sh` shared blocks, `lint.sh` checks and safe
   fixes, `docgen-pages.py` the script page (therepos.github.io/windows, built and deployed by CI).
-- Script page: title `Windows Scripts`, one row per script (name, purpose, icon buttons: copy command for
-  bootstrap scripts, download for every script; hover text `Copy command` / `Download .<ext>`), GitHub icon link in the footer.
-  Each script needs a display name in `NAMES` in `docgen-pages.py` (lint checks): Title Case words split at
-  word boundaries, acronyms in caps (`KB RCM`, `Win11 Setup`, `Add-in Setup`).
-- `apps/index.json`: name, display name and purpose of every bootstrap `.ps1`, written by `docgen-pages.py --index`
+- Script page: title `Windows Scripts`, one row per script (its file name without the extension, e.g. `filemap`,
+  purpose, icon buttons: copy command for bootstrap scripts, download for every script; hover text `Copy command` /
+  `Download .<ext>`), GitHub icon link in the footer.
+- `apps/index.json`: name and purpose of every bootstrap `.ps1`, written by `docgen-pages.py --index`
   (`lint.sh --fix` runs it; lint fails when it is stale). `apps/shortcuts.ps1` reads it from `main` to list every
   script and switch its shortcut on or off, so a new bootstrap script appears there with no other change.
 
