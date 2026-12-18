@@ -13,7 +13,7 @@ always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Cla
 - Script page: title `Windows Scripts`, one row per script (name, purpose, icon buttons: copy command for
   bootstrap scripts, download for every script; hover text `Copy command` / `Download .<ext>`), GitHub icon link in the footer.
   Each script needs a display name in `NAMES` in `docgen-pages.py` (lint checks): Title Case words split at
-  word boundaries, acronyms in caps (`KB RCM`, `SMB Cache`, `Add-in Setup`).
+  word boundaries, acronyms in caps (`KB RCM`, `Win11 Setup`, `Add-in Setup`).
 - `apps/index.json`: name, display name and purpose of every bootstrap `.ps1`, written by `docgen-pages.py --index`
   (`lint.sh --fix` runs it; lint fails when it is stale). `apps/shortcuts.ps1` reads it from `main` to list every
   script and switch its shortcut on or off, so a new bootstrap script appears there with no other change.
