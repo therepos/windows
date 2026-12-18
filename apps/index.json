@@ -16,6 +16,11 @@
    "purpose": "Update all apps with winget weekly (default Sunday 23:45), closing open apps first and reopening them after."
   },
   {
+   "name": "cleanup",
+   "title": "Cleanup",
+   "purpose": "Clean up Windows: sweep the Desktop into Downloads, run Disk Cleanup, clear temp files, repair system files."
+  },
+  {
    "name": "copilotreset",
    "title": "Copilot Reset",
    "purpose": "Clear the Copilot desktop app's local data so its Recent list matches the web."
