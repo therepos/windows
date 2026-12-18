@@ -1,21 +1,25 @@
 # irm "https://github.com/therepos/windows/raw/main/apps/filemap.ps1?$(Get-Random)" | iex
-# Purpose: List every file in a folder and its subfolders, as a text list or a clickable Excel index
+# Purpose: List every file in a folder and its subfolders, as a text list or a clickable Excel index, or find files by name
 # =============================================================================
 # Usage:
 #   1 = List      every file (path, size, modified), one per line -> filemap <PC> yyyyMMdd-HHmm.txt
 #   2 = Index     every file with clickable file and folder links -> filemap <PC> yyyyMMdd-HHmm.csv
-#   3 = Settings  'filemap' shortcut (runs a local copy in %LOCALAPPDATA%\filemap)
+#   3 = Find      files whose name has a keyword, per top folder, with file, folder and SharePoint links -> filemap-find <PC> yyyyMMdd-HHmm.csv
+#   4 = Settings  Find keywords and file types, and the 'filemap' shortcut (local copy in %LOCALAPPDATA%\filemap)
 #   0 = Exit
 #
 # Note:
 #   Output: Downloads. Read-only, no admin. Hidden and system files included; unreadable folders listed last
+#   Find lists a top folder with no matching file as "Not found"; keywords and file types are kept in Settings
 #   Index writes mapped drives as \\server\share so links work for others; over ~1M files it splits (-a, -b, ...)
 #   GitHub blocked: save this file as filemap.ps1, then: powershell -ExecutionPolicy Bypass -File .\filemap.ps1
 #   Or paste it into PowerShell ISE and press F5 (not a normal PowerShell window: later lines become answers)
 #   No PowerShell: chcp 65001, then dir "C:\Folder" /s /b /a-d > "%USERPROFILE%\Downloads\filelist.txt"
 # =============================================================================
 
+$Version   = '2026.12.18'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/filemap.ps1'
+$SettingsFile = Join-Path (Join-Path $env:LOCALAPPDATA 'filemap') 'settings.json'
 
 $ErrorActionPreference = 'Continue'
 $ProgressPreference    = 'SilentlyContinue'
@@ -491,6 +495,171 @@ function New-FileIndex {
     Finish -Paths $paths.ToArray() -Files $files -Bytes $bytes
 }
 
+# =====================================================================
+#  OPTION 3 - FIND BY NAME
+# =====================================================================
+# "PDF, .pptx; docx" -> pdf, pptx, docx
+function ConvertTo-Words([string]$text) {
+    @("$text" -split '[,;]' | ForEach-Object { $_.Trim().TrimStart('*').TrimStart('.').ToLower() } | Where-Object { $_ })
+}
+
+# From the address of a folder directly inside the target, opened in SharePoint: the part before ?id=,
+# and the id up to that folder's parent. Empty when the address has no usable id.
+function Read-SharePointBase {
+    Say ""
+    Say "  SharePoint links (optional): open any folder directly inside this one in SharePoint and paste its address." 'Cyan'
+    $url = "$(Read-Host '  SharePoint address (blank = no links)')".Trim()
+    if (-not $url) { return '' }
+    if ($url -match '^(?<base>[^?]+)\?id=(?<id>[^&]+)' -and $Matches['id'].Contains('%2F')) {
+        return $Matches['base'] + '?id=' + $Matches['id'].Substring(0, $Matches['id'].LastIndexOf('%2F') + 3)
+    }
+    Say "  No folder id in that address: no SharePoint links." 'Yellow'
+    return ''
+}
+
+function New-FindIndex([string]$SpBase) {
+    $words = @(ConvertTo-Words $Settings.Keywords)
+    $types = @(ConvertTo-Words $Settings.Types)
+    $today = Get-Date
+    $byTop = @{}
+    try { foreach ($d in (New-Object IO.DirectoryInfo $WalkRoot).GetDirectories()) { $byTop[$d.Name] = New-Object System.Collections.Generic.List[string] } } catch {}
+    $spCell = {
+        param([string]$rel)
+        if (-not $SpBase) { return @() }
+        $u = $SpBase + [uri]::EscapeDataString($rel.Replace('\', '/'))
+        $link = ConvertTo-LinkCell $u 'Open'
+        if ($link) { return @($link) }
+        return @(ConvertTo-Cell $u)
+    }
+    $files = 0
+    $bytes = [long]0
+    $seen = 0
+    Get-AllFiles $WalkRoot | ForEach-Object {
+        $rel = Get-Relative $_.FullName
+        $i = $rel.IndexOf('\')
+        $top = if ($i -lt 0) { '' } else { $rel.Substring(0, $i) }
+        if ($top -and -not $byTop.ContainsKey($top)) { $byTop[$top] = New-Object System.Collections.Generic.List[string] }
+        if ($_ -is [IO.DirectoryInfo]) { return }
+        $seen++
+        Show-Progress $seen
+        if ($types.Count -and $types -notcontains $_.Extension.TrimStart('.').ToLower()) { return }
+        $name = $_.Name.ToLower()
+        if ($words.Count -and -not @($words | Where-Object { $name.Contains($_) }).Count) { return }
+        $full   = Join-Display $rel
+        if ($full.StartsWith($OutBase, [StringComparison]::OrdinalIgnoreCase)) { return }
+        $relFolder = Get-Parent $rel
+        $sub = if (-not $top) { '' } elseif ($relFolder.Length -gt $top.Length) { $relFolder.Substring($top.Length + 1) } else { '' }
+        if (-not $top) { $top = '(top level)'; if (-not $byTop.ContainsKey($top)) { $byTop[$top] = New-Object System.Collections.Generic.List[string] } }
+        $files++
+        $bytes += $_.Length
+        $cells = @(
+            (ConvertTo-TextCell $_.Name),
+            (ConvertTo-LinkCell $full 'Open'),
+            (ConvertTo-TextCell $top),
+            (ConvertTo-TextCell $sub),
+            (ConvertTo-LinkCell (Get-Parent $full) 'Open folder')) + @(& $spCell $relFolder) + @(
+            $_.LastWriteTime.ToString('yyyy-MM-dd HH:mm'),
+            $_.CreationTime.ToString('yyyy-MM-dd HH:mm'),
+            [string][int][Math]::Floor(($today - $_.LastWriteTime).TotalDays),
+            [string][long][Math]::Ceiling($_.Length / 1KB),
+            (ConvertTo-Cell $full))
+        $byTop[$top].Add($cells -join $Sep)
+    }
+
+    $head = @('Name', 'Open file', 'Folder', 'Subfolder', 'Open folder') + @(if ($SpBase) { 'SharePoint' }) +
+            @('Modified', 'Created', 'Age (days)', 'Size KB', 'Full path')
+    $out = "$OutBase.csv"
+    $none = 0
+    $w = New-Writer $out
+    try {
+        $w.WriteLine($head -join $Sep)
+        foreach ($top in @($byTop.Keys | Sort-Object)) {
+            if ($byTop[$top].Count) {
+                $byTop[$top].Sort([StringComparer]::OrdinalIgnoreCase)
+                foreach ($l in $byTop[$top]) { $w.WriteLine($l) }
+                continue
+            }
+            $none++
+            $full = Join-Display $top
+            $w.WriteLine((@('Not found', '', (ConvertTo-TextCell $top), '', (ConvertTo-LinkCell $full 'Open folder')) +
+                @(& $spCell $top) + @('', '', '', '', (ConvertTo-Cell $full))) -join $Sep)
+        }
+        foreach ($e in $Errors) {
+            $full = Join-Display (Get-Relative $e.Path)
+            $w.WriteLine((@('(cannot open folder)', '', (ConvertTo-TextCell (Get-Relative $e.Path)), '', (ConvertTo-LinkCell $full 'Open folder')) +
+                @(if ($SpBase) { '' }) + @('', '', '', '', (ConvertTo-Cell "$full  -  $($e.Reason)"))) -join $Sep)
+        }
+    } finally { $w.Close() }
+
+    Write-Host ""
+    Finish -Paths @($out) -Files $files -Bytes $bytes
+    if ($none) { Say ("  {0:N0} of {1:N0} top folders have no matching file - listed as 'Not found'." -f $none, $byTop.Count) 'Yellow'; Say "" }
+}
+
+# =====================================================================
+#  SETTINGS  (%LOCALAPPDATA%\filemap\settings.json)
+# =====================================================================
+function Import-Settings {
+    $s = [pscustomobject]@{ Keywords = 'proposal, ett, rfq, itt, bq'; Types = 'pdf, pptx' }
+    try {
+        $saved = Get-Content -LiteralPath $SettingsFile -Raw -ErrorAction Stop | ConvertFrom-Json
+        if ($null -ne $saved.Keywords) { $s.Keywords = [string]$saved.Keywords }
+        if ($null -ne $saved.Types)    { $s.Types    = [string]$saved.Types }
+    } catch {}
+    return $s
+}
+function Save-Settings {
+    try {
+        New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($SettingsFile)) -Force | Out-Null
+        $Settings | ConvertTo-Json | Set-Content -LiteralPath $SettingsFile -Encoding UTF8
+    } catch { Say "  Could not save settings: $($_.Exception.Message)" 'Red' }
+}
+function Format-Words([string]$text, [string]$none) {
+    $w = @(ConvertTo-Words $text)
+    if ($w.Count) { $w -join ', ' } else { $none }
+}
+# Typed answer, not one keypress: this script may be pasted into PowerShell ISE
+function Read-Choice([int]$Max) {
+    $valid = @(0..$Max | ForEach-Object { "$_" })
+    while ($true) {
+        $c = "$(Read-Host "  Choose 0-$Max")".Trim()
+        if ($valid -contains $c) { return $c }
+        Say "  Please type a number from 0 to $Max." 'Red'
+    }
+}
+function Set-WordSetting([string]$Field, [string]$What, [string]$None) {
+    Say ""
+    $answer = "$(Read-Host "  $What, comma-separated (blank = keep, - = $None)")".Trim()
+    if ($answer -eq '-') { $Settings.$Field = '' }
+    elseif ($answer) { $Settings.$Field = (@(ConvertTo-Words $answer) -join ', ') }
+    Save-Settings
+    Say "  ${What}: $(Format-Words $Settings.$Field $None)" 'Green'
+}
+# Returns 'back' or 'quit'
+function Show-Settings {
+    while ($true) {
+        $short = if (Test-Shortcut) { 'on' } else { 'off' }
+        Clear-Host
+        Write-Banner 'FILE MAP > Settings'
+        Write-Option '1' "Set Find keywords     [$(Format-Words $Settings.Keywords 'any name')]"
+        Write-Option '2' "Set Find file types   [$(Format-Words $Settings.Types 'any type')]"
+        Write-Option '3' "Shortcut 'filemap'    [$short]"
+        Write-Option '4' 'Back'
+        Write-Option '0' 'Exit'
+        Write-Host ''
+        $k = Read-Choice 4
+        if ($k -eq '4') { return 'back' }
+        if ($k -eq '0') { return 'quit' }
+        Clear-Host
+        switch ($k) {
+            '1' { Write-Banner 'FILE MAP > Settings > Find keywords';   Set-WordSetting 'Keywords' 'Keywords' 'any name' }
+            '2' { Write-Banner 'FILE MAP > Settings > Find file types'; Set-WordSetting 'Types' 'File types' 'any type' }
+            '3' { Write-Banner 'FILE MAP > Settings > Shortcut';        Switch-Shortcut }
+        }
+        if ((Read-Footer -Typed) -eq '0') { return 'quit' }
+    }
+}
+
 function Finish([string[]]$Paths, [int]$Files, [long]$Bytes) {
     Say ""
     Say ("  DONE - {0:N0} files, {1}" -f $Files, (Format-Size $Bytes)) 'Green'
@@ -654,23 +823,23 @@ function Show-FolderLeft($folder) {
 # <<< layout
 Set-WindowRight
 Clear-Host
-$labels = @{ '1' = 'List (text)'; '2' = 'Index with links (Excel)' }
+$Settings = Import-Settings
+$labels = @{ '1' = 'List (text)'; '2' = 'Index with links (Excel)'; '3' = 'Find by name' }
 while ($true) {
     Write-Banner 'FILE MAP'
+    Say "  Version $Version" 'Gray'
+    Write-Host ''
     Write-Option '1' 'List (text)'
     Write-Option '2' 'Index with links (Excel)'
-    Write-Option '3' 'Settings'
+    Write-Option '3' 'Find by name'
+    Write-Option '4' 'Settings'
     Write-Option '0' 'Exit'
     Write-Host ''
-    # Typed answer, not one keypress: this script may be pasted into PowerShell ISE
-    do {
-        $choice = "$(Read-Host '  Choose 0-3')".Trim()
-        if ($choice -notin '0', '1', '2', '3') { Say "  Please type 1, 2, 3 or 0." 'Red' }
-    } until ($choice -in '0', '1', '2', '3')
+    $choice = Read-Choice 4
     if ($choice -eq '0') { return }
-    if ($choice -ne '3') { break }
+    if ($choice -ne '4') { break }
     try {
-        if (@(Show-ShortcutSettings 'FILE MAP') -contains 'quit') { return }
+        if (@(Show-Settings) -contains 'quit') { return }
     } catch {
         Say "  Settings need a normal PowerShell window." 'Yellow'
     }
@@ -679,11 +848,16 @@ while ($true) {
 
 Clear-Host
 Write-Banner "FILE MAP > $($labels[$choice])"
+if ($choice -eq '3') {
+    Say "  Keywords:   $(Format-Words $Settings.Keywords 'any name')" 'Gray'
+    Say "  File types: $(Format-Words $Settings.Types 'any type')   (change both in Settings)" 'Gray'
+}
 $Target      = Read-TargetFolder
 $DisplayRoot = Get-DisplayRoot $Target
 $WalkRoot    = Get-WalkRoot $Target
 $OutDir      = Get-DownloadsFolder
-$OutBase     = Join-Path $OutDir "filemap $env:COMPUTERNAME $Stamp"
+$OutBase     = Join-Path $OutDir "$(if ($choice -eq '3') { 'filemap-find' } else { 'filemap' }) $env:COMPUTERNAME $Stamp"
+$SpBase      = if ($choice -eq '3') { Read-SharePointBase } else { '' }
 $Errors      = New-Object System.Collections.Generic.List[object]
 $Links       = New-Object System.Collections.Generic.List[string]
 $Clock       = [Diagnostics.Stopwatch]::StartNew()
@@ -694,4 +868,5 @@ Say "  Large or network folders can take a while." 'DarkGray'
 switch ($choice) {
     '1' { New-FileList }
     '2' { New-FileIndex }
+    '3' { New-FindIndex $SpBase }
 }
