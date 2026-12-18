@@ -15,7 +15,7 @@
 # =============================================================================
 
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/sysinfo.ps1'
-$Version   = '2026.12.18.5'
+$Version   = '2026.12.18.6'
 
 # >>> elevate
 function Test-Admin {
@@ -377,8 +377,11 @@ function Get-Battery {
     }
     $global:Bat
 }
-# Findings made while sections run; they replace the [[CHECKS]] line
-function Add-Flag([string]$text) { if (-not $Flags.Contains($text)) { [void]$Flags.Add($text) } }
+# Findings made while sections run; they replace the [[CHECKS]] line. $Key and $Detail (optional) let the
+# script group findings for its own screen result: $script:ReportFindings holds "key<tab>detail" per flag
+function Add-Flag([string]$text, [string]$Key = '', [string]$Detail = '') {
+    if (-not $Flags.Contains($text)) { [void]$Flags.Add($text); [void]$Findings.Add("$Key`t$Detail") }
+}
 '@
 
 function Save-Report { if ($script:OutPath) { [IO.File]::WriteAllLines($script:OutPath, [string[]]$script:Out) } }
@@ -404,14 +407,25 @@ function Get-SectionRunspace([hashtable]$Vars) {
 function Invoke-Collect([string]$Label, [scriptblock]$Body, [hashtable]$Vars, [int]$Timeout) {
     $script:Out.Add('')
     $script:Out.Add("========== $Label ==========")
-    Write-Host "  [....] $Label" -NoNewline -ForegroundColor DarkGray
+    $quiet = [bool]$script:ReportQuiet
+    if (-not $quiet) { Write-Host "  [....] $Label" -NoNewline -ForegroundColor DarkGray }
     $ps = [PowerShell]::Create()
     $ps.Runspace = Get-SectionRunspace $Vars
     [void]$ps.AddScript("& {`n$Body`n} | Out-String -Width 220")
     $state = 'ok'
     $text = ''
     $h = $ps.BeginInvoke()
-    if ($h.AsyncWaitHandle.WaitOne($Timeout * 1000)) {
+    if ($quiet) {
+        # One live line for the whole run instead of a line per section
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        $n = 0
+        while (-not $h.IsCompleted -and $sw.Elapsed.TotalSeconds -lt $Timeout) {
+            Write-LiveLine $n $script:ReportClock.Elapsed
+            $n++
+            [void]$h.AsyncWaitHandle.WaitOne(250)
+        }
+    }
+    if ($h.AsyncWaitHandle.WaitOne($(if ($quiet) { 0 } else { $Timeout * 1000 }))) {
         try { $text = (@($ps.EndInvoke($h)) | ForEach-Object { "$_" }) -join "`n" } catch { $state = 'failed' }
         $ps.Dispose()
     } else {
@@ -428,16 +442,16 @@ function Invoke-Collect([string]$Label, [scriptblock]$Body, [hashtable]$Vars, [i
     while ($lines.Count -and -not $lines[$lines.Count - 1]) { $lines.RemoveAt($lines.Count - 1) }
     if (-not $lines.Count -and $state -eq 'ok') { $lines.Add('(none)') }
     $script:Out.AddRange($lines)
-    Write-Host "`r" -NoNewline
+    if (-not $quiet) { Write-Host "`r" -NoNewline }
     switch ($state) {
-        'ok'      { Say "  [ OK ] $Label" 'Green' }
+        'ok'      { if (-not $quiet) { Say "  [ OK ] $Label" 'Green' } }
         'timeout' {
             $script:Out.Add("(timed out after ${Timeout}s - skipped)")
-            Say "  [WARN] $Label - timed out after ${Timeout}s" 'Yellow'
+            if ($quiet) { [void]$script:ReportSkipped.Add($Label) } else { Say "  [WARN] $Label - timed out after ${Timeout}s" 'Yellow' }
         }
         default   {
             $script:Out.Add('(unavailable or command failed)')
-            Say "  [WARN] $Label - unavailable, skipped" 'Yellow'
+            if ($quiet) { [void]$script:ReportSkipped.Add($Label) } else { Say "  [WARN] $Label - unavailable, skipped" 'Yellow' }
         }
     }
     Save-Report
@@ -445,19 +459,34 @@ function Invoke-Collect([string]$Label, [scriptblock]$Body, [hashtable]$Vars, [i
 
 # $Sections: label, scriptblock, label, scriptblock, ...
 # A '[[CHECKS]]' line in the output is replaced by the issues sections add with Add-Flag
+# -Quiet (needs the progress block): one live line while it runs and nothing after it; the script shows its own
+# result from $script:ReportFlags, $script:ReportFindings and $script:ReportSkipped (sections that did not finish)
 function Write-Report([string]$Path, [string]$Title, [string]$Subject, [string]$Hint, [string]$Privacy,
-                      [hashtable]$Vars, [object[]]$Sections, [int]$Timeout = 90) {
+                      [hashtable]$Vars, [object[]]$Sections, [int]$Timeout = 90, [switch]$Quiet) {
     $script:Out.Clear()
     $script:OutPath = $Path
     $flags = New-Object System.Collections.Generic.List[string]
+    $findings = New-Object System.Collections.Generic.List[string]
     $Vars['Flags'] = $flags
+    $Vars['Findings'] = $findings
+    $script:ReportFlags = $flags
+    $script:ReportFindings = $findings
+    $script:ReportSkipped = New-Object System.Collections.Generic.List[string]
+    $script:ReportQuiet = [bool]$Quiet
+    $script:ReportClock = [Diagnostics.Stopwatch]::StartNew()
     $script:Out.Add("==================== $Title REPORT: $(Get-Date -Format 'yyyy-MM-dd HH:mm') ====================")
     $script:Out.Add($Subject)
     Save-Report
-    Say ""
-    Say "  [INFO] Writing $($Title.ToLower()) report to: $Path" 'Cyan'
-    Say "  [INFO] $Hint" 'Cyan'
-    for ($i = 0; $i -lt $Sections.Count; $i += 2) { Invoke-Collect $Sections[$i] $Sections[$i + 1] $Vars $Timeout }
+    if (-not $Quiet) {
+        Say ""
+        Say "  [INFO] Writing $($Title.ToLower()) report to: $Path" 'Cyan'
+        Say "  [INFO] $Hint" 'Cyan'
+    }
+    for ($i = 0; $i -lt $Sections.Count; $i += 2) {
+        if ($Quiet) { $script:Progress = @{ Index = [int]($i / 2) + 1; Total = [int]($Sections.Count / 2) } }
+        Invoke-Collect $Sections[$i] $Sections[$i + 1] $Vars $Timeout
+    }
+    if ($Quiet) { Clear-LiveLine; $script:Progress = $null }
     $at = $script:Out.IndexOf('[[CHECKS]]')
     if ($at -ge 0) {
         $script:Out.RemoveAt($at)
@@ -467,6 +496,7 @@ function Write-Report([string]$Path, [string]$Title, [string]$Subject, [string]$
     $script:Out.Add('')
     $script:Out.Add('==================== END OF REPORT ====================')
     Save-Report
+    if ($Quiet) { return }
     Say "  [ OK ] Report complete: $Path" 'Green'
     if ($at -ge 0) {
         if ($flags.Count) { Say "  [WARN] $($flags.Count) issue(s) flagged - listed at the top of the report" 'Yellow' }

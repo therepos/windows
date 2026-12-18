@@ -52,6 +52,8 @@ always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Cla
     (option Agents) and `agentinfo` (Full test): add a product once, in the block.
   - `report`: the report engine of `sysinfo` and `lagcheck`: `Write-Report <path> <title> ... <sections>` runs each section
     (label, scriptblock) in a background runspace loaded from `$RsInit`, time-boxed; `Add-Flag` findings replace `[[CHECKS]]`.
+    `Write-Report ... -Quiet` (needs `progress`) shows one live line and no result; the script shows its own from
+    `$script:ReportFindings` (`Add-Flag <text> <key> <detail>`: `key<tab>detail` per flag) and `$script:ReportSkipped`.
     Also `ConvertTo-OneWord`, `Get-LaptopModelName`, `Select-OutputFolder`, `$SystemMapSection`. A script adds its own
     section helpers with `$RsInit += "`n" + @'...'@`.
 - `$Version = 'yyyy.MM.dd'` near the top (`.2` for a second change that day), bumped with every change, shown as a Gray
@@ -93,6 +95,10 @@ always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Cla
   (`!!` per issue) first, then `========== SECTION ==========` with `---- sub ----`, `END OF REPORT` last. Each section
   runs time-boxed and tolerant, prints `[ OK ]`/`[WARN] <section>` on screen, and filters noise (defaults, duplicates, repeats).
   Findings made while sections run go through `Add-Flag` and replace the `[[CHECKS]]` line in `HEALTH SUMMARY`.
+- A diagnosis for a non-technical user (`lagcheck`) keeps the technical detail in the report: the screen shows one live
+  line while it runs, then only what was found in plain words, worst first, one `Fix:` each (`N things slow this PC`,
+  or `Nothing found ...`), the count of smaller notes, and the report path. Each finding's wording lives in one table
+  (`$LagAdvice`: key, rank, `Say`, `Do`); a flag without a key is a note for the report only.
 
 ## Headers
 
