@@ -2,7 +2,7 @@
 # Purpose: List every script in this repo and turn its typed shortcut on or off, so no command needs copying again
 # =============================================================================
 # Usage:
-#   1 = Scripts    every script with its shortcut [on] or [off]; a key switches it
+#   1 = Scripts    every script with its shortcut [on] or [off], what each does listed below; a key switches it
 #   2 = Update     download the latest copy of every shortcut that is on
 #   3 = Settings   'shortcuts' shortcut (runs a local copy in %LOCALAPPDATA%\shortcuts)
 #   0 = Exit
@@ -13,7 +13,7 @@
 #   No admin. The list is apps/index.json in the repo (built by scripts/docgen-pages.py)
 # =============================================================================
 
-$Version   = '2026.12.17'
+$Version   = '2026.12.18'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/shortcuts.ps1'
 $IndexUrl  = 'https://github.com/therepos/windows/raw/main/apps/index.json'
 $PageSize  = 7
@@ -333,19 +333,18 @@ function Update-Catalog {
     $script:Catalog = $items
 }
 
-# "name   purpose   [on]", the purpose cut so the row stays on one line
-function Format-Row($Item) {
-    $state = if (Test-ScriptOn $Item.Name) { '[on]' } else { '[off]' }
+function Format-Row($Item) { '{0,-14}  [{1}]' -f $Item.Name, $(if (Test-ScriptOn $Item.Name) { 'on' } else { 'off' }) }
+# "name   purpose" under the options, the purpose cut so the note stays on one line
+function Write-Notes($Items) {
     $width = 100
     try { if ([Console]::WindowWidth -gt 0) { $width = [Console]::WindowWidth } } catch {}
-    $label = '{0,-14}' -f $Item.Name
-    $room = $width - 26 - $state.Length
-    if ($Item.Purpose -and $room -ge 20) {
-        $p = $Item.Purpose
+    $room = $width - 19
+    foreach ($item in $Items) {
+        $p = $item.Purpose
+        if (-not $p -or $room -lt 20) { continue }
         if ($p.Length -gt $room) { $p = $p.Substring(0, $room - 3).TrimEnd() + '...' }
-        $label = "$label $p"
+        Say ('  {0,-14} {1}' -f $item.Name, $p) 'Gray'
     }
-    return "$($label.TrimEnd())   $state"
 }
 
 # Returns 'back' or 'quit'
@@ -372,6 +371,8 @@ function Show-Scripts {
         if ($page -lt $pages - 1) { Write-Option '8' 'More'; $valid += '8' }
         Write-Option '9' 'Back'; $valid += '9'
         Write-Option '0' 'Exit'
+        Write-Host ''
+        Write-Notes $shown
         Write-Host ''
         $k = Read-MenuKey 'Choose 0-9' $valid $last
         $note = $null
