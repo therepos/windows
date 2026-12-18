@@ -2,7 +2,7 @@
 # Purpose: List every script in this repo and turn its typed shortcut on or off, so no command needs copying again
 # =============================================================================
 # Usage:
-#   1 = Scripts    every script with its shortcut [on] or [off], what each does listed below; a key switches it
+#   1 = Scripts    every script with its shortcut [on] or [off]; a key switches it
 #   2 = Update     download the latest copy of every shortcut that is on
 #   3 = Settings   'shortcuts' shortcut (runs a local copy in %LOCALAPPDATA%\shortcuts)
 #   0 = Exit
@@ -13,10 +13,11 @@
 #   No admin. The list is apps/index.json in the repo (built by scripts/docgen-pages.py)
 # =============================================================================
 
-$Version   = '2026.12.18'
+$Version   = '2026.12.18.2'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/shortcuts.ps1'
 $IndexUrl  = 'https://github.com/therepos/windows/raw/main/apps/index.json'
 $PageSize  = 7
+$PageUrl   = 'https://therepos.github.io/windows'
 
 $ProgressPreference = 'SilentlyContinue'
 
@@ -334,19 +335,6 @@ function Update-Catalog {
 }
 
 function Format-Row($Item) { '{0,-14}  [{1}]' -f $Item.Name, $(if (Test-ScriptOn $Item.Name) { 'on' } else { 'off' }) }
-# "name   purpose" under the options, the purpose cut so the note stays on one line
-function Write-Notes($Items) {
-    $width = 100
-    try { if ([Console]::WindowWidth -gt 0) { $width = [Console]::WindowWidth } } catch {}
-    $room = $width - 19
-    foreach ($item in $Items) {
-        $p = $item.Purpose
-        if (-not $p -or $room -lt 20) { continue }
-        if ($p.Length -gt $room) { $p = $p.Substring(0, $room - 3).TrimEnd() + '...' }
-        Say ('  {0,-14} {1}' -f $item.Name, $p) 'Gray'
-    }
-}
-
 # Returns 'back' or 'quit'
 function Show-Scripts {
     $page = 0; $last = ''; $note = $null
@@ -372,7 +360,7 @@ function Show-Scripts {
         Write-Option '9' 'Back'; $valid += '9'
         Write-Option '0' 'Exit'
         Write-Host ''
-        Write-Notes $shown
+        Say "  What each does: $PageUrl" 'Gray'
         Write-Host ''
         $k = Read-MenuKey 'Choose 0-9' $valid $last
         $note = $null
