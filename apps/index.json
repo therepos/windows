@@ -5,8 +5,8 @@
    "purpose": "Install or remove Office add-ins (.xlam, .ppam, .dotm) from a folder, default Downloads."
   },
   {
-   "name": "agentprofiler",
-   "purpose": "List the monitoring agents on this PC, or measure which of them react to file transfers."
+   "name": "agentinfo",
+   "purpose": "Measure which monitoring agents on this PC react to file transfers."
   },
   {
    "name": "appupdate",
@@ -38,7 +38,7 @@
   },
   {
    "name": "sysinfo",
-   "purpose": "Write a health report of a Windows laptop or Android phone, or find what makes a PC laggy, to a text file."
+   "purpose": "Write a health report of a Windows laptop or Android phone, find what makes a PC laggy, or list its monitoring agents."
   },
   {
    "name": "tweaks",

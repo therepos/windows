@@ -1,21 +1,22 @@
 # irm "https://github.com/therepos/windows/raw/main/apps/sysinfo.ps1?$(Get-Random)" | iex
-# Purpose: Write a health report of a Windows laptop or Android phone, or find what makes a PC laggy, to a text file
+# Purpose: Write a health report of a Windows laptop or Android phone, find what makes a PC laggy, or list its monitoring agents
 # =============================================================================
 # Usage:
 #   1 = Windows laptop
 #   2 = Android phone   USB cable, USB debugging on
 #   3 = Both
 #   4 = Lag check       3-5 minutes; samples CPU, memory, kernel pool, disk and processes, times real actions
-#   5 = Settings        'sysinfo' shortcut (runs a local copy in %LOCALAPPDATA%\sysinfo)
+#   5 = Agents          monitoring agents found by process, service and driver, and what each typically sees
+#   6 = Settings        'sysinfo' shortcut (runs a local copy in %LOCALAPPDATA%\sysinfo)
 #   0 = Exit
 #
 # Note:
 #   Needs admin (asks once)
-#   Output: Data System|Phone <model>, Diag Lag <model> yyyyMMdd-HHmm.txt (folder asked, default Downloads)
+#   Output: Data System|Phone <model>, Diag Lag <model>, Scan Agents <pc> yyyyMMdd-HHmm.txt (folder asked, default Downloads)
 # =============================================================================
 
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/sysinfo.ps1'
-$Version   = '2026.12.18.3'
+$Version   = '2026.12.18.4'
 
 # >>> elevate
 function Test-Admin {
@@ -2069,6 +2070,469 @@ function Show-ShortcutSettings([string]$Title, [switch]$KeepCopy) {
 }
 # <<< shortcut
 
+# >>> agents
+# =============================================================================
+#  KNOWLEDGE BASE
+#  What a product of each kind typically does. The configuration on this PC decides what it really does.
+# =============================================================================
+$Categories = [ordered]@{
+    DLP = @{
+        Name = 'Data loss prevention (DLP)'; Content = 'files and text leaving the PC'
+        Purpose = 'Checks data leaving the PC against company rules, reports matches and may block them'
+        Sees = @(
+            'Contents of files and text sent out: uploads, email attachments, USB copies, network shares, printing, clipboard (as the policy says)',
+            'Patterns such as card numbers, ID numbers, keywords and sensitivity labels',
+            'File name, destination, application and user of each match')
+        NotSees = @(
+            'Depends on the policy: content that matches no rule is usually not reported',
+            'Channels the policy does not cover')
+        React = 'Activity during a transfer is consistent with the content being checked against policy.'
+    }
+    Proxy = @{
+        Name = 'Web gateway / zero trust'; Content = 'internet traffic'
+        Purpose = 'Sends internet traffic through the vendor cloud for filtering and inspection'
+        Sees = @(
+            'Sites and addresses visited, cloud apps used',
+            'Contents of HTTPS uploads and downloads when TLS inspection is on (the usual setup)',
+            'File names, sizes and destinations of web transfers')
+        NotSees = @(
+            'Traffic that stays on the local network is usually not sent to the cloud (configuration decides)',
+            'Files that never touch the network',
+            'Keystrokes and the screen')
+        React = 'Its driver sees packets on their way through the network stack. For internet traffic the content is typically inspected in the cloud; for local traffic usually only the connection is noted.'
+    }
+    EDR = @{
+        Name = 'Endpoint detection (EDR)'; Content = ''
+        Purpose = 'Records what programs do, to detect and investigate attacks'
+        Sees = @(
+            'Program starts with their command lines',
+            'Names and paths of files that programs create, read or change',
+            'Network connections of each program (address, port, amount)',
+            'Logons, registry changes, loaded modules',
+            'An analyst can usually fetch a file or run commands on the PC during an investigation')
+        NotSees = @(
+            'Typically not the content of every file or transfer',
+            'Typically not keystrokes or the screen')
+        React = 'Activity means telemetry was recorded: which program, which file, which address. The counters cannot show whether content was read.'
+    }
+    AV = @{
+        Name = 'Antivirus'; Content = 'files on disk'
+        Purpose = 'Scans files for malware as they are created, opened or downloaded'
+        Sees = @(
+            'Contents of files it scans',
+            'Suspicious files may be uploaded to the vendor for analysis',
+            'Network protection modules check the addresses programs connect to')
+        NotSees = @(
+            'Typically keeps no record of what you do with clean files',
+            'Keystrokes and the screen')
+        React = 'Usually a malware scan of the test file when it was written or read, not monitoring of the transfer.'
+    }
+    VPN = @{
+        Name = 'VPN'; Content = ''
+        Purpose = 'Carries traffic to the company network'
+        Sees = @(
+            'Traffic inside the tunnel reaches company firewalls and proxies, which can log and inspect it',
+            'Device checks before connecting (posture)')
+        NotSees = @(
+            'The client itself does not read files',
+            'Local traffic outside the tunnel (split tunnelling)')
+        React = 'Its driver handles packets on the way through the network stack.'
+    }
+    DEX = @{
+        Name = 'Digital experience monitoring'; Content = ''
+        Purpose = 'Measures application performance and device health for IT'
+        Sees = @(
+            'Which applications run and for how long',
+            'Device health, crashes, start and logon times',
+            'Network performance and amount per application',
+            'Some products record window titles or web domains')
+        NotSees = @(
+            'File contents',
+            'Content of network traffic',
+            'Keystrokes and the screen')
+        React = 'Routine collection of performance figures.'
+    }
+    Mgmt = @{
+        Name = 'IT management'; Content = ''
+        Purpose = 'Installs software and updates, keeps inventory, checks compliance'
+        Sees = @(
+            'Installed software, updates, hardware',
+            'Compliance settings',
+            'IT can run scripts or install software remotely; some include remote control')
+        NotSees = @(
+            'Typically not day-to-day files or traffic',
+            'Keystrokes and the screen outside a remote-control session')
+        React = 'Usually a scheduled inventory or update check, unrelated to the transfer.'
+    }
+    PAM = @{
+        Name = 'Privilege management'; Content = ''
+        Purpose = 'Decides which programs may run and which get admin rights'
+        Sees = @(
+            'Programs started and requests for admin rights',
+            'Installs and uninstalls')
+        NotSees = @(
+            'File contents',
+            'Network traffic')
+        React = 'Usually a check of the program that just started.'
+    }
+    Log = @{
+        Name = 'Activity logging'; Content = ''
+        Purpose = 'Collects event logs and sends them to a central system'
+        Sees = @(
+            'Windows events: logons, program starts, PowerShell commands (as auditing is set)',
+            'Sysmon adds network connections per program and created files with their hashes')
+        NotSees = @(
+            'File contents',
+            'Content of network traffic')
+        React = 'New events were read and forwarded.'
+    }
+    Vuln = @{
+        Name = 'Vulnerability scanner'; Content = ''
+        Purpose = 'Reports software versions and missing patches'
+        Sees = @('Installed software, versions and settings')
+        NotSees = @('User activity, file contents, network traffic')
+        React = 'Usually a scheduled scan, unrelated to the transfer.'
+    }
+    Remote = @{
+        Name = 'Remote support'; Content = 'the screen during a session'
+        Purpose = 'Lets a technician view and control this PC'
+        Sees = @(
+            'The screen, keyboard and mouse while a session is active',
+            'Files sent through the session',
+            'Unattended access is possible when set up')
+        NotSees = @('Typically nothing while no session is active')
+        React = 'Background service activity; check whether a session is open.'
+    }
+    Track = @{
+        Name = 'Device tracking'; Content = ''
+        Purpose = 'Locates, locks or wipes a lost device'
+        Sees = @('Device location, hardware and software inventory')
+        NotSees = @('File contents, network traffic')
+        React = 'Routine check-in.'
+    }
+    Rep = @{
+        Name = 'Reputation check'; Content = ''
+        Purpose = 'Checks programs and downloads against a reputation service'
+        Sees = @('Programs and downloads on first run, web addresses in Edge')
+        NotSees = @('Document contents, network traffic, transfers between devices')
+        React = 'A check of a program that just started.'
+    }
+}
+
+# Process names without .exe; names, services and drivers comma-separated, compared without case
+$Agents = New-Object System.Collections.ArrayList
+function Add-Agent([string]$Label, [string]$Cat, [string]$Proc, [string]$Svc = '', [string]$Drv = '', [string]$Note = '') {
+    $split = { param($s) @($s.ToLower().Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
+    [void]$Agents.Add(@{ Label = $Label; Cat = $Cat; Proc = (& $split $Proc); Svc = (& $split $Svc); Drv = (& $split $Drv); Note = $Note })
+}
+Add-Agent 'Zscaler Client Connector' 'Proxy' 'zsatunnel,zsatray,zsaservice,zscaler,zsatraymanager' 'zsaservice,zsatunnel,zsatraymanager' '' 'With the Endpoint DLP module it also checks USB copies, printing and network shares.'
+Add-Agent 'Netskope Client' 'Proxy' 'stagentsvc,stagentui' 'stagentsvc' '' 'Often combined with Netskope DLP for cloud uploads.'
+Add-Agent 'Cisco Umbrella' 'Proxy' 'acumbrellaagent,ercservice' 'umbrella_rc,acumbrellaagent'
+Add-Agent 'Microsoft Purview Endpoint DLP' 'DLP' 'mpdlpservice,mpdlpcmd'
+Add-Agent 'Forcepoint DLP Endpoint' 'DLP' 'fppsvc,wepsvc,dserui,fpdiag'
+Add-Agent 'Symantec DLP Agent' 'DLP' 'edpa,wdp' 'edpa,wdp'
+Add-Agent 'Trellix / McAfee DLP Endpoint' 'DLP' 'fcags,fcag,fcagswd'
+Add-Agent 'Digital Guardian' 'DLP' 'dgagent,dgservice'
+Add-Agent 'Code42 Incydr' 'DLP' 'code42service' 'code42service' '' 'Watches files moved to USB, cloud folders and web uploads.'
+Add-Agent 'Microsoft Defender for Endpoint' 'EDR' 'mssense,sensecncproxy,sensendr,senseir,sensetvm' 'sense'
+Add-Agent 'CrowdStrike Falcon' 'EDR' 'csfalconservice,csfalconcontainer' 'csfalconservice' 'csagent'
+Add-Agent 'SentinelOne' 'EDR' 'sentinelagent,sentinelservicehost,sentinelstaticengine,sentinelui' 'sentinelagent'
+Add-Agent 'Carbon Black' 'EDR' 'repmgr,repux,cb' 'cbdefense,carbonblack'
+Add-Agent 'Cortex XDR' 'EDR' 'cyserver,cytray,cyveraservice' 'cyserver,cyveraservice'
+Add-Agent 'Cisco Secure Endpoint' 'EDR' 'iptray' 'ciscoamp'
+Add-Agent 'Trellix Endpoint (HX)' 'EDR' 'xagt' 'xagt'
+Add-Agent 'Cybereason' 'EDR' 'minionhost,crssvc' 'cybereasonactiveprobe'
+Add-Agent 'Elastic Agent' 'EDR' 'elastic-agent,elastic-endpoint,winlogbeat,filebeat' 'elastic agent,elasticendpoint'
+Add-Agent 'Huntress' 'EDR' 'huntressagent,rio' 'huntressagent'
+Add-Agent 'Rapid7 Insight Agent' 'EDR' 'ir_agent' 'ir_agent'
+Add-Agent 'Sophos Endpoint' 'EDR' 'sedservice,sophosfilescanner,sophoshealth,mcsagent,sspservice,sophosui' 'sedservice,sophos mcs agent'
+Add-Agent 'Microsoft Defender Antivirus' 'AV' 'msmpeng,nissrv,mpdefendercoreservice' 'windefend,wdnissvc' '' 'Also runs Microsoft Purview Endpoint DLP when the organisation turns it on: then content copied to USB, network shares, cloud sites, the clipboard and printers is checked too.'
+Add-Agent 'Trellix / McAfee Endpoint Security' 'AV' 'mfemms,mfeesp,mcshield,masvc,macmnsvc,mfetp' 'mfemms,masvc'
+Add-Agent 'Symantec Endpoint Protection' 'AV' 'ccsvchst,smc,smcgui' 'sepmasterservice'
+Add-Agent 'Trend Micro Apex One' 'AV' 'ntrtscan,tmlisten,pccntmon,coreserviceshell' 'ntrtscan,tmlisten'
+Add-Agent 'ESET' 'AV' 'ekrn,egui' 'ekrn'
+Add-Agent 'Kaspersky' 'AV' 'avp,avpui'
+Add-Agent 'Bitdefender' 'AV' 'bdservicehost,epsecurityservice,epprotectedservice' 'epsecurityservice'
+Add-Agent 'Cylance' 'AV' 'cylancesvc,cylanceui' 'cylancesvc'
+Add-Agent 'Malwarebytes' 'AV' 'mbamservice' 'mbamservice'
+Add-Agent 'Cisco Secure Client (AnyConnect)' 'VPN' 'vpnagent,vpnui,csc_ui,acnamagent' 'vpnagent,csc_vpnagent'
+Add-Agent 'GlobalProtect' 'VPN' 'pangps,pangpa' 'pangps'
+Add-Agent 'FortiClient' 'VPN' 'fortitray,fortisslvpndaemon,fortiesnac,fcdblog' 'fa_scheduler'
+Add-Agent 'Ivanti / Pulse Secure' 'VPN' 'pulsesecureservice' 'pulsesecureservice'
+Add-Agent 'Nexthink' 'DEX' 'nxtcoordinator,nxtsvc,nxtusm,nxtcod' 'nexthink coordinator,nexthink service'
+Add-Agent 'Lakeside SysTrack' 'DEX' 'lsiagent' 'lsiagent'
+Add-Agent 'Configuration Manager (SCCM)' 'Mgmt' 'ccmexec,cmrcservice' 'ccmexec,cmrcservice' '' 'Includes a remote-control service (cmrcservice) on some PCs.'
+Add-Agent 'Microsoft Intune' 'Mgmt' 'microsoft.management.services.intunewindowsagent,agentexecutor' 'intunemanagementextension'
+Add-Agent 'Tanium' 'Mgmt' 'taniumclient,taniumcx' 'tanium client'
+Add-Agent 'BigFix' 'Mgmt' 'besclient' 'besclient'
+Add-Agent 'BeyondTrust Privilege Management' 'PAM' 'defendpointservice,pgmessagehost' 'avecto defendpoint service'
+Add-Agent 'CyberArk Endpoint Privilege Manager' 'PAM' 'vf_agent'
+Add-Agent 'Sysmon' 'Log' 'sysmon,sysmon64' 'sysmon,sysmon64' 'sysmondrv'
+Add-Agent 'Splunk Universal Forwarder' 'Log' 'splunkd' 'splunkforwarder'
+Add-Agent 'Wazuh' 'Log' 'wazuh-agent' 'wazuhsvc'
+Add-Agent 'Microsoft Monitoring Agent' 'Log' 'monitoringhost,healthservice,azuremonitoragent' 'healthservice,azuremonitoragent'
+Add-Agent 'Qualys Cloud Agent' 'Vuln' 'qualysagent' 'qualysagent'
+Add-Agent 'Tenable Nessus Agent' 'Vuln' 'nessusd,nessus-service' 'tenable nessus agent'
+Add-Agent 'TeamViewer' 'Remote' 'teamviewer,teamviewer_service' 'teamviewer'
+Add-Agent 'AnyDesk' 'Remote' 'anydesk' 'anydesk'
+Add-Agent 'ScreenConnect' 'Remote' 'screenconnect.clientservice,screenconnect.windowsclient'
+Add-Agent 'BeyondTrust Remote Support' 'Remote' 'bomgar-scc'
+Add-Agent 'LogMeIn' 'Remote' 'logmein,lmiguardiansvc' 'logmein'
+Add-Agent 'Splashtop' 'Remote' 'srservice,sragent,srmanager' 'splashtopremoteservice'
+Add-Agent 'VNC' 'Remote' 'winvnc,winvnc4,vncserver,tvnserver' 'vncserver,tvnserver,uvnc_service'
+Add-Agent 'Absolute' 'Track' 'rpcnet,rpcnetp' 'rpcnet'
+Add-Agent 'Windows SmartScreen' 'Rep' 'smartscreen'
+
+$ProcToAgent = @{}
+foreach ($a in $Agents) { foreach ($n in $a.Proc) { $ProcToAgent[$n] = $a } }
+
+function Get-ErrorText($err) {
+    $e = $err.Exception
+    while ($e.InnerException) { $e = $e.InnerException }
+    $t = "$($e.Message)".Trim() -replace '\s+', ' '
+    if ($t.Length -gt 160) { $t = $t.Substring(0, 160) }
+    return $t
+}
+
+# =============================================================================
+#  INVENTORY  (processes, services, drivers; no admin)
+# =============================================================================
+$script:FileInfoCache = @{}
+# "C:\x\y.exe" -arg, \SystemRoot\system32\drivers\x.sys, \??\C:\x.sys -> a plain path
+function Resolve-ImagePath([string]$Raw) {
+    $p = "$Raw".Trim()
+    if (-not $p) { return '' }
+    if ($p -match '^"([^"]+)"') { $p = $Matches[1] }
+    elseif ($p -match '^(.+?\.(exe|sys|dll))(\s|$)') { $p = $Matches[1] }
+    $p = $p -replace '^\\\?\?\\', ''
+    if ($p -match '^\\SystemRoot\\(.*)$') { $p = Join-Path $env:SystemRoot $Matches[1] }
+    elseif ($p -match '^system32\\') { $p = Join-Path $env:SystemRoot $p }
+    return [Environment]::ExpandEnvironmentVariables($p)
+}
+# Publisher and description from the file's version information ('' when unreadable)
+function Get-FileInfoText([string]$Path) {
+    if (-not $Path) { return @{ Company = ''; Description = '' } }
+    $key = $Path.ToLower()
+    if (-not $script:FileInfoCache.ContainsKey($key)) {
+        $info = @{ Company = ''; Description = '' }
+        try {
+            $v = [Diagnostics.FileVersionInfo]::GetVersionInfo($Path)
+            $info.Company = ("$($v.CompanyName)" -replace '\s+', ' ').Trim()
+            $info.Description = ("$($v.FileDescription)" -replace '\s+', ' ').Trim()
+        } catch {}
+        $script:FileInfoCache[$key] = $info
+    }
+    return $script:FileInfoCache[$key]
+}
+function Get-Inventory {
+    $inv = @{ Procs = @(); Svcs = @(); Drvs = @(); Os = '' }
+    $inv.Procs = @(Get-CimInstance Win32_Process -Property ProcessId, Name, ExecutablePath -OperationTimeoutSec 30 -ErrorAction Stop)
+    try { $inv.Svcs = @(Get-CimInstance Win32_Service -Property Name, DisplayName, State, PathName, ProcessId -OperationTimeoutSec 30 -ErrorAction Stop) } catch {}
+    try { $inv.Drvs = @(Get-CimInstance Win32_SystemDriver -Property Name, DisplayName, State, PathName -OperationTimeoutSec 30 -ErrorAction Stop) } catch {}
+    try {
+        $os = Get-CimInstance Win32_OperatingSystem -OperationTimeoutSec 15 -ErrorAction Stop
+        $inv.Os = "$($os.Caption) $($os.Version)".Trim()
+    } catch {}
+    return $inv
+}
+# One entry per known product found: @{ Agent; Running; Found = evidence lines }
+function Find-Agents($inv) {
+    $out = @()
+    foreach ($a in $Agents) {
+        $found = @(); $running = $false
+        $hits = @($inv.Procs | Where-Object { $a.Proc -contains (("$($_.Name)".ToLower()) -replace '\.exe$', '') })
+        foreach ($g in @($hits | Group-Object Name)) {
+            $running = $true
+            $found += 'process {0} (PID {1})' -f $g.Name, ((@($g.Group | ForEach-Object { $_.ProcessId }) | Select-Object -First 4) -join ', ')
+        }
+        foreach ($s in @($inv.Svcs | Where-Object { $a.Svc -contains "$($_.Name)".ToLower() })) {
+            if ($s.State -eq 'Running') { $running = $true }
+            $found += 'service {0} ({1})' -f $s.Name, "$($s.State)".ToLower()
+        }
+        foreach ($d in @($inv.Drvs | Where-Object { $a.Drv -contains "$($_.Name)".ToLower() })) {
+            if ($d.State -eq 'Running') { $running = $true }
+            $found += 'driver {0} ({1})' -f $d.Name, "$($d.State)".ToLower()
+        }
+        if ($found.Count) { $out += @{ Agent = $a; Running = $running; HasProc = [bool]$hits.Count; Found = $found } }
+    }
+    return $out
+}
+
+# =============================================================================
+#  REPORT  (title, SYSTEM MAP, HEALTH SUMMARY, sections, END OF REPORT)
+# =============================================================================
+$script:AgentOut   = New-Object System.Collections.Generic.List[string]
+$script:AgentFlags = New-Object System.Collections.Generic.List[string]
+$script:AgentOutDir = ''
+function Reset-AgentReport { $script:AgentOut.Clear(); $script:AgentFlags.Clear() }
+function Add-AgentLine([string]$Text = '') { $script:AgentOut.Add($Text) }
+function Add-AgentSection([string]$Title) { Add-AgentLine ''; Add-AgentLine "========== $Title ==========" }
+function Add-AgentSub([string]$Title) { Add-AgentLine ''; Add-AgentLine "---- $Title ----" }
+function Add-AgentFlag([string]$Text) { if (-not $script:AgentFlags.Contains($Text)) { $script:AgentFlags.Add($Text) } }
+# Runs one report section; a failure is noted in the report and does not stop the rest
+function Invoke-AgentSection([string]$Name, [scriptblock]$Body) {
+    $ok = $true
+    try { & $Body } catch { $ok = $false; Add-AgentLine "(section failed: $(Get-ErrorText $_))" }
+    if ($ok) { Write-Host '  [ OK ]' -ForegroundColor Green -NoNewline } else { Write-Host '  [WARN]' -ForegroundColor Yellow -NoNewline }
+    Write-Host " $Name" -ForegroundColor White
+}
+# Title, SYSTEM MAP (found products by kind) and HEALTH SUMMARY with the [[CHECKS]] placeholder
+function Add-AgentReportHead([string]$Title, $inv, $found) {
+    Add-AgentLine ("{0}  {1}  {2}" -f $Title, $env:COMPUTERNAME, (Get-Date -Format 'yyyy-MM-dd HH:mm'))
+    Add-AgentLine ''
+    Add-AgentLine 'SYSTEM MAP'
+    Add-AgentLine ("{0}  {1}" -f $env:COMPUTERNAME, $inv.Os).TrimEnd()
+    $cats = @($Categories.Keys | Where-Object { $c = $_; @($found | Where-Object { $_.Agent.Cat -eq $c }).Count })
+    if (-not $cats.Count) { Add-AgentLine '`- no known monitoring product found' }
+    for ($i = 0; $i -lt $cats.Count; $i++) {
+        $lastCat = ($i -eq $cats.Count - 1)
+        Add-AgentLine ("{0} {1}" -f $(if ($lastCat) { '`-' } else { '|-' }), $Categories[$cats[$i]].Name)
+        $items = @($found | Where-Object { $_.Agent.Cat -eq $cats[$i] })
+        for ($j = 0; $j -lt $items.Count; $j++) {
+            $state = if ($items[$j].Running) { 'running' } else { 'installed, not running' }
+            Add-AgentLine ("{0}  {1} {2}  [{3}]" -f $(if ($lastCat) { ' ' } else { '|' }), $(if ($j -eq $items.Count - 1) { '`-' } else { '|-' }), $items[$j].Agent.Label, $state)
+        }
+    }
+    Add-AgentLine ''
+    Add-AgentLine 'HEALTH SUMMARY'
+    Add-AgentLine '[[CHECKS]]'
+}
+# Fills in the checks and writes the report to $script:AgentOutDir (Downloads when not set); returns the path, or '' when it cannot be written
+function Save-AgentReport([string]$Kind, [string]$NoIssues) {
+    $at = $script:AgentOut.IndexOf('[[CHECKS]]')
+    if ($at -ge 0) {
+        $script:AgentOut.RemoveAt($at)
+        $lines = @($script:AgentFlags | ForEach-Object { "!! $_" })
+        if (-not $lines.Count) { $lines = @($NoIssues) }
+        $script:AgentOut.InsertRange($at, [string[]]$lines)
+    }
+    $name = '{0} Agents {1} {2}.txt' -f $Kind, ($env:COMPUTERNAME -replace '[^\w\-]', '-'), (Get-Date -Format 'yyyyMMdd-HHmm')
+    foreach ($dir in @($script:AgentOutDir, (Get-DownloadsFolder), $env:USERPROFILE, [IO.Path]::GetTempPath())) {
+        try {
+            if (-not $dir -or -not (Test-Path -LiteralPath $dir -ErrorAction SilentlyContinue)) { continue }
+            $file = Join-Path $dir $name
+            [IO.File]::WriteAllText($file, ($script:AgentOut -join "`r`n") + "`r`n")
+            return $file
+        } catch {}
+    }
+    return ''
+}
+function Add-AgentDetails($found) {
+    foreach ($f in $found) {
+        $a = $f.Agent; $c = $Categories[$a.Cat]
+        Add-AgentSub ("{0}  [{1}]" -f $a.Label, $(if ($f.Running) { 'running' } else { 'installed, not running' }))
+        Add-AgentLine "Kind:     $($c.Name)"
+        Add-AgentLine "Purpose:  $($c.Purpose)"
+        Add-AgentLine "Found by: $($f.Found -join '; ')"
+        Add-AgentLine 'Typically sees:'
+        foreach ($i in $c.Sees) { Add-AgentLine "  + $i" }
+        Add-AgentLine 'Typically does not see:'
+        foreach ($i in $c.NotSees) { Add-AgentLine "  - $i" }
+        if ($a.Note) { Add-AgentLine "Note:     $($a.Note)" }
+    }
+}
+function Add-ContentFlags($found) {
+    $readers = @($found | Where-Object { $_.Running -and $Categories[$_.Agent.Cat].Content } |
+        ForEach-Object { '{0} ({1})' -f $_.Agent.Label, $Categories[$_.Agent.Cat].Content })
+    if ($readers.Count) { Add-AgentFlag ("Can typically read content: {0}." -f ($readers -join ', ')) }
+    $edr = @($found | Where-Object { $_.Running -and $_.Agent.Cat -eq 'EDR' } | ForEach-Object { $_.Agent.Label })
+    if ($edr.Count) { Add-AgentFlag ("Records program, file-name and connection activity: {0}." -f ($edr -join ', ')) }
+}
+# <<< agents
+
+# =====================================================================
+#  OPTION 5 - AGENTS  (monitoring agents by process, service and driver; reads lists only, no network)
+# =====================================================================
+function Invoke-AgentScan {
+    Reset-AgentReport
+    Say '  Reading processes, services and drivers...' 'DarkGray'
+    $inv = $null
+    try { $inv = Get-Inventory } catch {
+        Say "  Could not read the process list: $(Get-ErrorText $_)" 'Red'
+        return
+    }
+    $found = @(Find-Agents $inv)
+    Add-AgentReportHead 'AGENT SCAN' $inv $found
+    Add-ContentFlags $found
+
+    Invoke-AgentSection 'Known agents' {
+        Add-AgentSection 'KNOWN AGENTS'
+        if (-not $found.Count) { Add-AgentLine 'None of the known products was found. See the third-party lists below for others.' }
+        Add-AgentDetails $found
+    }
+    $knownSvc = @($Agents | ForEach-Object { $_.Svc })
+    $knownDrv = @($Agents | ForEach-Object { $_.Drv })
+    $script:ScanOther = 0
+    Invoke-AgentSection 'Third-party services' {
+        Add-AgentSection 'THIRD-PARTY SERVICES (running, not Microsoft)'
+        Add-AgentLine ('{0,-32} {1,-30} {2}' -f 'Service', 'Publisher', 'Description')
+        foreach ($s in @($inv.Svcs | Where-Object { $_.State -eq 'Running' } | Sort-Object Name)) {
+            $fi = Get-FileInfoText (Resolve-ImagePath $s.PathName)
+            if ($fi.Company -match '^Microsoft') { continue }
+            $mark = if ($knownSvc -contains "$($s.Name)".ToLower()) { '*' } else { ' '; $script:ScanOther++ }
+            Add-AgentLine ('{0,-32} {1,-30} {2}' -f ("$mark$($s.Name)"), $(if ($fi.Company) { $fi.Company } else { '(unknown)' }), "$($s.DisplayName)")
+        }
+        Add-AgentLine '* = part of a known agent above'
+    }
+    Invoke-AgentSection 'Third-party drivers' {
+        Add-AgentSection 'THIRD-PARTY DRIVERS (running, not Microsoft)'
+        Add-AgentLine ('{0,-32} {1,-30} {2}' -f 'Driver', 'Publisher', 'Description')
+        foreach ($d in @($inv.Drvs | Where-Object { $_.State -eq 'Running' } | Sort-Object Name)) {
+            $fi = Get-FileInfoText (Resolve-ImagePath $d.PathName)
+            if ($fi.Company -match '^Microsoft') { continue }
+            $mark = if ($knownDrv -contains "$($d.Name)".ToLower()) { '*' } else { ' ' }
+            Add-AgentLine ('{0,-32} {1,-30} {2}' -f ("$mark$($d.Name)"), $(if ($fi.Company) { $fi.Company } else { '(unknown)' }), $(if ($fi.Description) { $fi.Description } else { "$($d.DisplayName)" }))
+        }
+    }
+    $script:ScanProcs = 0
+    Invoke-AgentSection 'Processes' {
+        Add-AgentSection 'PROCESSES (name, count, publisher, description)'
+        $svcPath = @{}
+        foreach ($s in $inv.Svcs) { if ($s.ProcessId) { $svcPath[[int]$s.ProcessId] = Resolve-ImagePath $s.PathName } }
+        foreach ($g in @($inv.Procs | Group-Object Name | Sort-Object Name)) {
+            $script:ScanProcs++
+            # Protected agents hide their path from a non-admin: their service gives it
+            $path = ''
+            foreach ($p in $g.Group) {
+                if ($p.ExecutablePath) { $path = $p.ExecutablePath; break }
+                if ($svcPath.ContainsKey([int]$p.ProcessId)) { $path = $svcPath[[int]$p.ProcessId]; break }
+            }
+            $fi = Get-FileInfoText $path
+            Add-AgentLine ('{0,-34} {1,3}  {2,-30} {3}' -f $g.Name, $g.Count, $fi.Company, $fi.Description)
+        }
+    }
+    Add-AgentSection 'NOTES'
+    Add-AgentLine '- "Typically" describes the kind of product, not how it is set up on this PC.'
+    Add-AgentLine '- Only known products are named. Monitoring tools that hide under other names show up in the'
+    Add-AgentLine '  third-party lists and the process list: look up any publisher you do not recognise.'
+    Add-AgentLine '- Kernel drivers and cloud-side inspection (firewalls, proxies, mail gateways) leave no process here.'
+    Add-AgentLine '- This report holds names of programs, services and drivers and the PC name. No file contents,'
+    Add-AgentLine '  no user files, no network data.'
+    Add-AgentLine ''
+    Add-AgentLine 'END OF REPORT'
+    $file = Save-AgentReport 'Scan' 'No known monitoring product found.'
+
+    Say ''
+    if (-not $found.Count) {
+        Say '  No known monitoring agent found.' 'Green'
+    } else {
+        Say ("  {0} known agent{1} found:" -f $found.Count, $(if ($found.Count -ne 1) { 's' })) 'White'
+        foreach ($f in $found) {
+            Write-Host ("    {0,-38}" -f $f.Agent.Label) -ForegroundColor Cyan -NoNewline
+            Write-Host (" {0}{1}" -f $Categories[$f.Agent.Cat].Name, $(if (-not $f.Running) { '  [not running]' })) -ForegroundColor Gray
+        }
+    }
+    Say ("  {0} other third-party services, {1} processes listed in the report." -f $script:ScanOther, $script:ScanProcs) 'Gray'
+    foreach ($fl in $script:AgentFlags) { Say "  !! $fl" 'Yellow' }
+    Say ''
+    if ($file) {
+        Say '  Report saved:' 'Green'
+        Say "    $file" 'White'
+    } else {
+        Say '  Could not save the report file.' 'Red'
+    }
+}
+
 # Renamed from systeminfo (and lagcheck, now option 4): move their shortcut here and remove their local copies
 function Move-OldNames {
     try {
@@ -2087,7 +2551,7 @@ function Move-OldNames {
 Set-WindowRight
 Clear-Host
 Move-OldNames
-$labels = @{ '1' = 'This Windows laptop'; '2' = 'Android phone'; '3' = 'Both'; '4' = 'Lag check' }
+$labels = @{ '1' = 'This Windows laptop'; '2' = 'Android phone'; '3' = 'Both'; '4' = 'Lag check'; '5' = 'Agents' }
 while ($true) {
     Write-Banner 'SYSTEM INFO COLLECTOR'
     Say "  Version $Version" 'Gray'
@@ -2096,12 +2560,13 @@ while ($true) {
     Write-Option '2' 'Android phone (USB cable needed)'
     Write-Option '3' 'Both'
     Write-Option '4' 'Lag check (3-5 min)'
-    Write-Option '5' 'Settings'
+    Write-Option '5' 'Agents (monitoring software)'
+    Write-Option '6' 'Settings'
     Write-Option '0' 'Exit'
     Write-Host ''
-    $choice = Read-MenuKey 'Choose 0-5' '012345'
+    $choice = Read-MenuKey 'Choose 0-6' '0123456'
     if ($choice -eq '0') { return }
-    if ($choice -ne '5') { break }
+    if ($choice -ne '6') { break }
     if (@(Show-ShortcutSettings 'SYSTEM INFO COLLECTOR') -contains 'quit') { return }
     Clear-Host
 }
@@ -2114,6 +2579,7 @@ switch ($choice) {
     '2' { Get-PhoneReport }
     '3' { Get-LaptopReport; Get-PhoneReport }
     '4' { Get-LagReport }
+    '5' { $script:AgentOutDir = $OutDir; Invoke-AgentScan }
 }
 
 Say ""
