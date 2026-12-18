@@ -3,7 +3,7 @@
   {
    "name": "agentprofiler",
    "title": "Agent Profiler",
-   "purpose": "List the monitoring agents running on this PC, or test what they can see during file transfers."
+   "purpose": "List the monitoring agents on this PC, or measure which of them react to file transfers."
   },
   {
    "name": "appupdate",

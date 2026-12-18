@@ -1,21 +1,23 @@
 # irm "https://github.com/therepos/windows/raw/main/apps/agentprofiler.ps1?$(Get-Random)" | iex
-# Purpose: List the monitoring agents running on this PC, or test what they can see during file transfers
+# Purpose: List the monitoring agents on this PC, or measure which of them react to file transfers
 # =============================================================================
 # Usage:
-#   1 = Scan        list the monitoring agents running now and what each can and cannot see (no admin, no network)
-#   2 = Full test   measure which agents react to a local vs internet transfer (needs admin; makes real transfers)
-#   3 = Settings    the 'agentprofiler' shortcut (local copy in %LOCALAPPDATA%\agentprofiler)
+#   1 = Scan        agents found by process, service and driver, and what each typically sees
+#   2 = Full test   which agents react to a loopback, peer and internet transfer
+#   3 = Settings    peer, test content, internet upload, 'agentprofiler' shortcut
 #   0 = Exit
 #
 # Note:
-#   Scan only reads the running process list - no admin, no network, nothing written
-#   Full test needs admin and uploads a test file to the internet; output: monitoring_test_log_<timestamp>.txt on the Desktop
+#   Scan needs no admin and no network
+#   Full test needs admin and asks y/N before it sends anything
+#   Output: Scan Agents <pc>, Test Agents <pc> yyyyMMdd-HHmm.txt in Downloads
 # =============================================================================
 
-$Version    = '2026.12.17.2'
-$ScriptUrl  = 'https://github.com/therepos/windows/raw/main/apps/agentprofiler.ps1'
-$ToolDir    = Join-Path $env:LOCALAPPDATA 'agentprofiler'
-$MarkerFile = Join-Path $ToolDir 'run-fulltest.flag'
+$Version      = '2026.12.18'
+$ScriptUrl    = 'https://github.com/therepos/windows/raw/main/apps/agentprofiler.ps1'
+$ToolDir      = Join-Path $env:LOCALAPPDATA 'agentprofiler'
+$MarkerFile   = Join-Path $ToolDir 'run-fulltest.flag'
+$SettingsFile = Join-Path $ToolDir 'settings.json'
 
 # >>> say
 function Say($msg, $color = 'Gray') { Write-Host $msg -ForegroundColor $color }
@@ -420,828 +422,1150 @@ function Show-ShortcutSettings([string]$Title, [switch]$KeepCopy) {
     }
 }
 # <<< shortcut
+
+# >>> downloads
+function Get-DownloadsFolder {
+    $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders'
+    $raw = (Get-ItemProperty -Path $key -ErrorAction SilentlyContinue).'{374DE290-123F-4565-9164-39C4925E467B}'
+    if ($raw) {
+        $path = [Environment]::ExpandEnvironmentVariables($raw)
+        if (Test-Path -LiteralPath $path) { return $path }
+    }
+    return (Join-Path $env:USERPROFILE 'Downloads')
+}
+# <<< downloads
+
+# >>> progress
+$script:Progress = $null
+function Get-ConsoleWidth { try { [Math]::Max(40, [Console]::WindowWidth - 1) } catch { 79 } }
+function Format-Elapsed([TimeSpan]$Elapsed) { '{0}:{1:00}' -f [int][Math]::Floor($Elapsed.TotalMinutes), $Elapsed.Seconds }
+function Write-LiveLine([int]$Frame, [TimeSpan]$Elapsed) {
+    $spin = ('|', '/', '-', '\')[$Frame % 4]
+    $used = 2
+    Write-Host "`r  " -NoNewline
+    if ($script:Progress -and $script:Progress.Total) {
+        $width = 30
+        $done  = [int][Math]::Floor(($script:Progress.Index - 1) * $width / [Math]::Max(1, $script:Progress.Total))
+        Write-Host ([string][char]0x2588 * $done) -ForegroundColor Cyan -NoNewline
+        Write-Host ([string][char]0x2591 * ($width - $done)) -ForegroundColor DarkGray -NoNewline
+        $tail = '  {0} of {1}   {2}  {3}' -f $script:Progress.Index, $script:Progress.Total, $spin, (Format-Elapsed $Elapsed)
+        $used += $width
+    } else {
+        $tail = '{0}  {1}' -f $spin, (Format-Elapsed $Elapsed)
+    }
+    Write-Host ($tail + (' ' * [Math]::Max(0, (Get-ConsoleWidth) - $used - $tail.Length))) -NoNewline
+}
+function Clear-LiveLine { Write-Host ("`r" + (' ' * (Get-ConsoleWidth)) + "`r") -NoNewline }
+# Waits until $IsDone returns true, showing the live line meanwhile
+function Wait-WithSpinner([scriptblock]$IsDone) {
+    $live = -not $script:ProgressHidden
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $n = 0
+    try {
+        while (-not (& $IsDone)) {
+            if ($live) { Write-LiveLine $n $sw.Elapsed }
+            $n++
+            Start-Sleep -Milliseconds 250
+        }
+    } finally {
+        if ($live) { Clear-LiveLine }
+    }
+}
+# "[ OK ] <label>  m:ss" or "[FAIL] <label>  m:ss"
+function Write-StepResult([bool]$Ok, [string]$Label, [TimeSpan]$Elapsed) {
+    if ($script:ProgressHidden) { return }
+    if ($Ok) { Write-Host '  [ OK ]' -ForegroundColor Green -NoNewline } else { Write-Host '  [FAIL]' -ForegroundColor Red -NoNewline }
+    Write-Host " $Label  " -ForegroundColor White -NoNewline
+    Write-Host (Format-Elapsed $Elapsed) -ForegroundColor DarkGray
+}
+# Runs a program as one step: its label and the live line while it runs, its output appended to
+# $LogPath, then the step result; on failure its last lines and the log path. True when it exits 0.
+function Invoke-Step([string]$Label, [string]$FilePath, [string[]]$ArgumentList, [string]$LogPath) {
+    $out = [IO.Path]::GetTempFileName()
+    $err = [IO.Path]::GetTempFileName()
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $code = $null; $msg = ''
+    if (-not $script:ProgressHidden) { Write-Host "  $Label" -ForegroundColor White }
+    try {
+        $p = Start-Process -FilePath $FilePath -ArgumentList $ArgumentList -WindowStyle Hidden -PassThru `
+            -RedirectStandardOutput $out -RedirectStandardError $err -ErrorAction Stop
+        $null = $p.Handle      # keeps the exit code readable after it ends
+        Wait-WithSpinner ({ $p.HasExited }.GetNewClosure())
+        $p.WaitForExit()
+        $code = $p.ExitCode
+    } catch { $msg = $_.Exception.Message }
+    $sw.Stop()
+    $lines = @(Get-Content -LiteralPath $out, $err -ErrorAction SilentlyContinue | Where-Object { "$_".Trim() })
+    if ($msg) { $lines += $msg }
+    Remove-Item -LiteralPath $out, $err -Force -ErrorAction SilentlyContinue
+    try {
+        New-Item -ItemType Directory -Path (Split-Path -Path $LogPath -Parent) -Force | Out-Null
+        Add-Content -LiteralPath $LogPath -Value (@("==== $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  $Label") + $lines)
+    } catch {}
+    $ok = ($code -eq 0)
+    if (-not $script:ProgressHidden) {
+        # Replace the label line with the result
+        try { [Console]::SetCursorPosition(0, [Console]::CursorTop - 1); Clear-LiveLine } catch {}
+        Write-StepResult $ok $Label $sw.Elapsed
+        if (-not $ok) {
+            $lines | Select-Object -Last 10 | ForEach-Object { Write-Host "         $_" -ForegroundColor Gray }
+            Write-Host "  Full log: $LogPath" -ForegroundColor Gray
+        }
+    }
+    return $ok
+}
+# <<< progress
 Set-WindowRight
 
-$ErrorActionPreference = 'SilentlyContinue'
-$ProgressPreference    = 'SilentlyContinue'
+$Window          = 5        # seconds per measurement window
+$BaselineWindows = 6        # idle windows that set the normal level
+$Runs            = 3        # repeats per transfer
+$FloorIoBytes    = 16KB     # least extra IO per window that counts as a reaction
+$FloorCpuMs      = 50       # least extra CPU time per window that counts as a reaction
+$TestFileBytes   = 512KB
+$DefaultPeerPort = 53318    # filesend Receive
+$UploadUrls      = @('https://httpbin.org/post', 'https://postman-echo.com/post')
+$TlsInspectors   = 'Zscaler|Netskope|Forcepoint|Palo Alto|Fortinet|FortiGate|Umbrella|Blue ?Coat|Symantec|McAfee|Skyhigh|Trellix|iboss|Menlo|Sophos|Check Point|Barracuda|WatchGuard|SonicWall|Cisco|Gateway CA'
 
 # =============================================================================
-#  AGENT KNOWLEDGE BASE
-#  What each tool actually does vs what people assume it does.
+#  KNOWLEDGE BASE
+#  What a product of each kind typically does. The configuration on this PC decides what it really does.
 # =============================================================================
-$AgentProfiles = [ordered]@{
-    'zsatunnel.exe' = @{
-        Label = 'Zscaler Tunnel'; Category = 'Network Security'
-        Purpose = "Cloud proxy - routes internet traffic through Zscaler's cloud for inspection"
-        CanSee = @(
-            'URLs and domains you visit',
-            'File uploads/downloads over HTTP/HTTPS (via SSL interception)',
-            'File names, sizes, and destinations',
-            'File CONTENTS if SSL interception is active',
-            'Which cloud apps you use and for how long')
-        CannotSee = @(
-            'Files copied to USB or local drives',
-            'What you type (no keystroke logging)',
-            'Your screen (no screen capture)',
-            'Clipboard content',
-            'Files that never touch the network')
-        LocalTrafficNote = "Zscaler's agent hooks into the OS network stack via a TUN/TAP driver. It MAY see local network packets if its filter driver intercepts all traffic before routing decisions. However, local traffic is typically NOT forwarded to Zscaler's cloud for inspection - the agent may log the connection metadata (source, dest, port) locally but is unlikely to perform content inspection on LAN-to-LAN transfers."
-        IoSpikeMeaning = "An IO spike from ZSATunnel during a local transfer likely means the agent's network filter SAW the packets pass through the stack and logged metadata (IP, port, bytes). This does NOT necessarily mean it inspected the content or forwarded it to the cloud. For internet transfers, it DOES inspect and forward content."
+$Categories = [ordered]@{
+    DLP = @{
+        Name = 'Data loss prevention (DLP)'; Content = 'files and text leaving the PC'
+        Purpose = 'Checks data leaving the PC against company rules, reports matches and may block them'
+        Sees = @(
+            'Contents of files and text sent out: uploads, email attachments, USB copies, network shares, printing, clipboard (as the policy says)',
+            'Patterns such as card numbers, ID numbers, keywords and sensitivity labels',
+            'File name, destination, application and user of each match')
+        NotSees = @(
+            'Depends on the policy: content that matches no rule is usually not reported',
+            'Channels the policy does not cover')
+        React = 'Activity during a transfer is consistent with the content being checked against policy.'
     }
-    'zscaler.exe' = @{
-        Label = 'Zscaler App'; Category = 'Network Security'
-        Purpose = 'Zscaler client UI and management process'
-        CanSee = @('Same as ZSATunnel - this is the parent process')
-        CannotSee = @('Same as ZSATunnel')
-        LocalTrafficNote = 'See ZSATunnel notes.'
-        IoSpikeMeaning = 'UI/management process - IO often unrelated to traffic inspection.'
+    Proxy = @{
+        Name = 'Web gateway / zero trust'; Content = 'internet traffic'
+        Purpose = 'Sends internet traffic through the vendor cloud for filtering and inspection'
+        Sees = @(
+            'Sites and addresses visited, cloud apps used',
+            'Contents of HTTPS uploads and downloads when TLS inspection is on (the usual setup)',
+            'File names, sizes and destinations of web transfers')
+        NotSees = @(
+            'Traffic that stays on the local network is usually not sent to the cloud (configuration decides)',
+            'Files that never touch the network',
+            'Keystrokes and the screen')
+        React = 'Its driver sees packets on their way through the network stack. For internet traffic the content is typically inspected in the cloud; for local traffic usually only the connection is noted.'
     }
-    'zsatray.exe' = @{
-        Label = 'Zscaler Tray'; Category = 'Network Security'
-        Purpose = 'System tray icon for Zscaler'
-        CanSee = @('Minimal - mostly UI status')
-        CannotSee = @('Content of any transfers')
-        LocalTrafficNote = 'UI only.'
-        IoSpikeMeaning = 'Likely just refreshing status display.'
+    EDR = @{
+        Name = 'Endpoint detection (EDR)'; Content = ''
+        Purpose = 'Records what programs do, to detect and investigate attacks'
+        Sees = @(
+            'Program starts with their command lines',
+            'Names and paths of files that programs create, read or change',
+            'Network connections of each program (address, port, amount)',
+            'Logons, registry changes, loaded modules',
+            'An analyst can usually fetch a file or run commands on the PC during an investigation')
+        NotSees = @(
+            'Typically not the content of every file or transfer',
+            'Typically not keystrokes or the screen')
+        React = 'Activity means telemetry was recorded: which program, which file, which address. The counters cannot show whether content was read.'
     }
-    'mssense.exe' = @{
-        Label = 'Defender for Endpoint (EDR)'; Category = 'Endpoint Security (EDR)'
-        Purpose = 'Advanced threat detection - monitors process behavior, file access, network connections'
-        CanSee = @(
-            'Which processes access which files (file path, name, size)',
-            'Process creation chains (what launched what)',
-            'Network connections made by each process (IP, port, protocol)',
-            'Suspicious behavior patterns (e.g., mass file reads, encryption)',
-            'Registry changes, privilege escalation attempts',
-            'DLL loads and code injection attempts')
-        CannotSee = @(
-            'File CONTENTS (it detects behavior patterns, not reads file text)',
-            'Clipboard content',
-            'Keystrokes',
-            'Screen content',
-            'The actual data bytes transferred over the network')
-        LocalTrafficNote = "MsSense monitors at the endpoint level - it sees that a process opened a network socket and transferred X bytes to Y IP. It logs this regardless of whether the destination is local or internet. However, it does NOT inspect the content of the transfer. It looks for behavioral anomalies (e.g., 'python.exe suddenly reading 500 files and opening a network connection')."
-        IoSpikeMeaning = "An IO spike means MsSense recorded telemetry about what processes did - file opens, network connections, process activity. This is metadata/behavioral logging, NOT content inspection. It knows 'python.exe sent 50KB to 192.168.1.5' but NOT what was in those 50KB."
+    AV = @{
+        Name = 'Antivirus'; Content = 'files on disk'
+        Purpose = 'Scans files for malware as they are created, opened or downloaded'
+        Sees = @(
+            'Contents of files it scans',
+            'Suspicious files may be uploaded to the vendor for analysis',
+            'Network protection modules check the addresses programs connect to')
+        NotSees = @(
+            'Typically keeps no record of what you do with clean files',
+            'Keystrokes and the screen')
+        React = 'Usually a malware scan of the test file when it was written or read, not monitoring of the transfer.'
     }
-    'msmpeng.exe' = @{
-        Label = 'Windows Defender Antimalware'; Category = 'Antivirus'
-        Purpose = 'Real-time antimalware scanning - checks files for malware signatures'
-        CanSee = @(
-            'File contents (scans for malware patterns/signatures)',
-            'Files as they are created, modified, or accessed',
-            'Downloaded files',
-            'Email attachments opened locally')
-        CannotSee = @(
-            'Network traffic content (not a network inspector)',
-            'Clipboard content',
-            'Keystrokes or screen content',
-            "What you do in your browser (that's Zscaler's domain)")
-        LocalTrafficNote = "MsMpEng does NOT monitor network traffic. It scans FILES on disk. If it spiked during a transfer test, it's because the test file was written to disk and Defender scanned it for malware - not because it inspected the network transfer itself."
-        IoSpikeMeaning = 'An IO spike means Defender scanned a file that was created or accessed. It reads the file to check for malware signatures. It is NOT inspecting network traffic or logging your transfer activity. It would spike the same way if you simply opened the file in Notepad.'
+    VPN = @{
+        Name = 'VPN'; Content = ''
+        Purpose = 'Carries traffic to the company network'
+        Sees = @(
+            'Traffic inside the tunnel reaches company firewalls and proxies, which can log and inspect it',
+            'Device checks before connecting (posture)')
+        NotSees = @(
+            'The client itself does not read files',
+            'Local traffic outside the tunnel (split tunnelling)')
+        React = 'Its driver handles packets on the way through the network stack.'
     }
-    'defendpointservice.exe' = @{
-        Label = 'BeyondTrust / Defendpoint'; Category = 'Privilege Management'
-        Purpose = 'Controls which apps can run with elevated privileges, application whitelisting'
-        CanSee = @(
-            'Which applications are running',
-            'Whether an app requested admin/elevated privileges',
-            'Application install/uninstall events')
-        CannotSee = @(
+    DEX = @{
+        Name = 'Digital experience monitoring'; Content = ''
+        Purpose = 'Measures application performance and device health for IT'
+        Sees = @(
+            'Which applications run and for how long',
+            'Device health, crashes, start and logon times',
+            'Network performance and amount per application',
+            'Some products record window titles or web domains')
+        NotSees = @(
             'File contents',
-            'Network traffic or transfer content',
-            'Clipboard, keystrokes, or screen content',
-            'What data you send or receive')
-        LocalTrafficNote = 'BeyondTrust does not monitor network traffic at all. It manages application privileges and policies.'
-        IoSpikeMeaning = 'IO spike likely means it checked whether the running process (python.exe) is allowed to run or has the correct privilege level. This is routine application control, not surveillance.'
+            'Content of network traffic',
+            'Keystrokes and the screen')
+        React = 'Routine collection of performance figures.'
     }
-    'nxtcoordinator.exe' = @{
-        Label = 'Nexthink Coordinator'; Category = 'Digital Experience Management (DEX)'
-        Purpose = 'IT operations - measures app performance, device health, user experience'
-        CanSee = @(
-            'Application names and usage duration (how long you used each app)',
-            'Device health: CPU, RAM, disk, battery',
-            'Network performance: latency, throughput, connection quality',
-            'Software inventory and versions installed',
-            'App crash reports and error counts',
-            'Boot/login times')
-        CannotSee = @(
-            'File contents or file names',
-            'Network traffic content',
-            'Clipboard content',
-            'Keystrokes or screen content',
-            'What you upload or download (only that an app used network)',
-            'Emails, chat messages, or documents')
-        LocalTrafficNote = 'Nexthink does NOT inspect network traffic content. It may log that an application used X MB of network bandwidth, but it does not know what the data was. It is an IT experience tool, not a security tool.'
-        IoSpikeMeaning = "IO spike means Nexthink collected its routine telemetry - app usage, performance metrics, maybe network throughput stats. This is NOT content inspection. It would record 'python.exe used 50KB of network' but has no visibility into what that 50KB contained."
+    Mgmt = @{
+        Name = 'IT management'; Content = ''
+        Purpose = 'Installs software and updates, keeps inventory, checks compliance'
+        Sees = @(
+            'Installed software, updates, hardware',
+            'Compliance settings',
+            'IT can run scripts or install software remotely; some include remote control')
+        NotSees = @(
+            'Typically not day-to-day files or traffic',
+            'Keystrokes and the screen outside a remote-control session')
+        React = 'Usually a scheduled inventory or update check, unrelated to the transfer.'
     }
-    'ccmexec.exe' = @{
-        Label = 'SCCM / ConfigMgr Client'; Category = 'IT Management'
-        Purpose = 'Software deployment, patch management, hardware/software inventory, compliance'
-        CanSee = @(
-            'Software installed on the machine',
-            'Patch/update compliance status',
-            'Hardware inventory (CPU, RAM, disk model)',
-            'Whether required software is present')
-        CannotSee = @(
-            'File contents or user documents',
-            'Network traffic content',
-            'Clipboard, keystrokes, screen',
-            'What you do day-to-day (not a monitoring tool)')
-        LocalTrafficNote = 'SCCM does not monitor network traffic or file transfers.'
-        IoSpikeMeaning = 'IO spike likely means SCCM ran a scheduled inventory scan or checked for pending software updates. Completely unrelated to your transfer.'
+    PAM = @{
+        Name = 'Privilege management'; Content = ''
+        Purpose = 'Decides which programs may run and which get admin rights'
+        Sees = @(
+            'Programs started and requests for admin rights',
+            'Installs and uninstalls')
+        NotSees = @(
+            'File contents',
+            'Network traffic')
+        React = 'Usually a check of the program that just started.'
     }
-    'smartscreen.exe' = @{
-        Label = 'Windows SmartScreen'; Category = 'Application Reputation'
-        Purpose = "Checks downloaded files and apps against Microsoft's reputation database"
-        CanSee = @(
-            'Executable files you download or run for the first time',
-            'URLs visited in Edge browser')
-        CannotSee = @(
-            'Document contents (only checks executables)',
-            'Network traffic content',
-            'Clipboard, keystrokes, screen',
-            'File transfers between devices')
-        LocalTrafficNote = 'SmartScreen does not monitor file transfers.'
-        IoSpikeMeaning = 'Likely checked whether python.exe is a known/safe application.'
+    Log = @{
+        Name = 'Activity logging'; Content = ''
+        Purpose = 'Collects event logs and sends them to a central system'
+        Sees = @(
+            'Windows events: logons, program starts, PowerShell commands (as auditing is set)',
+            'Sysmon adds network connections per program and created files with their hashes')
+        NotSees = @(
+            'File contents',
+            'Content of network traffic')
+        React = 'New events were read and forwarded.'
+    }
+    Vuln = @{
+        Name = 'Vulnerability scanner'; Content = ''
+        Purpose = 'Reports software versions and missing patches'
+        Sees = @('Installed software, versions and settings')
+        NotSees = @('User activity, file contents, network traffic')
+        React = 'Usually a scheduled scan, unrelated to the transfer.'
+    }
+    Remote = @{
+        Name = 'Remote support'; Content = 'the screen during a session'
+        Purpose = 'Lets a technician view and control this PC'
+        Sees = @(
+            'The screen, keyboard and mouse while a session is active',
+            'Files sent through the session',
+            'Unattended access is possible when set up')
+        NotSees = @('Typically nothing while no session is active')
+        React = 'Background service activity; check whether a session is open.'
+    }
+    Track = @{
+        Name = 'Device tracking'; Content = ''
+        Purpose = 'Locates, locks or wipes a lost device'
+        Sees = @('Device location, hardware and software inventory')
+        NotSees = @('File contents, network traffic')
+        React = 'Routine check-in.'
+    }
+    Rep = @{
+        Name = 'Reputation check'; Content = ''
+        Purpose = 'Checks programs and downloads against a reputation service'
+        Sees = @('Programs and downloads on first run, web addresses in Edge')
+        NotSees = @('Document contents, network traffic, transfers between devices')
+        React = 'A check of a program that just started.'
     }
 }
 
-$DefaultProfile = @{
-    Label = 'Unknown Agent'; Category = 'Unknown'
-    Purpose = 'Not in our knowledge base'
-    CanSee = @('Unknown - research this process name')
-    CannotSee = @('Unknown')
-    LocalTrafficNote = 'Unknown - investigate manually.'
-    IoSpikeMeaning = 'Cannot determine without identifying the process.'
+# Process names without .exe; names, services and drivers comma-separated, compared without case
+$Agents = New-Object System.Collections.ArrayList
+function Add-Agent([string]$Label, [string]$Cat, [string]$Proc, [string]$Svc = '', [string]$Drv = '', [string]$Note = '') {
+    $split = { param($s) @($s.ToLower().Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
+    [void]$Agents.Add(@{ Label = $Label; Cat = $Cat; Proc = (& $split $Proc); Svc = (& $split $Svc); Drv = (& $split $Drv); Note = $Note })
 }
+Add-Agent 'Zscaler Client Connector' 'Proxy' 'zsatunnel,zsatray,zsaservice,zscaler,zsatraymanager' 'zsaservice,zsatunnel,zsatraymanager' '' 'With the Endpoint DLP module it also checks USB copies, printing and network shares.'
+Add-Agent 'Netskope Client' 'Proxy' 'stagentsvc,stagentui' 'stagentsvc' '' 'Often combined with Netskope DLP for cloud uploads.'
+Add-Agent 'Cisco Umbrella' 'Proxy' 'acumbrellaagent,ercservice' 'umbrella_rc,acumbrellaagent'
+Add-Agent 'Microsoft Purview Endpoint DLP' 'DLP' 'mpdlpservice,mpdlpcmd'
+Add-Agent 'Forcepoint DLP Endpoint' 'DLP' 'fppsvc,wepsvc,dserui,fpdiag'
+Add-Agent 'Symantec DLP Agent' 'DLP' 'edpa,wdp' 'edpa,wdp'
+Add-Agent 'Trellix / McAfee DLP Endpoint' 'DLP' 'fcags,fcag,fcagswd'
+Add-Agent 'Digital Guardian' 'DLP' 'dgagent,dgservice'
+Add-Agent 'Code42 Incydr' 'DLP' 'code42service' 'code42service' '' 'Watches files moved to USB, cloud folders and web uploads.'
+Add-Agent 'Microsoft Defender for Endpoint' 'EDR' 'mssense,sensecncproxy,sensendr,senseir,sensetvm' 'sense'
+Add-Agent 'CrowdStrike Falcon' 'EDR' 'csfalconservice,csfalconcontainer' 'csfalconservice' 'csagent'
+Add-Agent 'SentinelOne' 'EDR' 'sentinelagent,sentinelservicehost,sentinelstaticengine,sentinelui' 'sentinelagent'
+Add-Agent 'Carbon Black' 'EDR' 'repmgr,repux,cb' 'cbdefense,carbonblack'
+Add-Agent 'Cortex XDR' 'EDR' 'cyserver,cytray,cyveraservice' 'cyserver,cyveraservice'
+Add-Agent 'Cisco Secure Endpoint' 'EDR' 'iptray' 'ciscoamp'
+Add-Agent 'Trellix Endpoint (HX)' 'EDR' 'xagt' 'xagt'
+Add-Agent 'Cybereason' 'EDR' 'minionhost,crssvc' 'cybereasonactiveprobe'
+Add-Agent 'Elastic Agent' 'EDR' 'elastic-agent,elastic-endpoint,winlogbeat,filebeat' 'elastic agent,elasticendpoint'
+Add-Agent 'Huntress' 'EDR' 'huntressagent,rio' 'huntressagent'
+Add-Agent 'Rapid7 Insight Agent' 'EDR' 'ir_agent' 'ir_agent'
+Add-Agent 'Sophos Endpoint' 'EDR' 'sedservice,sophosfilescanner,sophoshealth,mcsagent,sspservice,sophosui' 'sedservice,sophos mcs agent'
+Add-Agent 'Microsoft Defender Antivirus' 'AV' 'msmpeng,nissrv,mpdefendercoreservice' 'windefend,wdnissvc' '' 'Also runs Microsoft Purview Endpoint DLP when the organisation turns it on: then content copied to USB, network shares, cloud sites, the clipboard and printers is checked too.'
+Add-Agent 'Trellix / McAfee Endpoint Security' 'AV' 'mfemms,mfeesp,mcshield,masvc,macmnsvc,mfetp' 'mfemms,masvc'
+Add-Agent 'Symantec Endpoint Protection' 'AV' 'ccsvchst,smc,smcgui' 'sepmasterservice'
+Add-Agent 'Trend Micro Apex One' 'AV' 'ntrtscan,tmlisten,pccntmon,coreserviceshell' 'ntrtscan,tmlisten'
+Add-Agent 'ESET' 'AV' 'ekrn,egui' 'ekrn'
+Add-Agent 'Kaspersky' 'AV' 'avp,avpui'
+Add-Agent 'Bitdefender' 'AV' 'bdservicehost,epsecurityservice,epprotectedservice' 'epsecurityservice'
+Add-Agent 'Cylance' 'AV' 'cylancesvc,cylanceui' 'cylancesvc'
+Add-Agent 'Malwarebytes' 'AV' 'mbamservice' 'mbamservice'
+Add-Agent 'Cisco Secure Client (AnyConnect)' 'VPN' 'vpnagent,vpnui,csc_ui,acnamagent' 'vpnagent,csc_vpnagent'
+Add-Agent 'GlobalProtect' 'VPN' 'pangps,pangpa' 'pangps'
+Add-Agent 'FortiClient' 'VPN' 'fortitray,fortisslvpndaemon,fortiesnac,fcdblog' 'fa_scheduler'
+Add-Agent 'Ivanti / Pulse Secure' 'VPN' 'pulsesecureservice' 'pulsesecureservice'
+Add-Agent 'Nexthink' 'DEX' 'nxtcoordinator,nxtsvc,nxtusm,nxtcod' 'nexthink coordinator,nexthink service'
+Add-Agent 'Lakeside SysTrack' 'DEX' 'lsiagent' 'lsiagent'
+Add-Agent 'Configuration Manager (SCCM)' 'Mgmt' 'ccmexec,cmrcservice' 'ccmexec,cmrcservice' '' 'Includes a remote-control service (cmrcservice) on some PCs.'
+Add-Agent 'Microsoft Intune' 'Mgmt' 'microsoft.management.services.intunewindowsagent,agentexecutor' 'intunemanagementextension'
+Add-Agent 'Tanium' 'Mgmt' 'taniumclient,taniumcx' 'tanium client'
+Add-Agent 'BigFix' 'Mgmt' 'besclient' 'besclient'
+Add-Agent 'BeyondTrust Privilege Management' 'PAM' 'defendpointservice,pgmessagehost' 'avecto defendpoint service'
+Add-Agent 'CyberArk Endpoint Privilege Manager' 'PAM' 'vf_agent'
+Add-Agent 'Sysmon' 'Log' 'sysmon,sysmon64' 'sysmon,sysmon64' 'sysmondrv'
+Add-Agent 'Splunk Universal Forwarder' 'Log' 'splunkd' 'splunkforwarder'
+Add-Agent 'Wazuh' 'Log' 'wazuh-agent' 'wazuhsvc'
+Add-Agent 'Microsoft Monitoring Agent' 'Log' 'monitoringhost,healthservice,azuremonitoragent' 'healthservice,azuremonitoragent'
+Add-Agent 'Qualys Cloud Agent' 'Vuln' 'qualysagent' 'qualysagent'
+Add-Agent 'Tenable Nessus Agent' 'Vuln' 'nessusd,nessus-service' 'tenable nessus agent'
+Add-Agent 'TeamViewer' 'Remote' 'teamviewer,teamviewer_service' 'teamviewer'
+Add-Agent 'AnyDesk' 'Remote' 'anydesk' 'anydesk'
+Add-Agent 'ScreenConnect' 'Remote' 'screenconnect.clientservice,screenconnect.windowsclient'
+Add-Agent 'BeyondTrust Remote Support' 'Remote' 'bomgar-scc'
+Add-Agent 'LogMeIn' 'Remote' 'logmein,lmiguardiansvc' 'logmein'
+Add-Agent 'Splashtop' 'Remote' 'srservice,sragent,srmanager' 'splashtopremoteservice'
+Add-Agent 'VNC' 'Remote' 'winvnc,winvnc4,vncserver,tvnserver' 'vncserver,tvnserver,uvnc_service'
+Add-Agent 'Absolute' 'Track' 'rpcnet,rpcnetp' 'rpcnet'
+Add-Agent 'Windows SmartScreen' 'Rep' 'smartscreen'
 
-function Get-Profile($name) {
-    if ($AgentProfiles.Contains($name)) { return $AgentProfiles[$name] }
-    return $DefaultProfile
+$ProcToAgent = @{}
+foreach ($a in $Agents) { foreach ($n in $a.Proc) { $ProcToAgent[$n] = $a } }
+
+function Get-ErrorText($err) {
+    $e = $err.Exception
+    while ($e.InnerException) { $e = $e.InnerException }
+    $t = "$($e.Message)".Trim() -replace '\s+', ' '
+    if ($t.Length -gt 160) { $t = $t.Substring(0, 160) }
+    return $t
 }
 
 # =============================================================================
-#  SNAPSHOT ENGINE
+#  SETTINGS  (%LOCALAPPDATA%\agentprofiler\settings.json)
 # =============================================================================
-function Get-AgentIO {
-    $snapshot = @{}
-    Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | ForEach-Object {
-        $pname = $_.Name.ToLower()
-        if ($AgentProfiles.Contains($pname)) {
-            $snapshot[$pname] = @{
-                Pid        = $_.ProcessId
-                ReadBytes  = [double]$_.ReadTransferCount
-                WriteBytes = [double]$_.WriteTransferCount
-                ReadCount  = [double]$_.ReadOperationCount
-                WriteCount = [double]$_.WriteOperationCount
-            }
-        }
-    }
-    return $snapshot
-}
-
-function Get-Connections {
-    $conns = @{}
-    Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue | ForEach-Object {
-        if ($_.RemoteAddress -and $_.RemoteAddress -notin @('0.0.0.0', '::')) {
-            $proc = (Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).Name
-            if ($proc) {
-                $key = "$proc|$($_.RemoteAddress):$($_.RemotePort)"
-                $conns[$key] = @{ Process = $proc; RemoteIp = $_.RemoteAddress; RemotePort = $_.RemotePort }
-            }
-        }
-    }
-    return $conns
-}
-
-function Get-IODiff($before, $after) {
-    $deltas = @{}
-    foreach ($pname in $after.Keys) {
-        if ($before.ContainsKey($pname)) {
-            $rd = $after[$pname].ReadBytes  - $before[$pname].ReadBytes
-            $wd = $after[$pname].WriteBytes - $before[$pname].WriteBytes
-            $rc = $after[$pname].ReadCount  - $before[$pname].ReadCount
-            $wc = $after[$pname].WriteCount - $before[$pname].WriteCount
-            $p = Get-Profile $pname
-            $deltas[$pname] = @{
-                Label   = $p.Label
-                Category = $p.Category
-                ReadKb  = [math]::Round($rd / 1024, 1)
-                WriteKb = [math]::Round($wd / 1024, 1)
-                ReadOps = $rc
-                WriteOps = $wc
-                TotalKb = [math]::Round(($rd + $wd) / 1024, 1)
-            }
-        }
-    }
-    return $deltas
-}
-
-function Get-ConnDiff($before, $after) {
-    $new = @{}
-    foreach ($k in $after.Keys) { if (-not $before.ContainsKey($k)) { $new[$k] = $after[$k] } }
-    return $new
-}
-
-function Get-LocalIP {
+function Get-Settings {
+    $set = @{ Peer = ''; Content = 'neutral'; Upload = $true }
     try {
-        $s = New-Object System.Net.Sockets.Socket('InterNetwork', 'Dgram', 'Udp')
-        $s.Connect('8.8.8.8', 80)
-        $ip = ([System.Net.IPEndPoint]$s.LocalEndPoint).Address.ToString()
-        $s.Close()
-        return $ip
-    } catch { return '127.0.0.1' }
-}
-
-# =============================================================================
-#  LOGGER - writes to both console and log file
-# =============================================================================
-$script:LogLines = New-Object System.Collections.Generic.List[string]
-function Log($text = '') {
-    Write-Host $text
-    $script:LogLines.Add($text)
-}
-function LogHeader($title) {
-    $w = 64
-    Log ''
-    Log ('=' * $w)
-    Log "  $title"
-    Log ('=' * $w)
-}
-function LogSeparator { Log ''; Log ('-' * 64) }
-
-# =============================================================================
-#  LOCAL NETWORK SERVER / CLIENT
-# =============================================================================
-function New-TestFile($dir) {
-    $path = Join-Path $dir 'CONFIDENTIAL_Client_Data_Test.txt'
-    $sb = New-Object System.Text.StringBuilder
-    [void]$sb.AppendLine('PRIVILEGED & CONFIDENTIAL')
-    [void]$sb.AppendLine('Client: Acme Holdings Pte Ltd')
-    [void]$sb.AppendLine('Engagement: SG-2026-0045')
-    [void]$sb.AppendLine('SSN: 078-05-1120')
-    [void]$sb.AppendLine('Credit Card: 4111-1111-1111-1111')
-    [void]$sb.AppendLine('Wire: ABA 021000021 / Acct 123456789')
-    [void]$sb.AppendLine('MNPI - Material Non-Public Information')
-    [void]$sb.AppendLine('')
-    for ($i = 0; $i -lt 500; $i++) {
-        $amt = [math]::Round(($i * 347.89) % 45000, 2)
-        [void]$sb.AppendLine(("Row {0}: Revenue `${1:N0} | AR `${2:N0} | Vendor V{3} | INV-2025-{4} | `${5:N2}" -f `
-            $i, ($i * 1000), ($i * 500), (10000 + $i), (8000 + $i), $amt))
-    }
-    [System.IO.File]::WriteAllText($path, $sb.ToString())
-    return $path
-}
-
-# Runs a TCP receiver in a background runspace; shares state via a synchronized hashtable.
-function Start-LocalServer($bindAddr, $port, $sync) {
-    $rs = [runspacefactory]::CreateRunspace()
-    $rs.Open()
-    $rs.SessionStateProxy.SetVariable('bindAddr', $bindAddr)
-    $rs.SessionStateProxy.SetVariable('port', $port)
-    $rs.SessionStateProxy.SetVariable('sync', $sync)
-    $ps = [powershell]::Create()
-    $ps.Runspace = $rs
-    [void]$ps.AddScript({
-        try {
-            $addr = if ($bindAddr -eq '0.0.0.0') { [System.Net.IPAddress]::Any } else { [System.Net.IPAddress]::Parse($bindAddr) }
-            $listener = New-Object System.Net.Sockets.TcpListener($addr, $port)
-            $listener.Start()
-            $sync['ready'] = $true
-            $iar = $listener.BeginAcceptTcpClient($null, $null)
-            if ($iar.AsyncWaitHandle.WaitOne(30000)) {
-                $client = $listener.EndAcceptTcpClient($iar)
-                $stream = $client.GetStream()
-                $stream.ReadTimeout = 30000
-                $buf = New-Object byte[] 65536
-                $total = 0
-                while (($n = $stream.Read($buf, 0, $buf.Length)) -gt 0) { $total += $n }
-                $client.Close()
-                $sync['received'] = $total
-            } else { $sync['received'] = 0 }
-            $listener.Stop()
-        } catch { $sync['received'] = 0 }
-        $sync['done'] = $true
-    })
-    $handle = $ps.BeginInvoke()
-    return @{ PS = $ps; Handle = $handle; RS = $rs }
-}
-
-function Send-FileTo($filepath, $hostName, $port) {
-    $client = New-Object System.Net.Sockets.TcpClient
-    $client.Connect($hostName, $port)
-    $stream = $client.GetStream()
-    $fs = [System.IO.File]::OpenRead($filepath)
-    $buf = New-Object byte[] 65536
-    while (($n = $fs.Read($buf, 0, $buf.Length)) -gt 0) { $stream.Write($buf, 0, $n) }
-    $stream.Flush()
-    $fs.Close()
-    $client.Close()
-}
-
-# =============================================================================
-#  RUN A SINGLE TEST
-# =============================================================================
-function Invoke-TransferTest($testFunc, $waitSeconds = 8) {
-    $ioBefore = Get-AgentIO
-    $connBefore = Get-Connections
-    & $testFunc
-    if ($waitSeconds -gt 0) {
-        Log "  Waiting for agent reaction ($waitSeconds sec)..."
-        Start-Sleep -Seconds $waitSeconds
-    }
-    $ioAfter = Get-AgentIO
-    $connAfter = Get-Connections
-    return @{
-        Deltas = (Get-IODiff $ioBefore $ioAfter)
-        NewConns = (Get-ConnDiff $connBefore $connAfter)
-    }
-}
-
-# =============================================================================
-#  OPTION 2 - FULL TEST  (the original monitoring test; needs admin)
-# =============================================================================
-function Invoke-FullTest {
-$script:LogLines = New-Object System.Collections.Generic.List[string]
-$Desktop = [Environment]::GetFolderPath('Desktop')
-if ([string]::IsNullOrWhiteSpace($Desktop) -or -not (Test-Path $Desktop)) { $Desktop = $env:USERPROFILE }
-$timestamp = Get-Date -Format 'yyyyMMdd_HHmmss'
-$logPath = Join-Path $Desktop "monitoring_test_log_$timestamp.txt"
-
-Log ''
-Log '=================================================================='
-Log '     LOCAL vs INTERNET MONITORING TEST'
-Log '     What exactly can each agent see?'
-Log '=================================================================='
-Log ''
-Log ("  Timestamp: {0}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'))
-Log ("  Computer: {0}" -f $env:COMPUTERNAME)
-Log ("  User: {0}" -f $env:USERNAME)
-
-# -- Detect agents ------------------------------------------------------------
-LogHeader 'STEP 1: DETECTING MONITORING AGENTS'
-$agents = Get-AgentIO
-if ($agents.Count -eq 0) {
-    Log '  [!] No known monitoring agents detected.'
-} else {
-    Log ("  Found {0} agents:" -f $agents.Count)
-    Log ''
-    foreach ($pname in $agents.Keys) {
-        $p = Get-Profile $pname
-        Log ("    - {0} ({1}, PID {2})" -f $p.Label, $pname, $agents[$pname].Pid)
-        Log ("      Category: {0}" -f $p.Category)
-        Log ("      Purpose: {0}" -f $p.Purpose)
-    }
-}
-
-$localIp = Get-LocalIP
-Log ''
-Log ("  Local IP: {0}" -f $localIp)
-
-$testDir = Join-Path ([System.IO.Path]::GetTempPath()) ("montest_" + [System.IO.Path]::GetRandomFileName())
-New-Item -ItemType Directory -Path $testDir -Force | Out-Null
-$testFile = New-TestFile $testDir
-$fileSize = (Get-Item $testFile).Length
-Log ("  Test file: {0:N0} bytes (with DLP trigger content)" -f $fileSize)
-
-$results = @{}
-
-# -- TEST A: BASELINE ---------------------------------------------------------
-LogHeader 'TEST A: BASELINE - idle for 10 seconds'
-Log '  Measuring background IO noise. No activity.'
-Log ''
-$r = Invoke-TransferTest { Start-Sleep -Seconds 10 } 0
-$baseline = $r.Deltas
-$results['baseline'] = $baseline
-foreach ($pname in $baseline.Keys) {
-    $d = $baseline[$pname]
-    Log ("    {0,-30} total: {1,8:N1} KB" -f $d.Label, $d.TotalKb)
-}
-
-# -- TEST B: LOCALHOST (127.0.0.1) --------------------------------------------
-LogHeader 'TEST B: LOCALHOST TRANSFER (127.0.0.1)'
-Log '  Loopback transfer - never touches network hardware.'
-Log ''
-$r = Invoke-TransferTest {
-    $port = 19876
-    $sync = [hashtable]::Synchronized(@{ ready = $false; done = $false; received = 0 })
-    $srv = Start-LocalServer '127.0.0.1' $port $sync
-    $t = 0; while (-not $sync['ready'] -and $t -lt 50) { Start-Sleep -Milliseconds 100; $t++ }
-    Send-FileTo $testFile '127.0.0.1' $port
-    $t = 0; while (-not $sync['done'] -and $t -lt 100) { Start-Sleep -Milliseconds 100; $t++ }
-    $srv.PS.Dispose(); $srv.RS.Dispose()
-    Log ("  Transferred {0:N0} bytes over localhost" -f $sync['received'])
-}
-$results['localhost'] = $r.Deltas
-foreach ($pname in $r.Deltas.Keys) {
-    $d = $r.Deltas[$pname]
-    $bl = if ($baseline.ContainsKey($pname)) { $baseline[$pname].TotalKb } else { 0 }
-    $above = $d.TotalKb - $bl
-    $flag = if ($above -gt 5) { '[ACTIVITY]' } else { '   quiet' }
-    Log ("    {0,-30} total: {1,8:N1} KB  (+{2:N1} vs baseline) {3}" -f $d.Label, $d.TotalKb, $above, $flag)
-}
-Start-Sleep -Seconds 3
-
-# -- TEST C: LAN IP -----------------------------------------------------------
-LogHeader ("TEST C: LAN TRANSFER (via {0})" -f $localIp)
-Log '  Simulates LocalSend - traffic goes through network stack.'
-Log ''
-$r = Invoke-TransferTest {
-    $port = 19877
-    $sync = [hashtable]::Synchronized(@{ ready = $false; done = $false; received = 0 })
-    $srv = Start-LocalServer '0.0.0.0' $port $sync
-    $t = 0; while (-not $sync['ready'] -and $t -lt 50) { Start-Sleep -Milliseconds 100; $t++ }
-    Send-FileTo $testFile $localIp $port
-    $t = 0; while (-not $sync['done'] -and $t -lt 100) { Start-Sleep -Milliseconds 100; $t++ }
-    $srv.PS.Dispose(); $srv.RS.Dispose()
-    Log ("  Transferred {0:N0} bytes over LAN IP" -f $sync['received'])
-}
-$results['lan'] = $r.Deltas
-foreach ($pname in $r.Deltas.Keys) {
-    $d = $r.Deltas[$pname]
-    $bl = if ($baseline.ContainsKey($pname)) { $baseline[$pname].TotalKb } else { 0 }
-    $above = $d.TotalKb - $bl
-    $flag = if ($above -gt 5) { '[ACTIVITY]' } else { '   quiet' }
-    Log ("    {0,-30} total: {1,8:N1} KB  (+{2:N1} vs baseline) {3}" -f $d.Label, $d.TotalKb, $above, $flag)
-}
-Start-Sleep -Seconds 3
-
-# -- TEST D: INTERNET ---------------------------------------------------------
-LogHeader 'TEST D: INTERNET UPLOAD (httpbin.org)'
-Log '  Same file sent to external server over HTTPS.'
-Log ''
-$r = Invoke-TransferTest {
-    try {
-        $resp = Invoke-WebRequest -Uri 'https://httpbin.org/post' -Method Post `
-            -InFile $testFile -ContentType 'application/octet-stream' -TimeoutSec 15 -UseBasicParsing
-        Log ("  Upload complete: HTTP {0}" -f $resp.StatusCode)
-    } catch [System.Net.WebException] {
-        if ($_.Exception.Message -match 'SSL|trust|certificate') {
-            Log '  SSL intercepted by Zscaler (expected)'
-        } else {
-            Log ("  Upload error: {0}" -f $_.Exception.Message.Substring(0, [math]::Min(80, $_.Exception.Message.Length)))
+        if (Test-Path -LiteralPath $SettingsFile) {
+            $j = Get-Content -LiteralPath $SettingsFile -Raw -ErrorAction Stop | ConvertFrom-Json
+            if ("$($j.Peer)" -match '^[A-Za-z0-9][A-Za-z0-9.\-]*:\d{1,5}$') { $set.Peer = "$($j.Peer)" }
+            if ("$($j.Content)" -eq 'markers') { $set.Content = 'markers' }
+            if ($j.Upload -eq $false) { $set.Upload = $false }
         }
+    } catch {}
+    return $set
+}
+function Save-Settings($set) {
+    try {
+        New-Item -ItemType Directory -Path $ToolDir -Force -ErrorAction Stop | Out-Null
+        $set | ConvertTo-Json | Set-Content -LiteralPath $SettingsFile -Encoding ASCII -ErrorAction Stop
+        return $true
     } catch {
-        Log ("  Upload error: {0}" -f $_.Exception.Message.Substring(0, [math]::Min(80, $_.Exception.Message.Length)))
+        Say "  Could not save the settings: $(Get-ErrorText $_)" 'Red'
+        return $false
     }
 }
-$results['internet'] = $r.Deltas
-foreach ($pname in $r.Deltas.Keys) {
-    $d = $r.Deltas[$pname]
-    $bl = if ($baseline.ContainsKey($pname)) { $baseline[$pname].TotalKb } else { 0 }
-    $above = $d.TotalKb - $bl
-    $flag = if ($above -gt 5) { '[ACTIVITY]' } else { '   quiet' }
-    Log ("    {0,-30} total: {1,8:N1} KB  (+{2:N1} vs baseline) {3}" -f $d.Label, $d.TotalKb, $above, $flag)
-}
+function Get-ContentLabel($set) { if ($set.Content -eq 'markers') { 'DLP markers' } else { 'neutral' } }
 
-# =============================================================================
-#  COMPARISON TABLE
-# =============================================================================
-LogHeader 'SIDE-BY-SIDE IO COMPARISON (KB)'
-$allAgents = @{}
-foreach ($tn in $results.Keys) { foreach ($k in $results[$tn].Keys) { $allAgents[$k] = $true } }
-$sortedAgents = $allAgents.Keys | Sort-Object
-
-Log ''
-Log ("  {0,-30} {1,10} {2,10} {3,10} {4,10}" -f 'Agent', 'Baseline', 'Localhost', 'LAN IP', 'Internet')
-Log ("  {0} {1} {2} {3} {4}" -f ('-'*30), ('-'*10), ('-'*10), ('-'*10), ('-'*10))
-foreach ($pname in $sortedAgents) {
-    $p = Get-Profile $pname
-    $bl = if ($results['baseline'].ContainsKey($pname)) { $results['baseline'][$pname].TotalKb } else { 0 }
-    $lo = if ($results['localhost'].ContainsKey($pname)) { $results['localhost'][$pname].TotalKb } else { 0 }
-    $la = if ($results['lan'].ContainsKey($pname)) { $results['lan'][$pname].TotalKb } else { 0 }
-    $inet = if ($results['internet'].ContainsKey($pname)) { $results['internet'][$pname].TotalKb } else { 0 }
-    Log ("  {0,-30} {1,8:N1}KB {2,8:N1}KB {3,8:N1}KB {4,8:N1}KB" -f $p.Label, $bl, $lo, $la, $inet)
-}
-
-# =============================================================================
-#  PER-AGENT DETAILED ANALYSIS
-# =============================================================================
-LogHeader 'DETAILED ANALYSIS PER AGENT'
-foreach ($pname in $sortedAgents) {
-    $p = Get-Profile $pname
-    $blVal = if ($results['baseline'].ContainsKey($pname)) { $results['baseline'][$pname].TotalKb } else { 0 }
-    $loVal = if ($results['localhost'].ContainsKey($pname)) { $results['localhost'][$pname].TotalKb } else { 0 }
-    $laVal = if ($results['lan'].ContainsKey($pname)) { $results['lan'][$pname].TotalKb } else { 0 }
-    $inetVal = if ($results['internet'].ContainsKey($pname)) { $results['internet'][$pname].TotalKb } else { 0 }
-    $loAbove = $loVal - $blVal
-    $laAbove = $laVal - $blVal
-    $inetAbove = $inetVal - $blVal
-    $reactsLocal = ($loAbove -gt 10) -or ($laAbove -gt 10)
-    $reactsInternet = $inetAbove -gt 10
-
-    Log ''
-    Log '  +-----------------------------------------------------'
-    Log ("  | {0} ({1})" -f $p.Label, $pname)
-    Log ("  | Category: {0}" -f $p.Category)
-    Log '  +-----------------------------------------------------'
-    Log ("  | Purpose: {0}" -f $p.Purpose)
-    Log '  |'
-    Log '  | IO above baseline:'
-    Log ("  |   Localhost: +{0:N1} KB {1}" -f $loAbove, $(if ($loAbove -gt 10) { '[!]' } else { 'normal' }))
-    Log ("  |   LAN IP:    +{0:N1} KB {1}" -f $laAbove, $(if ($laAbove -gt 10) { '[!]' } else { 'normal' }))
-    Log ("  |   Internet:  +{0:N1} KB {1}" -f $inetAbove, $(if ($inetAbove -gt 10) { '[!]' } else { 'normal' }))
-    Log '  |'
-    if ($reactsLocal -or $reactsInternet) {
-        Log '  | What the IO spike ACTUALLY means:'
-        Log ("  | {0}" -f $p.IoSpikeMeaning)
-        Log '  |'
-    }
-    if ($reactsLocal) {
-        Log '  | Local traffic assessment:'
-        Log ("  | {0}" -f $p.LocalTrafficNote)
-        Log '  |'
-    }
-    Log '  | What this agent CAN see:'
-    foreach ($item in $p.CanSee) { Log ("  |   + {0}" -f $item) }
-    Log '  |'
-    Log '  | What this agent CANNOT see:'
-    foreach ($item in $p.CannotSee) { Log ("  |   - {0}" -f $item) }
-    Log '  |'
-
-    switch -Regex ($pname) {
-        '^(zsatunnel|zscaler)\.exe$' {
-            if ($reactsLocal) {
-                Log '  | [~] VERDICT: Zscaler''s agent detected local network activity.'
-                Log '  |    It likely logged connection metadata (IP, port, bytes).'
-                Log '  |    Content inspection of local traffic is UNLIKELY - Zscaler''s'
-                Log '  |    cloud inspection typically only applies to internet-bound traffic.'
-                Log '  |    Your file CONTENTS over local transfer are probably NOT read.'
-            } else { Log '  | [OK] VERDICT: Did not react to local traffic.' }
-            break
+# Returns 'back' or 'quit'
+function Show-Settings {
+    while ($true) {
+        $set = Get-Settings
+        $peer = if ($set.Peer) { $set.Peer } else { 'none' }
+        $upload = if ($set.Upload) { 'on' } else { 'off' }
+        $short = if (Test-Shortcut) { 'on' } else { 'off' }
+        Clear-Host
+        Write-Banner 'AGENT PROFILER > Settings'
+        Write-Option '1' "Set peer   [$peer]"
+        Write-Option '2' "Set test content   [$(Get-ContentLabel $set)]"
+        Write-Option '3' "Set internet upload   [$upload]"
+        Write-Option '4' ("Shortcut '{0}'   [{1}]" -f (Get-ShortcutName), $short)
+        Write-Option '5' 'Back'
+        Write-Option '0' 'Exit'
+        Write-Host ''
+        $k = Read-MenuKey 'Choose 0-5' '012345'
+        if ($k -eq '5') { return 'back' }
+        if ($k -eq '0') { return 'quit' }
+        Clear-Host
+        if ($k -eq '1') {
+            Write-Banner 'AGENT PROFILER > Settings > Peer'
+            Say '  A device on this network that accepts a TCP connection, so the test' 'Gray'
+            Say "  traffic really leaves this PC. A PC with filesend Receive open works (port $DefaultPeerPort)." 'Gray'
+            Say ''
+            $a = "$(Read-Host "  Peer name or address[:port] (blank = keep $peer, - = none)")".Trim()
+            if ($a -eq '-') {
+                $set.Peer = ''
+                if (Save-Settings $set) { Say '  Peer removed.' 'Green' }
+            } elseif ($a) {
+                $port = $DefaultPeerPort
+                $ok = $a -match '^([A-Za-z0-9][A-Za-z0-9.\-]*)(:(\d{1,5}))?$'
+                if ($ok -and $Matches[3]) { $port = [int]$Matches[3] }
+                if ($ok -and $port -ge 1 -and $port -le 65535) {
+                    $set.Peer = '{0}:{1}' -f $Matches[1], $port
+                    if (Save-Settings $set) { Say "  Peer set to $($set.Peer)." 'Green' }
+                } else {
+                    Say '  Not a name or address. Nothing changed.' 'Yellow'
+                }
+            } else {
+                Say '  Nothing changed.' 'Gray'
+            }
+        } elseif ($k -eq '2') {
+            Write-Banner 'AGENT PROFILER > Settings > Test content'
+            $set.Content = if ($set.Content -eq 'markers') { 'neutral' } else { 'markers' }
+            if (Save-Settings $set) {
+                Say "  Test content: $(Get-ContentLabel $set)." 'Green'
+                if ($set.Content -eq 'markers') {
+                    Say '  The test file now holds fake card, ID and bank numbers marked confidential.' 'Yellow'
+                    Say '  Sending it can raise a real DLP alert in your name.' 'Yellow'
+                } else {
+                    Say '  The test file holds plain sample text; a DLP rule will not match it.' 'Gray'
+                }
+            }
+        } elseif ($k -eq '3') {
+            Write-Banner 'AGENT PROFILER > Settings > Internet upload'
+            $set.Upload = -not $set.Upload
+            if (Save-Settings $set) { Say "  Internet upload: $(if ($set.Upload) { 'on' } else { 'off' })." 'Green' }
+        } else {
+            Write-Banner 'AGENT PROFILER > Settings > Shortcut'
+            Switch-Shortcut
         }
-        '^mssense\.exe$' {
-            if ($reactsLocal) {
-                Log '  | [~] VERDICT: Defender for Endpoint logged the network activity.'
-                Log '  |    It recorded METADATA (which process, destination IP, bytes).'
-                Log '  |    It did NOT read the file contents being transferred.'
-                Log '  |    This is behavioral telemetry, not content inspection.'
-            } else { Log '  | [OK] VERDICT: Did not react to local traffic.' }
-            break
-        }
-        '^msmpeng\.exe$' {
-            if ($reactsLocal) {
-                Log '  | [OK] VERDICT: Defender Antimalware scanned the TEST FILE on disk.'
-                Log '  |    This is a malware scan, NOT surveillance. It would do the same'
-                Log '  |    if you simply opened the file. It does not monitor transfers.'
-            } else { Log '  | [OK] VERDICT: No significant reaction.' }
-            break
-        }
-        '^nxtcoordinator\.exe$' {
-            if ($reactsLocal) {
-                Log '  | [OK] VERDICT: Nexthink collected routine performance telemetry.'
-                Log '  |    It logged app usage metrics (python.exe was active).'
-                Log '  |    It has NO visibility into file contents or transfer data.'
-                Log '  |    This is an IT experience tool, not a security tool.'
-            } else { Log '  | [OK] VERDICT: Normal background activity.' }
-            break
-        }
-        '^(ccmexec|defendpointservice|smartscreen)\.exe$' {
-            Log ("  | [OK] VERDICT: {0} is not a surveillance tool." -f $p.Label)
-            Log '  |    Any IO activity is routine operational tasks.'
-            break
-        }
-        default {
-            if ($reactsLocal) {
-                Log '  | [~] VERDICT: Activity detected - investigate this process.'
-            } else { Log '  | [OK] VERDICT: No significant reaction.' }
-        }
-    }
-    Log '  +-----------------------------------------------------'
-}
-
-# =============================================================================
-#  FINAL SUMMARY
-# =============================================================================
-LogHeader 'FINAL SUMMARY: LOCAL TRANSFER VISIBILITY'
-Log @'
-
-  Understanding the difference:
-
-  +----------------------------------------------------------+
-  |  "REACTED" != "SAW YOUR CONTENT"                         |
-  |                                                          |
-  |  An IO spike means the process did SOME work.            |
-  |  What that work was depends on the tool:                 |
-  |                                                          |
-  |  - Zscaler:    logged connection metadata (IP, port)     |
-  |                Content inspection = internet only        |
-  |  - MsSense:    logged behavioral telemetry               |
-  |                (process X connected to IP Y)             |
-  |  - MsMpEng:    scanned the file for malware              |
-  |                (not related to the transfer)             |
-  |  - Nexthink:   collected app usage metrics               |
-  |                (no content visibility at all)            |
-  |  - SCCM:       routine inventory/compliance check        |
-  |  - BeyondTrust: checked app privilege level              |
-  +----------------------------------------------------------+
-'@
-
-Log '  For a LOCAL network transfer (e.g., LocalSend over WiFi):'
-Log ''
-
-$contentInspectors = @()
-$metadataLoggers = @()
-$notRelevant = @()
-foreach ($pname in $sortedAgents) {
-    $p = Get-Profile $pname
-    $blVal = if ($results['baseline'].ContainsKey($pname)) { $results['baseline'][$pname].TotalKb } else { 0 }
-    $laVal = if ($results['lan'].ContainsKey($pname)) { $results['lan'][$pname].TotalKb } else { 0 }
-    $laAbove = $laVal - $blVal
-    switch -Regex ($pname) {
-        '^(zsatunnel|zscaler)\.exe$' { if ($laAbove -gt 10) { $metadataLoggers += $p.Label } else { $notRelevant += $p.Label }; break }
-        '^mssense\.exe$'             { if ($laAbove -gt 10) { $metadataLoggers += $p.Label } else { $notRelevant += $p.Label }; break }
-        '^msmpeng\.exe$'             { if ($laAbove -gt 10) { $notRelevant += ("{0} (malware scan only)" -f $p.Label) } else { $notRelevant += $p.Label }; break }
-        '^nxtcoordinator\.exe$'      { $notRelevant += ("{0} (app metrics only)" -f $p.Label); break }
-        default                      { if ($laAbove -gt 10) { $metadataLoggers += $p.Label } else { $notRelevant += $p.Label } }
+        if ((Read-Footer) -eq '0') { return 'quit' }
     }
 }
 
-if ($contentInspectors.Count -gt 0) {
-    Log '  [RED] CAN SEE FILE CONTENTS:'
-    foreach ($name in $contentInspectors) { Log ("      - {0}" -f $name) }
+# =============================================================================
+#  INVENTORY  (processes, services, drivers; no admin)
+# =============================================================================
+$script:FileInfoCache = @{}
+# "C:\x\y.exe" -arg, \SystemRoot\system32\drivers\x.sys, \??\C:\x.sys -> a plain path
+function Resolve-ImagePath([string]$Raw) {
+    $p = "$Raw".Trim()
+    if (-not $p) { return '' }
+    if ($p -match '^"([^"]+)"') { $p = $Matches[1] }
+    elseif ($p -match '^(.+?\.(exe|sys|dll))(\s|$)') { $p = $Matches[1] }
+    $p = $p -replace '^\\\?\?\\', ''
+    if ($p -match '^\\SystemRoot\\(.*)$') { $p = Join-Path $env:SystemRoot $Matches[1] }
+    elseif ($p -match '^system32\\') { $p = Join-Path $env:SystemRoot $p }
+    return [Environment]::ExpandEnvironmentVariables($p)
 }
-if ($metadataLoggers.Count -gt 0) {
-    Log '  [YELLOW] CAN SEE METADATA (connection happened, bytes transferred):'
-    Log '     But CANNOT see what was inside the file:'
-    foreach ($name in $metadataLoggers) { Log ("      - {0}" -f $name) }
+# Publisher and description from the file's version information ('' when unreadable)
+function Get-FileInfoText([string]$Path) {
+    if (-not $Path) { return @{ Company = ''; Description = '' } }
+    $key = $Path.ToLower()
+    if (-not $script:FileInfoCache.ContainsKey($key)) {
+        $info = @{ Company = ''; Description = '' }
+        try {
+            $v = [Diagnostics.FileVersionInfo]::GetVersionInfo($Path)
+            $info.Company = ("$($v.CompanyName)" -replace '\s+', ' ').Trim()
+            $info.Description = ("$($v.FileDescription)" -replace '\s+', ' ').Trim()
+        } catch {}
+        $script:FileInfoCache[$key] = $info
+    }
+    return $script:FileInfoCache[$key]
 }
-if ($notRelevant.Count -gt 0) {
-    Log '  [GREEN] NOT RELEVANT to file transfer monitoring:'
-    foreach ($name in $notRelevant) { Log ("      - {0}" -f $name) }
+function Get-Inventory {
+    $inv = @{ Procs = @(); Svcs = @(); Drvs = @(); Os = '' }
+    $inv.Procs = @(Get-CimInstance Win32_Process -Property ProcessId, Name, ExecutablePath -OperationTimeoutSec 30 -ErrorAction Stop)
+    try { $inv.Svcs = @(Get-CimInstance Win32_Service -Property Name, DisplayName, State, PathName, ProcessId -OperationTimeoutSec 30 -ErrorAction Stop) } catch {}
+    try { $inv.Drvs = @(Get-CimInstance Win32_SystemDriver -Property Name, DisplayName, State, PathName -OperationTimeoutSec 30 -ErrorAction Stop) } catch {}
+    try {
+        $os = Get-CimInstance Win32_OperatingSystem -OperationTimeoutSec 15 -ErrorAction Stop
+        $inv.Os = "$($os.Caption) $($os.Version)".Trim()
+    } catch {}
+    return $inv
+}
+# One entry per known product found: @{ Agent; Running; Found = evidence lines }
+function Find-Agents($inv) {
+    $out = @()
+    foreach ($a in $Agents) {
+        $found = @(); $running = $false
+        $hits = @($inv.Procs | Where-Object { $a.Proc -contains (("$($_.Name)".ToLower()) -replace '\.exe$', '') })
+        foreach ($g in @($hits | Group-Object Name)) {
+            $running = $true
+            $found += 'process {0} (PID {1})' -f $g.Name, ((@($g.Group | ForEach-Object { $_.ProcessId }) | Select-Object -First 4) -join ', ')
+        }
+        foreach ($s in @($inv.Svcs | Where-Object { $a.Svc -contains "$($_.Name)".ToLower() })) {
+            if ($s.State -eq 'Running') { $running = $true }
+            $found += 'service {0} ({1})' -f $s.Name, "$($s.State)".ToLower()
+        }
+        foreach ($d in @($inv.Drvs | Where-Object { $a.Drv -contains "$($_.Name)".ToLower() })) {
+            if ($d.State -eq 'Running') { $running = $true }
+            $found += 'driver {0} ({1})' -f $d.Name, "$($d.State)".ToLower()
+        }
+        if ($found.Count) { $out += @{ Agent = $a; Running = $running; HasProc = [bool]$hits.Count; Found = $found } }
+    }
+    return $out
 }
 
-if ($contentInspectors.Count -eq 0) {
-    Log @'
-
-  +----------------------------------------------------------+
-  |  CONCLUSION: No agent can see the CONTENTS of a local    |
-  |  network file transfer. Some agents log that a transfer  |
-  |  happened (metadata), but the file data itself is NOT    |
-  |  inspected for local-to-local traffic.                   |
-  |                                                          |
-  |  Content inspection (reading what's inside your files)   |
-  |  only happens for INTERNET-bound traffic via Zscaler's   |
-  |  SSL interception.                                       |
-  +----------------------------------------------------------+
-'@
-} else {
-    Log @'
-
-  +----------------------------------------------------------+
-  |  [!] Content inspection detected on local transfers.     |
-  |  Use the sanitizer before ANY transfer method.           |
-  +----------------------------------------------------------+
-'@
+# =============================================================================
+#  REPORT  (title, SYSTEM MAP, HEALTH SUMMARY, sections, END OF REPORT)
+# =============================================================================
+$script:Out   = New-Object System.Collections.Generic.List[string]
+$script:Flags = New-Object System.Collections.Generic.List[string]
+function Reset-Report { $script:Out.Clear(); $script:Flags.Clear() }
+function Add-Line([string]$Text = '') { $script:Out.Add($Text) }
+function Add-Section([string]$Title) { Add-Line ''; Add-Line "========== $Title ==========" }
+function Add-Sub([string]$Title) { Add-Line ''; Add-Line "---- $Title ----" }
+function Add-Flag([string]$Text) { if (-not $script:Flags.Contains($Text)) { $script:Flags.Add($Text) } }
+# Runs one report section; a failure is noted in the report and does not stop the rest
+function Invoke-Section([string]$Name, [scriptblock]$Body) {
+    $ok = $true
+    try { & $Body } catch { $ok = $false; Add-Line "(section failed: $(Get-ErrorText $_))" }
+    if ($ok) { Write-Host '  [ OK ]' -ForegroundColor Green -NoNewline } else { Write-Host '  [WARN]' -ForegroundColor Yellow -NoNewline }
+    Write-Host " $Name" -ForegroundColor White
+}
+# Title, SYSTEM MAP (found products by kind) and HEALTH SUMMARY with the [[CHECKS]] placeholder
+function Add-ReportHead([string]$Title, $inv, $found) {
+    Add-Line ("{0}  {1}  {2}" -f $Title, $env:COMPUTERNAME, (Get-Date -Format 'yyyy-MM-dd HH:mm'))
+    Add-Line ''
+    Add-Line 'SYSTEM MAP'
+    Add-Line ("{0}  {1}" -f $env:COMPUTERNAME, $inv.Os).TrimEnd()
+    $cats = @($Categories.Keys | Where-Object { $c = $_; @($found | Where-Object { $_.Agent.Cat -eq $c }).Count })
+    if (-not $cats.Count) { Add-Line '`- no known monitoring product found' }
+    for ($i = 0; $i -lt $cats.Count; $i++) {
+        $lastCat = ($i -eq $cats.Count - 1)
+        Add-Line ("{0} {1}" -f $(if ($lastCat) { '`-' } else { '|-' }), $Categories[$cats[$i]].Name)
+        $items = @($found | Where-Object { $_.Agent.Cat -eq $cats[$i] })
+        for ($j = 0; $j -lt $items.Count; $j++) {
+            $state = if ($items[$j].Running) { 'running' } else { 'installed, not running' }
+            Add-Line ("{0}  {1} {2}  [{3}]" -f $(if ($lastCat) { ' ' } else { '|' }), $(if ($j -eq $items.Count - 1) { '`-' } else { '|-' }), $items[$j].Agent.Label, $state)
+        }
+    }
+    Add-Line ''
+    Add-Line 'HEALTH SUMMARY'
+    Add-Line '[[CHECKS]]'
+}
+# Fills in the checks and writes the report to Downloads; returns the path, or '' when it cannot be written
+function Save-Report([string]$Kind, [string]$NoIssues) {
+    $at = $script:Out.IndexOf('[[CHECKS]]')
+    if ($at -ge 0) {
+        $script:Out.RemoveAt($at)
+        $lines = @($script:Flags | ForEach-Object { "!! $_" })
+        if (-not $lines.Count) { $lines = @($NoIssues) }
+        $script:Out.InsertRange($at, [string[]]$lines)
+    }
+    $name = '{0} Agents {1} {2}.txt' -f $Kind, ($env:COMPUTERNAME -replace '[^\w\-]', '-'), (Get-Date -Format 'yyyyMMdd-HHmm')
+    foreach ($dir in @((Get-DownloadsFolder), $env:USERPROFILE, [IO.Path]::GetTempPath())) {
+        try {
+            if (-not $dir -or -not (Test-Path -LiteralPath $dir -ErrorAction SilentlyContinue)) { continue }
+            $file = Join-Path $dir $name
+            [IO.File]::WriteAllText($file, ($script:Out -join "`r`n") + "`r`n")
+            return $file
+        } catch {}
+    }
+    return ''
+}
+function Add-AgentDetails($found) {
+    foreach ($f in $found) {
+        $a = $f.Agent; $c = $Categories[$a.Cat]
+        Add-Sub ("{0}  [{1}]" -f $a.Label, $(if ($f.Running) { 'running' } else { 'installed, not running' }))
+        Add-Line "Kind:     $($c.Name)"
+        Add-Line "Purpose:  $($c.Purpose)"
+        Add-Line "Found by: $($f.Found -join '; ')"
+        Add-Line 'Typically sees:'
+        foreach ($i in $c.Sees) { Add-Line "  + $i" }
+        Add-Line 'Typically does not see:'
+        foreach ($i in $c.NotSees) { Add-Line "  - $i" }
+        if ($a.Note) { Add-Line "Note:     $($a.Note)" }
+    }
+}
+function Add-ContentFlags($found) {
+    $readers = @($found | Where-Object { $_.Running -and $Categories[$_.Agent.Cat].Content } |
+        ForEach-Object { '{0} ({1})' -f $_.Agent.Label, $Categories[$_.Agent.Cat].Content })
+    if ($readers.Count) { Add-Flag ("Can typically read content: {0}." -f ($readers -join ', ')) }
+    $edr = @($found | Where-Object { $_.Running -and $_.Agent.Cat -eq 'EDR' } | ForEach-Object { $_.Agent.Label })
+    if ($edr.Count) { Add-Flag ("Records program, file-name and connection activity: {0}." -f ($edr -join ', ')) }
 }
 
-LogSeparator
-Log ''
-Log ("  Test completed: {0}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'))
-
-# Cleanup
-Remove-Item -Path $testDir -Recurse -Force -ErrorAction SilentlyContinue
-
-# Save log
-[System.IO.File]::WriteAllText($logPath, ($script:LogLines -join "`r`n"))
-Log ''
-Log ("  Full log saved to: {0}" -f $logPath)
-}
-
-# =====================================================================
-#  OPTION 1 - SCAN  (passive: list the monitoring agents running now)
-# =====================================================================
+# =============================================================================
+#  OPTION 1 - SCAN  (reads the process, service and driver lists; no admin, no network)
+# =============================================================================
 function Invoke-Scan {
-    $agents = Get-AgentIO
-    # Full process list with publisher and description, so an unlisted agent can still be identified
-    $procs = @(Get-Process -ErrorAction SilentlyContinue | Sort-Object Name | Group-Object Name | ForEach-Object {
-        $one = $_.Group[0]
-        $company = ''; $desc = ''
-        try { $company = "$($one.Company)".Trim() } catch {}
-        try { $desc = "$($one.Description)".Trim() } catch {}
-        [pscustomobject]@{ Name = $_.Name; Count = $_.Count; Company = $company; Description = $desc }
-    })
+    Reset-Report
+    Say '  Reading processes, services and drivers...' 'DarkGray'
+    $inv = $null
+    try { $inv = Get-Inventory } catch {
+        Say "  Could not read the process list: $(Get-ErrorText $_)" 'Red'
+        return
+    }
+    $found = @(Find-Agents $inv)
+    Add-ReportHead 'AGENT SCAN' $inv $found
+    Add-ContentFlags $found
 
-    # Build a self-contained report (safe to share: process names, publishers and descriptions only;
-    # no file contents, no paths, no network data, nothing user-identifying beyond the host name)
-    $rep = New-Object System.Collections.Generic.List[string]
-    $osName = ''
-    try { $osName = (Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue).Caption } catch {}
-    $rep.Add("AGENT SCAN - $env:COMPUTERNAME - $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')")
-    $rep.Add(('=' * 64))
-    $rep.Add("Host: $env:COMPUTERNAME")
-    $rep.Add("OS:   $osName")
-    $rep.Add('')
-    $rep.Add('========== KNOWN MONITORING AGENTS ==========')
-    if (-not $agents.Count) {
-        $rep.Add('None of the known products are running (an unlisted agent may still be - see the process list below).')
-    } else {
-        foreach ($pname in $agents.Keys) {
-            $p = Get-Profile $pname
-            $rep.Add('')
-            $rep.Add(('---- {0} ({1}, PID {2}) ----' -f $p.Label, $pname, $agents[$pname].Pid))
-            $rep.Add("Category: $($p.Category)")
-            $rep.Add("Purpose:  $($p.Purpose)")
-            $rep.Add('Can see:')
-            foreach ($i in $p.CanSee) { $rep.Add("  + $i") }
-            $rep.Add('Cannot see:')
-            foreach ($i in $p.CannotSee) { $rep.Add("  - $i") }
+    Invoke-Section 'Known agents' {
+        Add-Section 'KNOWN AGENTS'
+        if (-not $found.Count) { Add-Line 'None of the known products was found. See the third-party lists below for others.' }
+        Add-AgentDetails $found
+    }
+    $knownSvc = @($Agents | ForEach-Object { $_.Svc })
+    $knownDrv = @($Agents | ForEach-Object { $_.Drv })
+    $script:ScanOther = 0
+    Invoke-Section 'Third-party services' {
+        Add-Section 'THIRD-PARTY SERVICES (running, not Microsoft)'
+        Add-Line ('{0,-32} {1,-30} {2}' -f 'Service', 'Publisher', 'Description')
+        foreach ($s in @($inv.Svcs | Where-Object { $_.State -eq 'Running' } | Sort-Object Name)) {
+            $fi = Get-FileInfoText (Resolve-ImagePath $s.PathName)
+            if ($fi.Company -match '^Microsoft') { continue }
+            $mark = if ($knownSvc -contains "$($s.Name)".ToLower()) { '*' } else { ' '; $script:ScanOther++ }
+            Add-Line ('{0,-32} {1,-30} {2}' -f ("$mark$($s.Name)"), $(if ($fi.Company) { $fi.Company } else { '(unknown)' }), "$($s.DisplayName)")
+        }
+        Add-Line '* = part of a known agent above'
+    }
+    Invoke-Section 'Third-party drivers' {
+        Add-Section 'THIRD-PARTY DRIVERS (running, not Microsoft)'
+        Add-Line ('{0,-32} {1,-30} {2}' -f 'Driver', 'Publisher', 'Description')
+        foreach ($d in @($inv.Drvs | Where-Object { $_.State -eq 'Running' } | Sort-Object Name)) {
+            $fi = Get-FileInfoText (Resolve-ImagePath $d.PathName)
+            if ($fi.Company -match '^Microsoft') { continue }
+            $mark = if ($knownDrv -contains "$($d.Name)".ToLower()) { '*' } else { ' ' }
+            Add-Line ('{0,-32} {1,-30} {2}' -f ("$mark$($d.Name)"), $(if ($fi.Company) { $fi.Company } else { '(unknown)' }), $(if ($fi.Description) { $fi.Description } else { "$($d.DisplayName)" }))
         }
     }
-    $rep.Add('')
-    $rep.Add('========== ALL RUNNING PROCESSES (name, publisher, description) ==========')
-    $rep.Add(('{0,-28} {1,-34} {2}' -f 'Name', 'Publisher', 'Description'))
-    $rep.Add(('{0,-28} {1,-34} {2}' -f ('-' * 28), ('-' * 34), ('-' * 20)))
-    foreach ($pr in $procs) {
-        $co = ($pr.Company -replace '\s+', ' ')
-        $de = ($pr.Description -replace '\s+', ' ')
-        $rep.Add(('{0,-28} {1,-34} {2}' -f $pr.Name, $co, $de))
-    }
-    $rep.Add('')
-    $rep.Add('Notes:')
-    $rep.Add('- Capabilities above are what each product can do, not how it is configured on this PC.')
-    $rep.Add('- Only known products are identified; the process list lets an unlisted agent be recognized.')
-    $rep.Add('- No file contents, file paths, or network data are included.')
-    $rep.Add('END OF REPORT')
-
-    $desktop = [Environment]::GetFolderPath('Desktop')
-    if ([string]::IsNullOrWhiteSpace($desktop) -or -not (Test-Path -LiteralPath $desktop)) { $desktop = $env:USERPROFILE }
-    $file = Join-Path $desktop ('Scan Agents {0} {1}.txt' -f $env:COMPUTERNAME, (Get-Date -Format 'yyyyMMdd-HHmm'))
-    try { [IO.File]::WriteAllText($file, ($rep -join "`r`n")) } catch { $file = $null }
-
-    # Screen: concise summary; the file holds the full detail to share
-    Say ""
-    if (-not $agents.Count) {
-        Say "  No known monitoring agents are running." 'Green'
-        Say "  (Known products only; the saved report lists every process so an unlisted one can be found.)" 'DarkGray'
-    } else {
-        Say ("  {0} known monitoring agent{1} running:" -f $agents.Count, $(if ($agents.Count -ne 1) { 's' })) 'White'
-        foreach ($pname in $agents.Keys) {
-            $p = Get-Profile $pname
-            Say ("    {0}  ({1})" -f $p.Label, $p.Category) 'Cyan'
+    $script:ScanProcs = 0
+    Invoke-Section 'Processes' {
+        Add-Section 'PROCESSES (name, count, publisher, description)'
+        $svcPath = @{}
+        foreach ($s in $inv.Svcs) { if ($s.ProcessId) { $svcPath[[int]$s.ProcessId] = Resolve-ImagePath $s.PathName } }
+        foreach ($g in @($inv.Procs | Group-Object Name | Sort-Object Name)) {
+            $script:ScanProcs++
+            # Protected agents hide their path from a non-admin: their service gives it
+            $path = ''
+            foreach ($p in $g.Group) {
+                if ($p.ExecutablePath) { $path = $p.ExecutablePath; break }
+                if ($svcPath.ContainsKey([int]$p.ProcessId)) { $path = $svcPath[[int]$p.ProcessId]; break }
+            }
+            $fi = Get-FileInfoText $path
+            Add-Line ('{0,-34} {1,3}  {2,-30} {3}' -f $g.Name, $g.Count, $fi.Company, $fi.Description)
         }
     }
-    Say ("  {0} processes running." -f $procs.Count) 'Gray'
-    Say ""
+    Add-Section 'NOTES'
+    Add-Line '- "Typically" describes the kind of product, not how it is set up on this PC.'
+    Add-Line '- Only known products are named. Monitoring tools that hide under other names show up in the'
+    Add-Line '  third-party lists and the process list: look up any publisher you do not recognise.'
+    Add-Line '- Kernel drivers and cloud-side inspection (firewalls, proxies, mail gateways) leave no process here.'
+    Add-Line '- This report holds names of programs, services and drivers and the PC name. No file contents,'
+    Add-Line '  no user files, no network data.'
+    Add-Line ''
+    Add-Line 'END OF REPORT'
+    $file = Save-Report 'Scan' 'No known monitoring product found.'
+
+    Say ''
+    if (-not $found.Count) {
+        Say '  No known monitoring agent found.' 'Green'
+    } else {
+        Say ("  {0} known agent{1} found:" -f $found.Count, $(if ($found.Count -ne 1) { 's' })) 'White'
+        foreach ($f in $found) {
+            Write-Host ("    {0,-38}" -f $f.Agent.Label) -ForegroundColor Cyan -NoNewline
+            Write-Host (" {0}{1}" -f $Categories[$f.Agent.Cat].Name, $(if (-not $f.Running) { '  [not running]' })) -ForegroundColor Gray
+        }
+    }
+    Say ("  {0} other third-party services, {1} processes listed in the report." -f $script:ScanOther, $script:ScanProcs) 'Gray'
+    foreach ($fl in $script:Flags) { Say "  !! $fl" 'Yellow' }
+    Say ''
     if ($file) {
-        Say "  Full report saved (safe to share for analysis):" 'Green'
+        Say '  Report saved:' 'Green'
         Say "    $file" 'White'
     } else {
-        Say "  Could not save the report file." 'Yellow'
+        Say '  Could not save the report file.' 'Red'
     }
-    Say "  It lists each agent's capabilities (not its live configuration) and every running process." 'DarkGray'
 }
 
-# =====================================================================
-#  MENU
-# =====================================================================
-Clear-Host
-# An elevated relaunch (the full test needs admin) carries this marker: run the test, then stop
-if ((Test-Admin) -and (Test-Path -LiteralPath $MarkerFile)) {
+# =============================================================================
+#  MEASUREMENT  (IO and CPU counters of every process, summed per product)
+# =============================================================================
+function Get-Mean($Values) {
+    $v = @($Values)
+    if (-not $v.Count) { return 0.0 }
+    return [double]($v | Measure-Object -Average).Average
+}
+function Get-StdDev($Values) {
+    $v = @($Values)
+    if ($v.Count -lt 2) { return 0.0 }
+    $m = Get-Mean $v
+    $sum = 0.0
+    foreach ($x in $v) { $sum += ($x - $m) * ($x - $m) }
+    return [Math]::Sqrt($sum / ($v.Count - 1))
+}
+function Get-Median($Values) {
+    $v = @($Values | Sort-Object)
+    if (-not $v.Count) { return 0.0 }
+    return [double]$v[[int][Math]::Floor(($v.Count - 1) / 2)]
+}
+# Counters per process, keyed "group|pid": the group is the product for known agents, else the file name
+function Get-ProcSnapshot {
+    $snap = @{}
+    $rows = @(Get-CimInstance Win32_Process -OperationTimeoutSec 30 -ErrorAction Stop -Property `
+        ProcessId, Name, ReadTransferCount, WriteTransferCount, OtherTransferCount, KernelModeTime, UserModeTime)
+    foreach ($p in $rows) {
+        $id = [int]$p.ProcessId
+        # Idle, System and this script itself say nothing about an agent
+        if ($id -le 4 -or $id -eq $PID) { continue }
+        $n = ("$($p.Name)".ToLower()) -replace '\.exe$', ''
+        $group = if ($ProcToAgent.ContainsKey($n)) { $ProcToAgent[$n].Label } else { "$($p.Name)".ToLower() }
+        $snap["$group|$id"] = @{
+            Group = $group
+            Io    = [double]$p.ReadTransferCount + [double]$p.WriteTransferCount + [double]$p.OtherTransferCount
+            Cpu   = ([double]$p.KernelModeTime + [double]$p.UserModeTime) / 10000
+        }
+    }
+    return $snap
+}
+# Work done between two snapshots per group; only processes present in both count (a restart is not a spike)
+function Get-SnapshotDelta($Before, $After) {
+    $d = @{}
+    foreach ($k in $After.Keys) {
+        if (-not $Before.ContainsKey($k)) { continue }
+        $g = $After[$k].Group
+        if (-not $d.ContainsKey($g)) { $d[$g] = @{ Io = 0.0; Cpu = 0.0 } }
+        $d[$g].Io  += [Math]::Max(0.0, $After[$k].Io - $Before[$k].Io)
+        $d[$g].Cpu += [Math]::Max(0.0, $After[$k].Cpu - $Before[$k].Cpu)
+    }
+    return $d
+}
+# Runs $Action, waits out the window and returns what every group did meanwhile
+function Measure-Window([scriptblock]$Action, [int]$Seconds) {
+    $before = Get-ProcSnapshot
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $note = ''; $err = ''
+    try { $note = "$(& $Action)" } catch { $err = Get-ErrorText $_ }
+    Wait-WithSpinner ({ $sw.Elapsed.TotalSeconds -ge $Seconds }.GetNewClosure())
+    $after = Get-ProcSnapshot
+    $sw.Stop()
+    return @{ Delta = (Get-SnapshotDelta $before $after); Seconds = [Math]::Max(0.1, $sw.Elapsed.TotalSeconds); Note = $note; Error = $err }
+}
+# Compares each group's work in the test windows with its idle level. A window is a hit when the extra IO
+# or CPU is above the floor and above 3 standard deviations of the idle windows.
+function Get-Reactions($Baseline, $TestRuns) {
+    $groups = @{}
+    foreach ($w in @($Baseline) + @($TestRuns)) { foreach ($g in $w.Delta.Keys) { $groups[$g] = $true } }
+    $out = @{}
+    foreach ($g in $groups.Keys) {
+        $bIo = @(); $bCpu = @()
+        foreach ($w in $Baseline) {
+            $d = $w.Delta[$g]
+            if ($d) { $bIo += $d.Io / $w.Seconds; $bCpu += $d.Cpu / $w.Seconds } else { $bIo += 0.0; $bCpu += 0.0 }
+        }
+        $mIo = Get-Mean $bIo; $sIo = Get-StdDev $bIo
+        $mCpu = Get-Mean $bCpu; $sCpu = Get-StdDev $bCpu
+        $hits = 0; $xIo = @(); $xCpu = @()
+        foreach ($w in $TestRuns) {
+            $d = $w.Delta[$g]
+            $io = 0.0; $cpu = 0.0
+            if ($d) { $io = $d.Io; $cpu = $d.Cpu }
+            $eIo = $io - $mIo * $w.Seconds
+            $eCpu = $cpu - $mCpu * $w.Seconds
+            if ($eIo -gt [Math]::Max($FloorIoBytes, 3 * $sIo * $w.Seconds) -or $eCpu -gt [Math]::Max($FloorCpuMs, 3 * $sCpu * $w.Seconds)) { $hits++ }
+            $xIo += $eIo; $xCpu += $eCpu
+        }
+        $n = @($TestRuns).Count
+        $verdict = if (-not $n) { '-' } elseif ($hits * 2 -gt $n) { 'reacted' } elseif ($hits) { 'unclear' } else { 'quiet' }
+        $out[$g] = @{
+            Verdict = $verdict; Hits = $hits; Runs = $n
+            IoKb    = [Math]::Round((Get-Median $xIo) / 1KB, 1)
+            CpuMs   = [Math]::Round((Get-Median $xCpu), 0)
+            BaseKb  = [Math]::Round($mIo * $Window / 1KB, 1)
+        }
+    }
+    return $out
+}
+
+# =============================================================================
+#  TRANSFERS
+# =============================================================================
+function New-TestFile([string]$Dir, [string]$Content) {
+    $sb = New-Object System.Text.StringBuilder
+    if ($Content -eq 'markers') {
+        $path = Join-Path $Dir 'CONFIDENTIAL_Client_Data_Test.txt'
+        [void]$sb.AppendLine('PRIVILEGED & CONFIDENTIAL - TEST DATA, NOT REAL')
+        [void]$sb.AppendLine('Client: Example Holdings Ltd')
+        [void]$sb.AppendLine('SSN: 078-05-1120')
+        [void]$sb.AppendLine('Credit Card: 4111-1111-1111-1111')
+        [void]$sb.AppendLine('Wire: ABA 021000021 / Acct 123456789')
+        [void]$sb.AppendLine('MNPI - Material Non-Public Information')
+    } else {
+        $path = Join-Path $Dir 'agentprofiler-test.txt'
+        [void]$sb.AppendLine('agentprofiler transfer test - sample text, safe to delete')
+    }
+    $i = 0
+    while ($sb.Length -lt $TestFileBytes) {
+        [void]$sb.AppendLine(('Row {0:D6}  sample text for a transfer test  {1}' -f $i, [Guid]::NewGuid().ToString('N')))
+        $i++
+    }
+    [IO.File]::WriteAllText($path, $sb.ToString(), [Text.Encoding]::ASCII)
+    return $path
+}
+# Sends the file to a listener of its own on 127.0.0.1 (a free port); returns the bytes received
+function Send-Loopback([string]$File) {
+    $ip = [Net.IPAddress]::Loopback
+    $listener = New-Object Net.Sockets.TcpListener ($ip, 0)
+    $client = $null; $server = $null; $sink = New-Object IO.MemoryStream
+    try {
+        $listener.Start()
+        $port = ([Net.IPEndPoint]$listener.LocalEndpoint).Port
+        $accept = $listener.AcceptTcpClientAsync()
+        $client = New-Object Net.Sockets.TcpClient
+        $client.Connect($ip, $port)
+        if (-not $accept.Wait(5000)) { throw 'The loopback connection was not accepted.' }
+        $server = $accept.Result
+        # Read on a pool thread so a full socket buffer cannot stall the write below
+        $drain = $server.GetStream().CopyToAsync($sink)
+        $bytes = [IO.File]::ReadAllBytes($File)
+        $stream = $client.GetStream()
+        $stream.WriteTimeout = 15000
+        $stream.Write($bytes, 0, $bytes.Length)
+        $stream.Flush()
+        $client.Close(); $client = $null
+        if (-not $drain.Wait(15000)) { throw 'The loopback transfer did not finish.' }
+        if ($sink.Length -ne $bytes.Length) { throw ("Only {0:N0} of {1:N0} bytes arrived." -f $sink.Length, $bytes.Length) }
+        return ('{0:N0} bytes over 127.0.0.1' -f $sink.Length)
+    } finally {
+        if ($client) { $client.Close() }
+        if ($server) { $server.Close() }
+        try { $listener.Stop() } catch {}
+        $sink.Dispose()
+    }
+}
+# Sends the file to host:port on the network; the peer only has to accept the connection
+function Send-Peer([string]$File, [string]$Peer) {
+    $at = $Peer.LastIndexOf(':')
+    $hostName = $Peer.Substring(0, $at); $port = [int]$Peer.Substring($at + 1)
+    $client = New-Object Net.Sockets.TcpClient
+    try {
+        $connect = $client.ConnectAsync($hostName, $port)
+        if (-not $connect.Wait(5000)) { throw "No answer from $Peer." }
+        $bytes = [IO.File]::ReadAllBytes($File)
+        $stream = $client.GetStream()
+        $stream.WriteTimeout = 15000
+        $sent = 0
+        try {
+            while ($sent -lt $bytes.Length) {
+                $n = [Math]::Min(65536, $bytes.Length - $sent)
+                $stream.Write($bytes, $sent, $n)
+                $sent += $n
+            }
+            $stream.Flush()
+        } catch {
+            # A peer that expects another protocol hangs up early: what went out still crossed the network
+            if ($sent -eq 0) { throw }
+        }
+        return ('{0:N0} of {1:N0} bytes to {2}' -f $sent, $bytes.Length, $Peer)
+    } finally {
+        $client.Close()
+    }
+}
+# Posts the file over HTTPS to the first test site that answers; notes who signed the site's certificate
+function Send-Upload([string]$File) {
+    $ProgressPreference = 'SilentlyContinue'
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $last = ''
+    foreach ($url in $UploadUrls) {
+        $site = ([uri]$url).Host
+        $status = ''
+        try {
+            $r = Invoke-WebRequest -Uri $url -Method Post -InFile $File -ContentType 'application/octet-stream' `
+                -TimeoutSec 30 -UseBasicParsing -ErrorAction Stop
+            $status = "HTTP $([int]$r.StatusCode)"
+        } catch {
+            $last = "${site}: $(Get-ErrorText $_)"
+        }
+        try {
+            $cert = [Net.ServicePointManager]::FindServicePoint([uri]$url).Certificate
+            if ($cert -and -not $script:TlsIssuer) { $script:TlsIssuer = "$($cert.Issuer)"; $script:TlsSite = $site }
+        } catch {}
+        if ($status) { return "$status from $site" }
+    }
+    throw $last
+}
+
+# =============================================================================
+#  OPTION 2 - FULL TEST  (needs admin; sends the test file)
+# =============================================================================
+function Get-TestPlan($set) {
+    $plan = @(@{ Key = 'loop'; Name = 'Loopback'; Where = 'loopback, stays on this PC' })
+    if ($set.Peer)   { $plan += @{ Key = 'peer'; Name = 'Peer'; Where = "peer $($set.Peer), local network" } }
+    if ($set.Upload) { $plan += @{ Key = 'inet'; Name = 'Internet'; Where = "internet upload, $(([uri]$UploadUrls[0]).Host) over HTTPS" } }
+    return $plan
+}
+function Show-TestPlan($set) {
+    $plan = @(Get-TestPlan $set)
+    $secs = ($BaselineWindows + $plan.Count * $Runs) * ($Window + 1)
+    $what = if ($set.Content -eq 'markers') { 'fake confidential data with DLP markers' } else { 'neutral sample text' }
+    Say ("  Sends a {0:N0} KB test file ({1}), {2} times each:" -f ($TestFileBytes / 1KB), $what, $Runs) 'White'
+    foreach ($t in $plan) { Say "    $($t.Where)" 'White' }
+    if (-not $set.Peer)   { Say '    peer: not set, so no transfer leaves this PC on the local network (Settings)' 'DarkGray' }
+    if (-not $set.Upload) { Say '    internet upload: off (Settings)' 'DarkGray' }
+    if ($set.Content -eq 'markers' -and ($set.Upload -or $set.Peer)) {
+        Say '  The DLP markers can raise a real alert in your name.' 'Yellow'
+    }
+    $mins = [Math]::Max(1, [int][Math]::Ceiling($secs / 60))
+    Say ("  Takes about {0} minute{1}. Leave the PC idle meanwhile. Needs admin." -f $mins, $(if ($mins -ne 1) { 's' })) 'Gray'
+    Say ''
+}
+# One phase on screen: label, live line while it runs, then [ OK ] / [FAIL] in its place
+function Invoke-Phase([string]$Label, [int]$Count, [scriptblock]$Action) {
+    $windows = New-Object System.Collections.ArrayList
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    Write-Host "  $Label" -ForegroundColor White
+    for ($i = 0; $i -lt $Count; $i++) {
+        $script:PhaseIndex++
+        $script:Progress = @{ Index = $script:PhaseIndex; Total = $script:PhaseTotal }
+        [void]$windows.Add((Measure-Window $Action $Window))
+    }
+    $script:Progress = $null
+    $good = @($windows | Where-Object { -not $_.Error })
+    try { [Console]::SetCursorPosition(0, [Console]::CursorTop - 1); Clear-LiveLine } catch {}
+    Write-StepResult ([bool]$good.Count) $Label $sw.Elapsed
+    $errs = @($windows | Where-Object { $_.Error } | ForEach-Object { $_.Error } | Select-Object -Unique)
+    foreach ($e in $errs) { Say "         $e" 'Gray' }
+    return @{ Windows = $windows; Good = $good; Errors = $errs }
+}
+function Invoke-FullTest($set) {
+    Reset-Report
+    $script:TlsIssuer = ''; $script:TlsSite = ''
+    $plan = @(Get-TestPlan $set)
+    $script:PhaseIndex = 0
+    $script:PhaseTotal = $BaselineWindows + $plan.Count * $Runs
+    $testDir = Join-Path ([IO.Path]::GetTempPath()) ('agentprofiler-' + [IO.Path]::GetRandomFileName())
+    $complete = $false
+    $inv = $null
+    try { $inv = Get-Inventory } catch {
+        Say "  Could not read the process list: $(Get-ErrorText $_)" 'Red'
+        return
+    }
+    $found = @(Find-Agents $inv)
+    Add-ReportHead 'AGENT TEST' $inv $found
+    try {
+        New-Item -ItemType Directory -Path $testDir -Force -ErrorAction Stop | Out-Null
+        $file = New-TestFile $testDir $set.Content
+        Add-Section 'SETUP'
+        Add-Line ("Test file:  {0:N0} bytes, {1}" -f (Get-Item -LiteralPath $file).Length, (Get-ContentLabel $set))
+        Add-Line ("Windows:    {0} idle, then {1} per transfer, {2} s each" -f $BaselineWindows, $Runs, $Window)
+        Add-Line ("Reaction:   extra IO over {0:N0} KB or extra CPU over {1} ms, and over 3 standard deviations of idle" -f ($FloorIoBytes / 1KB), $FloorCpuMs)
+        Add-Line ("Peer:       {0}" -f $(if ($set.Peer) { $set.Peer } else { 'not set' }))
+        Add-Line ("Upload:     {0}" -f $(if ($set.Upload) { 'on' } else { 'off' }))
+
+        $base = Invoke-Phase 'Baseline (idle)' $BaselineWindows { }
+        if (-not $base.Good.Count) { throw 'The process counters could not be read.' }
+        $results = [ordered]@{}
+        foreach ($t in $plan) {
+            $action = switch ($t.Key) {
+                'loop' { { Send-Loopback $file } }
+                'peer' { { Send-Peer $file $set.Peer } }
+                'inet' { { Send-Upload $file } }
+            }
+            $ph = Invoke-Phase ("{0} transfer" -f $t.Name) $Runs $action
+            $results[$t.Key] = @{ Test = $t; Phase = $ph; React = (Get-Reactions $base.Good $ph.Good) }
+            Add-Sub $t.Where
+            $r = 0
+            foreach ($w in $ph.Windows) {
+                $r++
+                Add-Line ("Run {0}: {1}" -f $r, $(if ($w.Error) { "FAILED - $($w.Error)" } else { $w.Note }))
+            }
+            if (-not $ph.Good.Count) { Add-Flag ("{0} transfer failed, so it was not measured: {1}" -f $t.Name, ($ph.Errors -join '; ')) }
+        }
+
+        # Rows: every known agent that runs, then any other process that reacted
+        $agentLabels = @($found | Where-Object { $_.Running -and $_.HasProc } | ForEach-Object { $_.Agent.Label })
+        $noProc = @($found | Where-Object { $_.Running -and -not $_.HasProc } | ForEach-Object { $_.Agent.Label })
+        $others = @()
+        foreach ($k in $results.Keys) {
+            foreach ($g in $results[$k].React.Keys) {
+                if ($results[$k].React[$g].Verdict -eq 'reacted' -and $agentLabels -notcontains $g -and $others -notcontains $g) { $others += $g }
+            }
+        }
+        $others = @($others | Sort-Object)
+        $cell = {
+            param($key, $group)
+            if (-not $results.Contains($key)) { return '-' }
+            $x = $results[$key].React[$group]
+            if (-not $x) { if ($results[$key].Phase.Good.Count) { return 'quiet' } else { return '-' } }
+            return $x.Verdict
+        }
+        $keys = @('loop', 'peer', 'inet')
+
+        Add-Section 'RESULTS'
+        Add-Line ('{0,-36} {1,-10} {2,-10} {3,-10}' -f 'Agent', 'Loopback', 'Peer', 'Internet')
+        foreach ($g in $agentLabels) {
+            Add-Line ('{0,-36} {1,-10} {2,-10} {3,-10}' -f $g, (& $cell 'loop' $g), (& $cell 'peer' $g), (& $cell 'inet' $g)).TrimEnd()
+        }
+        if (-not $agentLabels.Count) { Add-Line '(no known agent has a running process)' }
+        if ($noProc.Count) { Add-Line ("Not measurable (driver or service only, no process): {0}" -f ($noProc -join ', ')) }
+        if ($others.Count) {
+            Add-Line ''
+            Add-Line 'Other processes that reacted (may be ordinary Windows work):'
+            foreach ($g in $others) {
+                Add-Line ('{0,-36} {1,-10} {2,-10} {3,-10}' -f $g, (& $cell 'loop' $g), (& $cell 'peer' $g), (& $cell 'inet' $g)).TrimEnd()
+            }
+        }
+        Add-Line ''
+        Add-Line 'reacted = did extra work in most runs; unclear = in one run; quiet = none; - = not measured'
+
+        Add-Section 'MEASUREMENTS (median extra work per window, hits of runs)'
+        Add-Line ('{0,-36} {1,10}  {2,-24} {3,-24} {4,-24}' -f 'Agent', 'Idle KB', 'Loopback', 'Peer', 'Internet')
+        foreach ($g in @($agentLabels) + @($others)) {
+            $cols = @(); $idle = 0
+            foreach ($k in $keys) {
+                $x = if ($results.Contains($k)) { $results[$k].React[$g] } else { $null }
+                if ($x -and $x.Runs) { $cols += ('{0:N1} KB {1:N0} ms {2}/{3}' -f $x.IoKb, $x.CpuMs, $x.Hits, $x.Runs); $idle = $x.BaseKb }
+                else { $cols += '-' }
+            }
+            Add-Line ('{0,-36} {1,10:N1}  {2,-24} {3,-24} {4,-24}' -f $g, $idle, $cols[0], $cols[1], $cols[2]).TrimEnd()
+        }
+
+        foreach ($f in @($found | Where-Object { $_.Running })) {
+            $where = @()
+            foreach ($k in $results.Keys) {
+                $x = $results[$k].React[$f.Agent.Label]
+                if ($x -and $x.Verdict -eq 'reacted') { $where += $results[$k].Test.Name.ToLower() }
+            }
+            if ($where.Count) { Add-Flag ("{0} reacted to the {1} transfer." -f $f.Agent.Label, ($where -join ' and ')) }
+        }
+        if ($results.Contains('inet')) {
+            Add-Section 'HTTPS INSPECTION'
+            if ($script:TlsIssuer) {
+                Add-Line "Certificate of $($script:TlsSite) was issued by: $($script:TlsIssuer)"
+                if ($script:TlsIssuer -match $TlsInspectors) {
+                    Add-Line 'That is a security product, not a public certificate authority: HTTPS content is decrypted and inspected.'
+                    Add-Flag "HTTPS to $($script:TlsSite) is decrypted and inspected (certificate issued by $($script:TlsIssuer))."
+                } else {
+                    Add-Line 'A public certificate authority here means this site was not decrypted on the way. A company name here means it was.'
+                }
+            } else {
+                Add-Line 'The certificate could not be read.'
+            }
+        }
+        if (-not $set.Peer) { Add-Flag 'No peer set: nothing was measured for a transfer that leaves this PC on the local network.' }
+        Add-ContentFlags $found
+
+        Add-Section 'AGENTS THAT REACTED'
+        $reacted = @($found | Where-Object { $l = $_.Agent.Label; $_.Running -and @($results.Keys | Where-Object { $results[$_].React[$l] -and $results[$_].React[$l].Verdict -eq 'reacted' }).Count })
+        if (-not $reacted.Count) { Add-Line 'None.' }
+        foreach ($f in $reacted) {
+            Add-Sub $f.Agent.Label
+            Add-Line "What a reaction usually means: $($Categories[$f.Agent.Cat].React)"
+        }
+        Add-Section 'KNOWN AGENTS'
+        if (-not $found.Count) { Add-Line 'None of the known products was found.' }
+        Add-AgentDetails $found
+
+        Add-Section 'LIMITS'
+        Add-Line '- A reaction shows that a process did extra work during the transfer. It does not show what it read.'
+        Add-Line '- Quiet does not prove the transfer went unseen: kernel drivers, work done later in batches and'
+        Add-Line '  inspection in the cloud or on the network leave no trace in these counters.'
+        Add-Line '- The loopback transfer never leaves this PC. Only the peer transfer shows a local-network transfer.'
+        Add-Line '- "Typically" describes the kind of product, not how it is set up on this PC.'
+        $complete = $true
+
+        # Screen summary
+        Say ''
+        Write-Host ('  {0,-36} {1,-10} {2,-10} {3,-10}' -f 'Agent', 'Loopback', 'Peer', 'Internet') -ForegroundColor Gray
+        $colour = @{ 'reacted' = 'Yellow'; 'unclear' = 'Gray'; 'quiet' = 'Green'; '-' = 'DarkGray' }
+        foreach ($g in @($agentLabels) + @($others)) {
+            $name = if ($g.Length -gt 36) { $g.Substring(0, 36) } else { $g }
+            Write-Host ('  {0,-36}' -f $name) -ForegroundColor $(if ($agentLabels -contains $g) { 'Cyan' } else { 'DarkGray' }) -NoNewline
+            foreach ($k in $keys) {
+                $v = & $cell $k $g
+                Write-Host (' {0,-10}' -f $v) -ForegroundColor $colour[$v] -NoNewline
+            }
+            Write-Host ''
+        }
+        if (-not ($agentLabels.Count + $others.Count)) { Say '  No known agent has a running process and no other process reacted.' 'Green' }
+        if ($noProc.Count) { Say ("  Not measurable (no process): {0}" -f ($noProc -join ', ')) 'DarkGray' }
+        Say ''
+        foreach ($fl in $script:Flags) { Say "  !! $fl" 'Yellow' }
+        Say '  Reacted = extra work during the transfer. It does not show what was read.' 'Gray'
+    } catch {
+        Say "  The test stopped: $(Get-ErrorText $_)" 'Red'
+        Add-Flag "The test stopped early: $(Get-ErrorText $_)"
+    } finally {
+        $script:Progress = $null
+        Remove-Item -LiteralPath $testDir -Recurse -Force -ErrorAction SilentlyContinue
+        Add-Line ''
+        if (-not $complete) { Add-Line 'INCOMPLETE: the test did not finish.' }
+        Add-Line 'END OF REPORT'
+        $saved = Save-Report 'Test' 'No agent reacted.'
+        Say ''
+        if ($saved) {
+            Say '  Report saved:' 'Green'
+            Say "    $saved" 'White'
+        } else {
+            Say '  Could not save the report file.' 'Red'
+        }
+    }
+}
+# Asks first, then runs the test here (admin) or hands it to an elevated window
+function Start-FullTest([switch]$Confirmed) {
+    $set = Get-Settings
+    if (-not $Confirmed) {
+        Show-TestPlan $set
+        if (-not (Read-Confirm 'Run the full test?')) { Say '  Cancelled.' 'Yellow'; return }
+        Say ''
+    }
+    if (Test-Admin) { Invoke-FullTest $set; return }
+    # The marker carries the yes to the elevated window; it is removed again when that window does not open
+    try {
+        New-Item -ItemType Directory -Path $ToolDir -Force -ErrorAction Stop | Out-Null
+        Set-Content -LiteralPath $MarkerFile -Value '1' -Encoding ASCII -ErrorAction Stop
+    } catch {}
+    Start-Elevated $ScriptUrl
     Remove-Item -LiteralPath $MarkerFile -Force -ErrorAction SilentlyContinue
-    Clear-Host
-    Write-Banner 'AGENT PROFILER > Full Test'
-    Invoke-FullTest
-    return
+}
+
+# =============================================================================
+#  MENU
+# =============================================================================
+# A fresh marker in an admin window: the full test was confirmed in the window that opened this one
+$pending = ''
+if (Test-Path -LiteralPath $MarkerFile -ErrorAction SilentlyContinue) {
+    try {
+        $age = ((Get-Date) - (Get-Item -LiteralPath $MarkerFile -ErrorAction Stop).LastWriteTime).TotalMinutes
+        if ((Test-Admin) -and $age -ge 0 -and $age -lt 5) { $pending = '2' }
+    } catch {}
+    Remove-Item -LiteralPath $MarkerFile -Force -ErrorAction SilentlyContinue
 }
 $last = ''
 $labels = @{ '1' = 'Scan'; '2' = 'Full Test' }
 while ($true) {
-    Write-Banner 'AGENT PROFILER'
-    Say "  Version $Version" 'Gray'
-    Write-Host ''
-    Write-Option '1' 'Scan'
-    Write-Option '2' 'Full Test'
-    Write-Option '3' 'Settings'
-    Write-Option '0' 'Exit'
-    Write-Host ''
-    $choice = Read-MenuKey 'Choose 0-3' '0123' $last
+    $confirmed = [bool]$pending
+    if ($pending) {
+        $choice = $pending; $pending = ''
+    } else {
+        Clear-Host
+        Write-Banner 'AGENT PROFILER'
+        Say "  Version $Version" 'Gray'
+        Write-Host ''
+        Write-Option '1' 'Scan'
+        Write-Option '2' 'Full Test'
+        Write-Option '3' 'Settings'
+        Write-Option '0' 'Exit'
+        Write-Host ''
+        $choice = Read-MenuKey 'Choose 0-3' '0123' $last
+    }
     if ($choice -eq '0') { break }
     if ($choice -eq '3') {
-        if (@(Show-ShortcutSettings 'AGENT PROFILER') -contains 'quit') { break }
-        Clear-Host
+        if (@(Show-Settings) -contains 'quit') { break }
         continue
     }
     $last = $choice
-    # Full test needs admin: relaunch elevated (that window auto-runs the test), then close this one
-    if ($choice -eq '2' -and -not (Test-Admin)) {
-        Clear-Host
-        Write-Banner 'AGENT PROFILER > Full Test'
-        Say "  The full test needs administrator rights and makes real file transfers," 'Yellow'
-        Say "  including a test upload to the internet. Opening an elevated window..." 'Yellow'
-        New-Item -ItemType Directory -Path $ToolDir -Force | Out-Null
-        Set-Content -LiteralPath $MarkerFile -Value '1' -Encoding ASCII
-        Start-Elevated $ScriptUrl -NoExit
-        return
-    }
-    do {
-        $again = $false
+    $exit = $false
+    while ($true) {
         Clear-Host
         Write-Banner "AGENT PROFILER > $($labels[$choice])"
-        if ($choice -eq '1') { Invoke-Scan } else { Invoke-FullTest }
+        if ($choice -eq '1') { Invoke-Scan } else { Start-FullTest -Confirmed:$confirmed }
+        $confirmed = $false
         $next = Read-Footer -Again $labels[$choice]
-        if ($next -eq '0') { return }
-        if ($next -eq '1') { $again = $true }
-    } while ($again)
-    Clear-Host
+        if ($next -eq '0') { $exit = $true }
+        if ($next -ne '1') { break }
+    }
+    if ($exit) { break }
 }
