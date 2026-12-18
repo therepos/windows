@@ -3,6 +3,7 @@
 # =============================================================================
 # Usage:
 #   1 = Lag check   3-5 minutes; opens a few windows, leave the PC alone until it finishes
+#                   Screen: what slows the PC in plain words and the fix for each; details go to the report
 #   2 = Settings    'lagcheck' shortcut (runs a local copy in %LOCALAPPDATA%\lagcheck)
 #   0 = Exit
 #
@@ -12,7 +13,7 @@
 # =============================================================================
 
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/lagcheck.ps1'
-$Version   = '2026.12.18'
+$Version   = '2026.12.18.2'
 
 # >>> elevate
 function Test-Admin {
@@ -194,6 +195,87 @@ function Get-DownloadsFolder {
 }
 # <<< downloads
 
+# >>> progress
+$script:Progress = $null
+function Get-ConsoleWidth { try { [Math]::Max(40, [Console]::WindowWidth - 1) } catch { 79 } }
+function Format-Elapsed([TimeSpan]$Elapsed) { '{0}:{1:00}' -f [int][Math]::Floor($Elapsed.TotalMinutes), $Elapsed.Seconds }
+function Write-LiveLine([int]$Frame, [TimeSpan]$Elapsed) {
+    $spin = ('|', '/', '-', '\')[$Frame % 4]
+    $used = 2
+    Write-Host "`r  " -NoNewline
+    if ($script:Progress -and $script:Progress.Total) {
+        $width = 30
+        $done  = [int][Math]::Floor(($script:Progress.Index - 1) * $width / [Math]::Max(1, $script:Progress.Total))
+        Write-Host ([string][char]0x2588 * $done) -ForegroundColor Cyan -NoNewline
+        Write-Host ([string][char]0x2591 * ($width - $done)) -ForegroundColor DarkGray -NoNewline
+        $tail = '  {0} of {1}   {2}  {3}' -f $script:Progress.Index, $script:Progress.Total, $spin, (Format-Elapsed $Elapsed)
+        $used += $width
+    } else {
+        $tail = '{0}  {1}' -f $spin, (Format-Elapsed $Elapsed)
+    }
+    Write-Host ($tail + (' ' * [Math]::Max(0, (Get-ConsoleWidth) - $used - $tail.Length))) -NoNewline
+}
+function Clear-LiveLine { Write-Host ("`r" + (' ' * (Get-ConsoleWidth)) + "`r") -NoNewline }
+# Waits until $IsDone returns true, showing the live line meanwhile
+function Wait-WithSpinner([scriptblock]$IsDone) {
+    $live = -not $script:ProgressHidden
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $n = 0
+    try {
+        while (-not (& $IsDone)) {
+            if ($live) { Write-LiveLine $n $sw.Elapsed }
+            $n++
+            Start-Sleep -Milliseconds 250
+        }
+    } finally {
+        if ($live) { Clear-LiveLine }
+    }
+}
+# "[ OK ] <label>  m:ss" or "[FAIL] <label>  m:ss"
+function Write-StepResult([bool]$Ok, [string]$Label, [TimeSpan]$Elapsed) {
+    if ($script:ProgressHidden) { return }
+    if ($Ok) { Write-Host '  [ OK ]' -ForegroundColor Green -NoNewline } else { Write-Host '  [FAIL]' -ForegroundColor Red -NoNewline }
+    Write-Host " $Label  " -ForegroundColor White -NoNewline
+    Write-Host (Format-Elapsed $Elapsed) -ForegroundColor DarkGray
+}
+# Runs a program as one step: its label and the live line while it runs, its output appended to
+# $LogPath, then the step result; on failure its last lines and the log path. True when it exits 0.
+function Invoke-Step([string]$Label, [string]$FilePath, [string[]]$ArgumentList, [string]$LogPath) {
+    $out = [IO.Path]::GetTempFileName()
+    $err = [IO.Path]::GetTempFileName()
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $code = $null; $msg = ''
+    if (-not $script:ProgressHidden) { Write-Host "  $Label" -ForegroundColor White }
+    try {
+        $p = Start-Process -FilePath $FilePath -ArgumentList $ArgumentList -WindowStyle Hidden -PassThru `
+            -RedirectStandardOutput $out -RedirectStandardError $err -ErrorAction Stop
+        $null = $p.Handle      # keeps the exit code readable after it ends
+        Wait-WithSpinner ({ $p.HasExited }.GetNewClosure())
+        $p.WaitForExit()
+        $code = $p.ExitCode
+    } catch { $msg = $_.Exception.Message }
+    $sw.Stop()
+    $lines = @(Get-Content -LiteralPath $out, $err -ErrorAction SilentlyContinue | Where-Object { "$_".Trim() })
+    if ($msg) { $lines += $msg }
+    Remove-Item -LiteralPath $out, $err -Force -ErrorAction SilentlyContinue
+    try {
+        New-Item -ItemType Directory -Path (Split-Path -Path $LogPath -Parent) -Force | Out-Null
+        Add-Content -LiteralPath $LogPath -Value (@("==== $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  $Label") + $lines)
+    } catch {}
+    $ok = ($code -eq 0)
+    if (-not $script:ProgressHidden) {
+        # Replace the label line with the result
+        try { [Console]::SetCursorPosition(0, [Console]::CursorTop - 1); Clear-LiveLine } catch {}
+        Write-StepResult $ok $Label $sw.Elapsed
+        if (-not $ok) {
+            $lines | Select-Object -Last 10 | ForEach-Object { Write-Host "         $_" -ForegroundColor Gray }
+            Write-Host "  Full log: $LogPath" -ForegroundColor Gray
+        }
+    }
+    return $ok
+}
+# <<< progress
+
 # >>> report
 # Model as one word for file names: spaces -> dashes, characters Windows forbids removed
 function ConvertTo-OneWord([string]$s) {
@@ -291,8 +373,11 @@ function Get-Battery {
     }
     $global:Bat
 }
-# Findings made while sections run; they replace the [[CHECKS]] line
-function Add-Flag([string]$text) { if (-not $Flags.Contains($text)) { [void]$Flags.Add($text) } }
+# Findings made while sections run; they replace the [[CHECKS]] line. $Key and $Detail (optional) let the
+# script group findings for its own screen result: $script:ReportFindings holds "key<tab>detail" per flag
+function Add-Flag([string]$text, [string]$Key = '', [string]$Detail = '') {
+    if (-not $Flags.Contains($text)) { [void]$Flags.Add($text); [void]$Findings.Add("$Key`t$Detail") }
+}
 '@
 
 function Save-Report { if ($script:OutPath) { [IO.File]::WriteAllLines($script:OutPath, [string[]]$script:Out) } }
@@ -318,14 +403,25 @@ function Get-SectionRunspace([hashtable]$Vars) {
 function Invoke-Collect([string]$Label, [scriptblock]$Body, [hashtable]$Vars, [int]$Timeout) {
     $script:Out.Add('')
     $script:Out.Add("========== $Label ==========")
-    Write-Host "  [....] $Label" -NoNewline -ForegroundColor DarkGray
+    $quiet = [bool]$script:ReportQuiet
+    if (-not $quiet) { Write-Host "  [....] $Label" -NoNewline -ForegroundColor DarkGray }
     $ps = [PowerShell]::Create()
     $ps.Runspace = Get-SectionRunspace $Vars
     [void]$ps.AddScript("& {`n$Body`n} | Out-String -Width 220")
     $state = 'ok'
     $text = ''
     $h = $ps.BeginInvoke()
-    if ($h.AsyncWaitHandle.WaitOne($Timeout * 1000)) {
+    if ($quiet) {
+        # One live line for the whole run instead of a line per section
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        $n = 0
+        while (-not $h.IsCompleted -and $sw.Elapsed.TotalSeconds -lt $Timeout) {
+            Write-LiveLine $n $script:ReportClock.Elapsed
+            $n++
+            [void]$h.AsyncWaitHandle.WaitOne(250)
+        }
+    }
+    if ($h.AsyncWaitHandle.WaitOne($(if ($quiet) { 0 } else { $Timeout * 1000 }))) {
         try { $text = (@($ps.EndInvoke($h)) | ForEach-Object { "$_" }) -join "`n" } catch { $state = 'failed' }
         $ps.Dispose()
     } else {
@@ -342,16 +438,16 @@ function Invoke-Collect([string]$Label, [scriptblock]$Body, [hashtable]$Vars, [i
     while ($lines.Count -and -not $lines[$lines.Count - 1]) { $lines.RemoveAt($lines.Count - 1) }
     if (-not $lines.Count -and $state -eq 'ok') { $lines.Add('(none)') }
     $script:Out.AddRange($lines)
-    Write-Host "`r" -NoNewline
+    if (-not $quiet) { Write-Host "`r" -NoNewline }
     switch ($state) {
-        'ok'      { Say "  [ OK ] $Label" 'Green' }
+        'ok'      { if (-not $quiet) { Say "  [ OK ] $Label" 'Green' } }
         'timeout' {
             $script:Out.Add("(timed out after ${Timeout}s - skipped)")
-            Say "  [WARN] $Label - timed out after ${Timeout}s" 'Yellow'
+            if ($quiet) { [void]$script:ReportSkipped.Add($Label) } else { Say "  [WARN] $Label - timed out after ${Timeout}s" 'Yellow' }
         }
         default   {
             $script:Out.Add('(unavailable or command failed)')
-            Say "  [WARN] $Label - unavailable, skipped" 'Yellow'
+            if ($quiet) { [void]$script:ReportSkipped.Add($Label) } else { Say "  [WARN] $Label - unavailable, skipped" 'Yellow' }
         }
     }
     Save-Report
@@ -359,19 +455,34 @@ function Invoke-Collect([string]$Label, [scriptblock]$Body, [hashtable]$Vars, [i
 
 # $Sections: label, scriptblock, label, scriptblock, ...
 # A '[[CHECKS]]' line in the output is replaced by the issues sections add with Add-Flag
+# -Quiet (needs the progress block): one live line while it runs and nothing after it; the script shows its own
+# result from $script:ReportFlags, $script:ReportFindings and $script:ReportSkipped (sections that did not finish)
 function Write-Report([string]$Path, [string]$Title, [string]$Subject, [string]$Hint, [string]$Privacy,
-                      [hashtable]$Vars, [object[]]$Sections, [int]$Timeout = 90) {
+                      [hashtable]$Vars, [object[]]$Sections, [int]$Timeout = 90, [switch]$Quiet) {
     $script:Out.Clear()
     $script:OutPath = $Path
     $flags = New-Object System.Collections.Generic.List[string]
+    $findings = New-Object System.Collections.Generic.List[string]
     $Vars['Flags'] = $flags
+    $Vars['Findings'] = $findings
+    $script:ReportFlags = $flags
+    $script:ReportFindings = $findings
+    $script:ReportSkipped = New-Object System.Collections.Generic.List[string]
+    $script:ReportQuiet = [bool]$Quiet
+    $script:ReportClock = [Diagnostics.Stopwatch]::StartNew()
     $script:Out.Add("==================== $Title REPORT: $(Get-Date -Format 'yyyy-MM-dd HH:mm') ====================")
     $script:Out.Add($Subject)
     Save-Report
-    Say ""
-    Say "  [INFO] Writing $($Title.ToLower()) report to: $Path" 'Cyan'
-    Say "  [INFO] $Hint" 'Cyan'
-    for ($i = 0; $i -lt $Sections.Count; $i += 2) { Invoke-Collect $Sections[$i] $Sections[$i + 1] $Vars $Timeout }
+    if (-not $Quiet) {
+        Say ""
+        Say "  [INFO] Writing $($Title.ToLower()) report to: $Path" 'Cyan'
+        Say "  [INFO] $Hint" 'Cyan'
+    }
+    for ($i = 0; $i -lt $Sections.Count; $i += 2) {
+        if ($Quiet) { $script:Progress = @{ Index = [int]($i / 2) + 1; Total = [int]($Sections.Count / 2) } }
+        Invoke-Collect $Sections[$i] $Sections[$i + 1] $Vars $Timeout
+    }
+    if ($Quiet) { Clear-LiveLine; $script:Progress = $null }
     $at = $script:Out.IndexOf('[[CHECKS]]')
     if ($at -ge 0) {
         $script:Out.RemoveAt($at)
@@ -381,6 +492,7 @@ function Write-Report([string]$Path, [string]$Title, [string]$Subject, [string]$
     $script:Out.Add('')
     $script:Out.Add('==================== END OF REPORT ====================')
     Save-Report
+    if ($Quiet) { return }
     Say "  [ OK ] Report complete: $Path" 'Green'
     if ($at -ge 0) {
         if ($flags.Count) { Say "  [WARN] $($flags.Count) issue(s) flagged - listed at the top of the report" 'Yellow' }
@@ -518,8 +630,8 @@ $LagSections = @(
         CPU_LoadNow   = "$($cpu.LoadPercentage) %"
         RAM_GB        = [math]::Round($cs.TotalPhysicalMemory / 1GB, 1)
     } | Format-List)
-    if ($uptime.TotalDays -gt 7) { Add-Flag "PC has not been restarted for $([math]::Round($uptime.TotalDays)) days (uptime). Try Restart, not Shut down." }
-    if ($cs.TotalPhysicalMemory -lt 7.5GB) { Add-Flag "Only $([math]::Round($cs.TotalPhysicalMemory / 1GB, 1)) GB RAM installed." }
+    if ($uptime.TotalDays -gt 7) { Add-Flag "PC has not been restarted for $([math]::Round($uptime.TotalDays)) days (uptime). Try Restart, not Shut down." 'restart' "$([math]::Round($uptime.TotalDays)) days without one" }
+    if ($cs.TotalPhysicalMemory -lt 7.5GB) { Add-Flag "Only $([math]::Round($cs.TotalPhysicalMemory / 1GB, 1)) GB RAM installed." 'lowram' "$([math]::Round($cs.TotalPhysicalMemory / 1GB)) GB" }
 
     $fast = Get-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' 'HiberbootEnabled'
     "Fast startup (HiberbootEnabled): $(if ($null -eq $fast) { '(not set)' } else { $fast })"
@@ -527,7 +639,7 @@ $LagSections = @(
     $boots = Get-Events @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Boot'; Id = 27 } 6
     OrNone ($boots | Select-Object TimeCreated, @{n = 'Message'; e = { Short $_.Message 120 } } | Format-Table -AutoSize)
     if ($fast -eq 1 -and $boots -and -not ($boots | Where-Object { $_.Message -match '0x0\b' })) {
-        Add-Flag "No full restart in the last $($boots.Count) boots (fast startup only). A real Restart clears the kernel session."
+        Add-Flag "No full restart in the last $($boots.Count) boots (fast startup only). A real Restart clears the kernel session." 'restart' 'Shut down does not count as one'
     }
 },
 
@@ -551,9 +663,9 @@ $LagSections = @(
     OrNone (Get-CimInstance Win32_PageFileUsage | Select-Object Name, AllocatedBaseSize, CurrentUsage, PeakUsage | Format-Table -AutoSize)
     $mc = Get-Process 'Memory Compression' -ErrorAction SilentlyContinue
     if ($mc) { "Memory Compression process: $([math]::Round($mc.WorkingSet64 / 1MB)) MB" }
-    if ($usedPct -ge 85) { Add-Flag "RAM is $usedPct % in use. The PC is short of memory (see top processes)." }
+    if ($usedPct -ge 85) { Add-Flag "RAM is $usedPct % in use. The PC is short of memory (see top processes)." 'memory' "$usedPct % in use" }
     $commitPct = ($os.TotalVirtualMemorySize - $os.FreeVirtualMemory) / $os.TotalVirtualMemorySize * 100
-    if ($commitPct -ge 90) { Add-Flag "Commit charge is $([math]::Round($commitPct)) % of the limit. Page file nearly exhausted." }
+    if ($commitPct -ge 90) { Add-Flag "Commit charge is $([math]::Round($commitPct)) % of the limit. Page file nearly exhausted." 'memory' }
     if (($cs.TotalPhysicalMemory / 1MB - $totalMB) -gt 1024) { Add-Flag "$([math]::Round(($cs.TotalPhysicalMemory / 1MB) - $totalMB)) MB of RAM is hardware reserved (BIOS / iGPU)." }
 },
 
@@ -575,7 +687,7 @@ $LagSections = @(
     if ($tz) {
         OrNone ($tz | Select-Object InstanceName, @{n = 'TempC'; e = { [math]::Round($_.CurrentTemperature / 10 - 273.15, 1) }} | Format-Table -AutoSize)
         $hot = $tz | Where-Object { ($_.CurrentTemperature / 10 - 273.15) -ge 90 }
-        if ($hot) { Add-Flag "A thermal zone reports $([math]::Round($hot[0].CurrentTemperature / 10 - 273.15)) C. Possible overheating / throttling." }
+        if ($hot) { Add-Flag "A thermal zone reports $([math]::Round($hot[0].CurrentTemperature / 10 - 273.15)) C. Possible overheating / throttling." 'slowcpu' "$([math]::Round($hot[0].CurrentTemperature / 10 - 273.15)) C inside" }
     } else { '(not exposed by this firmware)' }
     if ($cpu.CurrentClockSpeed -and $cpu.MaxClockSpeed -and $cpu.CurrentClockSpeed -lt ($cpu.MaxClockSpeed * 0.5)) {
         Add-Flag "CPU reports $($cpu.CurrentClockSpeed) MHz of $($cpu.MaxClockSpeed) MHz max right now (possible throttling or power saving)."
@@ -610,21 +722,21 @@ $LagSections = @(
         $r = $rows | Where-Object { $_.Counter.ToLower() -eq $loc } | Select-Object -First 1
         if ($r) { $r.Avg } else { $null }
     }
-    $v = & $avg '\Processor(_Total)\% Processor Time';           if ($v -ge 50) { Add-Flag "CPU averaged $([math]::Round($v)) % while idle. Something is burning CPU (see top processes)." }
+    $v = & $avg '\Processor(_Total)\% Processor Time';           if ($v -ge 50) { Add-Flag "CPU averaged $([math]::Round($v)) % while idle. Something is burning CPU (see top processes)." 'cpu' }
     $i = & $avg '\Processor(_Total)\% Interrupt Time'; $d = & $avg '\Processor(_Total)\% DPC Time'
-    if (($i + $d) -ge 8) { Add-Flag "Interrupt + DPC time is $([math]::Round($i + $d, 1)) %. A driver (GPU, network, storage, audio) is misbehaving." }
-    $v = & $avg '\Processor Information(_Total)\% Processor Performance'; if ($null -ne $v -and $v -lt 60) { Add-Flag "CPU running at $([math]::Round($v)) % of its base speed (power saving or thermal throttling)." }
-    $v = & $avg '\Memory\Available MBytes';                      if ($null -ne $v -and $v -lt 1024) { Add-Flag "Only $([math]::Round($v)) MB of RAM available." }
-    $v = & $avg '\Memory\Pages Input/sec';                       if ($v -ge 50) { Add-Flag "Hard page faults $([math]::Round($v))/s while idle: Windows is swapping to disk (RAM shortage)." }
-    $v = & $avg '\PhysicalDisk(_Total)\Avg. Disk sec/Read';      if ($v -ge 0.02) { Add-Flag "Disk read latency averages $([math]::Round($v * 1000)) ms (healthy SSD: under 1 ms, HDD: under 15 ms)." }
-    $v = & $avg '\PhysicalDisk(_Total)\Avg. Disk sec/Write';     if ($v -ge 0.03) { Add-Flag "Disk write latency averages $([math]::Round($v * 1000)) ms." }
-    $v = & $avg '\PhysicalDisk(_Total)\Avg. Disk Queue Length';  if ($v -ge 2) { Add-Flag "Disk queue length averages $([math]::Round($v, 1)) while idle: the disk is the bottleneck." }
-    $v = & $avg '\PhysicalDisk(_Total)\% Idle Time';             if ($null -ne $v -and $v -lt 50) { Add-Flag "Disk is busy $([math]::Round(100 - $v)) % of the time while idle." }
-    $v = & $avg '\Memory\Pool Nonpaged Bytes';                   if ($v -ge 1.5GB) { Add-Flag "Nonpaged pool is $([math]::Round($v / 1GB, 1)) GB: kernel memory leak (KERNEL POOL names the holder)." }
-    $v = & $avg '\Memory\Pool Paged Bytes';                      if ($v -ge 4GB) { Add-Flag "Paged pool is $([math]::Round($v / 1GB, 1)) GB: kernel memory leak (KERNEL POOL names the holder)." }
+    if (($i + $d) -ge 8) { Add-Flag "Interrupt + DPC time is $([math]::Round($i + $d, 1)) %. A driver (GPU, network, storage, audio) is misbehaving." 'driver' }
+    $v = & $avg '\Processor Information(_Total)\% Processor Performance'; if ($null -ne $v -and $v -lt 60) { Add-Flag "CPU running at $([math]::Round($v)) % of its base speed (power saving or thermal throttling)." 'slowcpu' }
+    $v = & $avg '\Memory\Available MBytes';                      if ($null -ne $v -and $v -lt 1024) { Add-Flag "Only $([math]::Round($v)) MB of RAM available." 'memory' "only $([math]::Round($v)) MB free" }
+    $v = & $avg '\Memory\Pages Input/sec';                       if ($v -ge 50) { Add-Flag "Hard page faults $([math]::Round($v))/s while idle: Windows is swapping to disk (RAM shortage)." 'memory' }
+    $v = & $avg '\PhysicalDisk(_Total)\Avg. Disk sec/Read';      if ($v -ge 0.02) { Add-Flag "Disk read latency averages $([math]::Round($v * 1000)) ms (healthy SSD: under 1 ms, HDD: under 15 ms)." 'disk' }
+    $v = & $avg '\PhysicalDisk(_Total)\Avg. Disk sec/Write';     if ($v -ge 0.03) { Add-Flag "Disk write latency averages $([math]::Round($v * 1000)) ms." 'disk' }
+    $v = & $avg '\PhysicalDisk(_Total)\Avg. Disk Queue Length';  if ($v -ge 2) { Add-Flag "Disk queue length averages $([math]::Round($v, 1)) while idle: the disk is the bottleneck." 'disk' }
+    $v = & $avg '\PhysicalDisk(_Total)\% Idle Time';             if ($null -ne $v -and $v -lt 50) { Add-Flag "Disk is busy $([math]::Round(100 - $v)) % of the time while idle." 'disk' "busy $([math]::Round(100 - $v)) % of the time" }
+    $v = & $avg '\Memory\Pool Nonpaged Bytes';                   if ($v -ge 1.5GB) { Add-Flag "Nonpaged pool is $([math]::Round($v / 1GB, 1)) GB: kernel memory leak (KERNEL POOL names the holder)." 'leak' }
+    $v = & $avg '\Memory\Pool Paged Bytes';                      if ($v -ge 4GB) { Add-Flag "Paged pool is $([math]::Round($v / 1GB, 1)) GB: kernel memory leak (KERNEL POOL names the holder)." 'leak' }
     $v = & $avg '\Process(_Total)\Handle Count'; $pc = @(Get-Process).Count
     # Busy managed PCs run 400+ processes at ~500 handles each; only a high average points at a leak
-    if ($v -ge 150000 -and $pc -and ($v / $pc) -ge 1000) { Add-Flag "$([math]::Round($v)) handles open system-wide ($([math]::Round($v / $pc)) per process): a process is leaking handles." }
+    if ($v -ge 150000 -and $pc -and ($v / $pc) -ge 1000) { Add-Flag "$([math]::Round($v)) handles open system-wide ($([math]::Round($v / $pc)) per process): a process is leaking handles." 'leak' }
 },
 
 'KERNEL POOL (TOP TAGS)', {
@@ -683,10 +795,10 @@ $LagSections = @(
     $limit = [Math]::Max(1024, $cs.TotalPhysicalMemory / 1MB * 0.05)
     $reg = ($top | Where-Object { $_.Tag -clike 'CM*' } | Measure-Object TotalMB -Sum).Sum
     if ($reg -ge $limit) {
-        Add-Flag "Windows registry holds $([math]::Round($reg / 1024, 1)) GB of kernel memory (pool tags CM..): a program never releases its registry notifications (often a security or sync agent). Restart (not Shut down) clears it; if it returns, IT must trace the program."
+        Add-Flag "Windows registry holds $([math]::Round($reg / 1024, 1)) GB of kernel memory (pool tags CM..): a program never releases its registry notifications (often a security or sync agent). Restart (not Shut down) clears it; if it returns, IT must trace the program." 'leak' "Windows registry, $([math]::Round($reg / 1024, 1)) GB"
     }
     foreach ($t in $top | Where-Object { $_.TotalMB -ge $limit -and $_.Tag -cnotlike 'CM*' }) {
-        Add-Flag "Kernel pool tag '$($t.Tag)' holds $([math]::Round($t.TotalMB / 1024, 1)) GB ($($t.Holder)): kernel memory leak. Restart (not Shut down) clears it; if it returns, update or remove that driver."
+        Add-Flag "Kernel pool tag '$($t.Tag)' holds $([math]::Round($t.TotalMB / 1024, 1)) GB ($($t.Holder)): kernel memory leak. Restart (not Shut down) clears it; if it returns, update or remove that driver." 'leak' "$($t.Holder -replace '^driver\? ', ''), $([math]::Round($t.TotalMB / 1024, 1)) GB"
     }
 },
 
@@ -723,19 +835,19 @@ $LagSections = @(
     Sub "Shell, search and system processes"
     $shellNames = '^(explorer|dwm|SearchIndexer|SearchHost|SearchApp|SearchUI|SearchProtocolHost|SearchFilterHost|StartMenuExperienceHost|ShellExperienceHost|RuntimeBroker|TextInputHost|msedgewebview2|WidgetService|Widgets|MsMpEng|NisSrv|sihost|ctfmon|OneDrive|Teams|ms-teams|csrss|lsass|System|Memory Compression|audiodg|WmiPrvSE|MoUsoCoreWorker|TiWorker|TrustedInstaller|CompatTelRunner|backgroundTaskHost|PhoneExperienceHost|CrossDeviceService|Cortana|fontdrvhost|spoolsv|SgrmBroker|SecurityHealthService|smartscreen)$'
     OrNone ($rows | Where-Object { $_.Name -match $shellNames } | Sort-Object Name | Format-Table -AutoSize)
-    if ($isWin11 -and -not ($rows | Where-Object Name -eq 'SearchHost')) { Add-Flag "SearchHost.exe (Windows 11 Start search UI) is not loaded right now; it normally stays resident. It may have crashed." }
-    if (-not $isWin11 -and -not ($rows | Where-Object Name -eq 'SearchApp')) { Add-Flag "SearchApp.exe (Windows 10 Start search UI) is not loaded right now; it normally stays resident. It may have crashed." }
-    if (-not ($rows | Where-Object Name -eq 'StartMenuExperienceHost')) { Add-Flag "StartMenuExperienceHost.exe (Start menu host) is not loaded right now." }
+    if ($isWin11 -and -not ($rows | Where-Object Name -eq 'SearchHost')) { Add-Flag "SearchHost.exe (Windows 11 Start search UI) is not loaded right now; it normally stays resident. It may have crashed." 'search' 'Start search is not running' }
+    if (-not $isWin11 -and -not ($rows | Where-Object Name -eq 'SearchApp')) { Add-Flag "SearchApp.exe (Windows 10 Start search UI) is not loaded right now; it normally stays resident. It may have crashed." 'search' 'Start search is not running' }
+    if (-not ($rows | Where-Object Name -eq 'StartMenuExperienceHost')) { Add-Flag "StartMenuExperienceHost.exe (Start menu host) is not loaded right now." 'desktop' 'the Start menu is not running' }
     $ex = $rows | Where-Object Name -eq 'explorer'
     if ($ex) {
-        if (($ex | Measure-Object Handles -Sum).Sum -ge 6000) { Add-Flag "explorer.exe holds $(($ex | Measure-Object Handles -Sum).Sum) handles (leak, often a shell extension)." }
-        if (($ex | Measure-Object WS_MB -Sum).Sum -ge 1000) { Add-Flag "explorer.exe uses $(($ex | Measure-Object WS_MB -Sum).Sum) MB." }
-    } else { Add-Flag "explorer.exe is not running." }
+        if (($ex | Measure-Object Handles -Sum).Sum -ge 6000) { Add-Flag "explorer.exe holds $(($ex | Measure-Object Handles -Sum).Sum) handles (leak, often a shell extension)." 'desktop' }
+        if (($ex | Measure-Object WS_MB -Sum).Sum -ge 1000) { Add-Flag "explorer.exe uses $(($ex | Measure-Object WS_MB -Sum).Sum) MB." 'desktop' }
+    } else { Add-Flag "explorer.exe is not running." 'desktop' 'Explorer is not running' }
     $hog = $rows | Where-Object { $_.'CPU%' -ge 25 } | Sort-Object 'CPU%' -Descending
-    foreach ($h in $hog) { Add-Flag "$($h.Name) (PID $($h.PID), $($h.Company)) used $($h.'CPU%') % CPU during the idle sample." }
+    foreach ($h in $hog) { Add-Flag "$($h.Name) (PID $($h.PID), $($h.Company)) used $($h.'CPU%') % CPU during the idle sample." 'cpu' "$($h.Name)" }
     # Suspended Settings / Store-app frames report not responding while in the background
     $nr = $rows | Where-Object { $_.Responding -eq 'NO' -and $_.Name -notin 'SystemSettings', 'ApplicationFrameHost' }
-    foreach ($n in $nr) { Add-Flag "Window of $($n.Name) (PID $($n.PID)) is NOT RESPONDING right now." }
+    foreach ($n in $nr) { Add-Flag "Window of $($n.Name) (PID $($n.PID)) is NOT RESPONDING right now." 'frozen' "$($n.Name)" }
     Sub "Services inside the busiest svchost processes"
     $svc = Get-CimInstance Win32_Service
     $topSvc = $rows | Where-Object Name -eq 'svchost' | Sort-Object @{e = { $_.'CPU%' }; Descending = $true }, @{e = 'WS_MB'; Descending = $true } | Select-Object -First 6
@@ -763,7 +875,7 @@ $LagSections = @(
         if ($n) {
             $avgMs = [math]::Round($sum / $n, 2)
             ("File open+read ({0}): {1} files, avg {2} ms, max {3} ms" -f $set.Name, $n, $avgMs, [math]::Round($max, 1))
-            if ($avgMs -ge 2) { Add-Flag "Opening small files takes $avgMs ms on average ($($set.Name)). Slow disk or antivirus scanning every file." }
+            if ($avgMs -ge 2) { Add-Flag "Opening small files takes $avgMs ms on average ($($set.Name)). Slow disk or antivirus scanning every file." 'security' }
         } else { "File open test ($($set.Name)): no files read" }
     }
     $ms = Measure-Ms { Get-ChildItem -LiteralPath "$env:windir\System32" -Force }
@@ -773,7 +885,7 @@ $LagSections = @(
 
     $times = foreach ($i in 1..3) { Measure-Ms { Start-Process cmd.exe -ArgumentList '/c exit' -WindowStyle Hidden -Wait } }
     "Start a process (cmd /c exit) x3: $($times -join ' / ') ms  (healthy: under 150 ms; high = security software hooking every start)"
-    if (($times | Measure-Object -Minimum).Minimum -ge 500) { Add-Flag "Starting a trivial process takes $(($times | Measure-Object -Minimum).Minimum) ms. Security / monitoring software is slowing every launch." }
+    if (($times | Measure-Object -Minimum).Minimum -ge 500) { Add-Flag "Starting a trivial process takes $(($times | Measure-Object -Minimum).Minimum) ms. Security / monitoring software is slowing every launch." 'security' "$([math]::Round(($times | Measure-Object -Minimum).Minimum / 1000, 1)) s to start any program" }
 
     $times = foreach ($i in 1..3) {
         $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -784,7 +896,7 @@ $LagSections = @(
         $t
     }
     "Open a small Win32 window (charmap) x3: $($times -join ' / ') ms  (healthy: under 300 ms after the first)"
-    if (($times | Select-Object -Skip 1 | Measure-Object -Minimum).Minimum -ge 1500) { Add-Flag "Opening a simple window takes $(($times | Select-Object -Skip 1 | Measure-Object -Minimum).Minimum) ms even when warm." }
+    if (($times | Select-Object -Skip 1 | Measure-Object -Minimum).Minimum -ge 1500) { Add-Flag "Opening a simple window takes $(($times | Select-Object -Skip 1 | Measure-Object -Minimum).Minimum) ms even when warm." 'desktop' 'windows open slowly' }
 
     try {
         $shell = New-Object -ComObject Shell.Application
@@ -805,8 +917,8 @@ $LagSections = @(
         }
         "Open an Explorer window ($env:SystemDrive\) x2: $($times -join ' / ') ms  (healthy: under 800 ms)"
         $nums = @($times | Where-Object { $_ -is [long] -or $_ -is [int] })
-        if ($times -contains 'timeout') { Add-Flag "An Explorer window did not open within 20 s." }
-        elseif ($nums -and ($nums | Measure-Object -Minimum).Minimum -ge 3000) { Add-Flag "Opening an Explorer window takes $(($nums | Measure-Object -Minimum).Minimum) ms (shell extensions, mapped drives, OneDrive or disk)." }
+        if ($times -contains 'timeout') { Add-Flag "An Explorer window did not open within 20 s." 'desktop' 'a folder window did not open' }
+        elseif ($nums -and ($nums | Measure-Object -Minimum).Minimum -ge 3000) { Add-Flag "Opening an Explorer window takes $(($nums | Measure-Object -Minimum).Minimum) ms (shell extensions, mapped drives, OneDrive or disk)." 'desktop' "folder windows take $([math]::Round(($nums | Measure-Object -Minimum).Minimum / 1000, 1)) s to open" }
     } catch { "Explorer window test failed: $($_.Exception.Message)" }
 
     Sub "Windows Search index query (what Start search uses)"
@@ -831,18 +943,18 @@ $LagSections = @(
             }
             $n = $r.n; $err = $r.err
             ("Query '{0}': {1} ms, {2} rows {3}" -f $q.Name, $ms, $n, $(if ($err) { "ERROR $(Short $err 150)" } else { '' }))
-            if ($ms -ge 2000) { Add-Flag "Search index query '$($q.Name)' took $ms ms (index busy or broken)." }
-            if ($err) { Add-Flag "Search index query '$($q.Name)' failed: $(Short $err 100)" }
-            elseif ($n -eq 0 -and $q.Name -eq 'anything in user profile') { Add-Flag "The search index returns nothing for the user profile: user files are not indexed (index empty or rebuilding)." }
+            if ($ms -ge 2000) { Add-Flag "Search index query '$($q.Name)' took $ms ms (index busy or broken)." 'search' }
+            if ($err) { Add-Flag "Search index query '$($q.Name)' failed: $(Short $err 100)" 'search' }
+            elseif ($n -eq 0 -and $q.Name -eq 'anything in user profile') { Add-Flag "The search index returns nothing for the user profile: user files are not indexed (index empty or rebuilding)." 'search' 'your files are not in the index' }
         }
         $conn.Close()
-    } catch { "Could not open the Windows Search index: $($_.Exception.Message)"; Add-Flag "Windows Search index cannot be opened: $(Short $_.Exception.Message 120)" }
+    } catch { "Could not open the Windows Search index: $($_.Exception.Message)"; Add-Flag "Windows Search index cannot be opened: $(Short $_.Exception.Message 120)" 'search' }
 },
 
 'WINDOWS SEARCH', {
     $ws = Get-CimInstance Win32_Service -Filter "Name='WSearch'"
     "WSearch service: $(if ($ws) { "$($ws.State), start mode $($ws.StartMode)" } else { 'NOT INSTALLED' })"
-    if (-not $ws -or $ws.State -ne 'Running') { Add-Flag "Windows Search service (WSearch) is $(if ($ws) { $ws.State } else { 'missing' }). Start search cannot find files or apps without it." }
+    if (-not $ws -or $ws.State -ne 'Running') { Add-Flag "Windows Search service (WSearch) is $(if ($ws) { $ws.State } else { 'missing' }). Start search cannot find files or apps without it." 'search' 'the search service is off' }
     $wsKey = 'HKLM:\SOFTWARE\Microsoft\Windows Search'
     Show-RegValues $wsKey @('SetupCompletedSuccessfully', 'DataDirectory')
     $enh = Get-RegValue "$wsKey\Gather\Windows\SystemIndex" 'EnableFindMyFiles'
@@ -854,7 +966,7 @@ $LagSections = @(
         Sub "Index files in $dataDir"
         OrNone (Get-ChildItem -LiteralPath (Join-Path $dataDir 'Applications\Windows') -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 10MB -or $_.Name -match '^Windows\.(edb|db)' } | Select-Object Name, @{n = 'MB'; e = { [math]::Round($_.Length / 1MB) }}, LastWriteTime | Format-Table -AutoSize)
         $db = Get-ChildItem -LiteralPath (Join-Path $dataDir 'Applications\Windows') -File -ErrorAction SilentlyContinue | Where-Object Name -match '^Windows\.(edb|db)$'
-        if ($db -and $db.Length -gt 4GB) { Add-Flag "Search index database is $([math]::Round($db.Length / 1GB, 1)) GB. Very large; a rebuild with fewer locations helps." }
+        if ($db -and $db.Length -gt 4GB) { Add-Flag "Search index database is $([math]::Round($db.Length / 1GB, 1)) GB. Very large; a rebuild with fewer locations helps." 'search' }
     }
 
     Sub "Catalog status (from the indexer itself)"
@@ -915,10 +1027,10 @@ $a = 0; $b = 0; $d = 0; $c.NumberOfItemsToIndex([ref]$a, [ref]$b, [ref]$d)
         "Status          : $st = $(if ($st -lt $statusNames.Count) { $statusNames[$st] } else { '?' })   paused reason: $rs = $(if ($rs -lt $reasonNames.Count) { $reasonNames[$rs] } else { '?' })"
         "Items in index  : $($kv['Items'])   waiting to index: $($kv['ToIndex'])   notifications: $($kv['Notifications'])   high priority: $($kv['HighPriority'])"
         "Indexing now    : $($kv['Indexing'])"
-        if ($st -in 2, 3) { Add-Flag "Search index is $($statusNames[$st]) ($($kv['ToIndex']) items queued). Search gives partial results until it finishes." }
-        if ($st -eq 1) { Add-Flag "Search indexer is paused ($($reasonNames[$rs])). Results stay stale." }
-        if ([int]$kv['ToIndex'] -gt 50000) { Add-Flag "$($kv['ToIndex']) items are waiting to be indexed." }
-        if ([int]$kv['Items'] -lt 5000) { Add-Flag "Search index holds only $($kv['Items']) items: it was reset recently or never finished." }
+        if ($st -in 2, 3) { Add-Flag "Search index is $($statusNames[$st]) ($($kv['ToIndex']) items queued). Search gives partial results until it finishes." 'search' 'still building its index' }
+        if ($st -eq 1) { Add-Flag "Search indexer is paused ($($reasonNames[$rs])). Results stay stale." 'search' 'indexing is paused' }
+        if ([int]$kv['ToIndex'] -gt 50000) { Add-Flag "$($kv['ToIndex']) items are waiting to be indexed." 'search' }
+        if ([int]$kv['Items'] -lt 5000) { Add-Flag "Search index holds only $($kv['Items']) items: it was reset recently or never finished." 'search' }
     }
 
     Sub "Web / cloud search settings (affects the Start search box)"
@@ -934,12 +1046,12 @@ $a = 0; $b = 0; $d = 0; $c.NumberOfItemsToIndex([ref]$a, [ref]$b, [ref]$d)
         Get-AppxPackage -Name $n -ErrorAction SilentlyContinue | Select-Object Name, Version, Status, @{n = 'Installed'; e = { $_.InstallLocation -and (Test-Path -LiteralPath $_.InstallLocation) } }
     }
     OrNone ($pk | Format-Table -AutoSize)
-    foreach ($p in $pk) { if ("$($p.Status)" -ne 'Ok') { Add-Flag "App package $($p.Name) status is '$($p.Status)' (Start/search UI package damaged)." } }
+    foreach ($p in $pk) { if ("$($p.Status)" -ne 'Ok') { Add-Flag "App package $($p.Name) status is '$($p.Status)' (Start/search UI package damaged)." 'desktop' } }
 
     Sub "Search events, last 7 days (Application log)"
     $ev = Get-Events @{ LogName = 'Application'; ProviderName = 'Microsoft-Windows-Search', 'Microsoft-Windows-Search-ProfileNotify', 'Microsoft-Windows-Search-Core'; StartTime = (Get-Date).AddDays(-7) } 20
     OrNone ($ev | Select-Object TimeCreated, Id, LevelDisplayName, @{n = 'Message'; e = { Short $_.Message 220 } } | Format-Table -AutoSize -Wrap)
-    if ($ev | Where-Object { $_.Id -in 1006, 3083, 3084, 3105, 7042, 7040 -or $_.Message -match 'corrupt|reset|rebuil' }) { Add-Flag "Search log reports index corruption / reset / rebuild in the last 7 days." }
+    if ($ev | Where-Object { $_.Id -in 1006, 3083, 3084, 3105, 7042, 7040 -or $_.Message -match 'corrupt|reset|rebuil' }) { Add-Flag "Search log reports index corruption / reset / rebuild in the last 7 days." 'search' }
 },
 
 'STORAGE', {
@@ -948,22 +1060,22 @@ $a = 0; $b = 0; $d = 0; $c.NumberOfItemsToIndex([ref]$a, [ref]$b, [ref]$d)
     $sysDiskNo = (Get-Partition -DriveLetter $sysDrive -ErrorAction SilentlyContinue).DiskNumber
     $sysPd = $pds | Where-Object { "$($_.DeviceId)" -eq "$sysDiskNo" } | Select-Object -First 1
     "System drive $sysDrive`: is on disk $sysDiskNo = $($sysPd.FriendlyName) [$($sysPd.MediaType), $($sysPd.BusType)]"
-    if ($sysPd -and $sysPd.MediaType -eq 'HDD') { Add-Flag "Windows runs from a mechanical hard disk (HDD). This alone causes slow windows and search; an SSD is the fix." }
-    if ($sysPd -and $sysPd.BusType -eq 'USB') { Add-Flag "Windows runs from a USB disk." }
-    foreach ($p in $pds) { if ("$($p.HealthStatus)" -ne 'Healthy') { Add-Flag "Disk '$($p.FriendlyName)' health is $($p.HealthStatus)." } }
+    if ($sysPd -and $sysPd.MediaType -eq 'HDD') { Add-Flag "Windows runs from a mechanical hard disk (HDD). This alone causes slow windows and search; an SSD is the fix." 'disk' 'old-style hard disk, not an SSD' }
+    if ($sysPd -and $sysPd.BusType -eq 'USB') { Add-Flag "Windows runs from a USB disk." 'disk' 'Windows runs from a USB disk' }
+    foreach ($p in $pds) { if ("$($p.HealthStatus)" -ne 'Healthy') { Add-Flag "Disk '$($p.FriendlyName)' health is $($p.HealthStatus)." 'diskbad' } }
     Sub "Reliability counters (SMART)"
     $rel = $pds | Get-StorageReliabilityCounter -ErrorAction SilentlyContinue
     OrNone ($rel | Select-Object DeviceId, Temperature, TemperatureMax, Wear, PowerOnHours, ReadErrorsTotal, ReadErrorsUncorrected, WriteErrorsTotal, WriteErrorsUncorrected, ReadLatencyMax, WriteLatencyMax, FlushLatencyMax | Format-Table -AutoSize)
     foreach ($r in $rel) {
-        if ($r.Wear -ge 80) { Add-Flag "SSD wear on disk $($r.DeviceId) is $($r.Wear) %." }
-        if ($r.ReadErrorsUncorrected -gt 0 -or $r.WriteErrorsUncorrected -gt 0) { Add-Flag "Disk $($r.DeviceId) reports uncorrected read/write errors (failing drive)." }
-        if ($r.Temperature -ge 65) { Add-Flag "Disk $($r.DeviceId) is at $($r.Temperature) C." }
+        if ($r.Wear -ge 80) { Add-Flag "SSD wear on disk $($r.DeviceId) is $($r.Wear) %." 'diskbad' "$($r.Wear) % worn" }
+        if ($r.ReadErrorsUncorrected -gt 0 -or $r.WriteErrorsUncorrected -gt 0) { Add-Flag "Disk $($r.DeviceId) reports uncorrected read/write errors (failing drive)." 'diskbad' }
+        if ($r.Temperature -ge 65) { Add-Flag "Disk $($r.DeviceId) is at $($r.Temperature) C." 'disk' 'running hot' }
     }
     Sub "Volumes"
     $vols = Get-Volume | Where-Object DriveLetter
     OrNone ($vols | Select-Object DriveLetter, FileSystemLabel, FileSystem, @{n = 'SizeGB'; e = { [math]::Round($_.Size / 1GB, 1) }}, @{n = 'FreeGB'; e = { [math]::Round($_.SizeRemaining / 1GB, 1) }}, @{n = 'FreePct'; e = { if ($_.Size) { [math]::Round($_.SizeRemaining / $_.Size * 100) } }}, HealthStatus, DriveType | Format-Table -AutoSize)
     $sv = $vols | Where-Object DriveLetter -eq $sysDrive
-    if ($sv -and ($sv.SizeRemaining -lt 15GB -or ($sv.SizeRemaining / $sv.Size) -lt 0.10)) { Add-Flag "$sysDrive`: has only $([math]::Round($sv.SizeRemaining / 1GB, 1)) GB free. Windows needs 15-20 GB free to stay responsive." }
+    if ($sv -and ($sv.SizeRemaining -lt 15GB -or ($sv.SizeRemaining / $sv.Size) -lt 0.10)) { Add-Flag "$sysDrive`: has only $([math]::Round($sv.SizeRemaining / 1GB, 1)) GB free. Windows needs 15-20 GB free to stay responsive." 'diskfull' "$([math]::Round($sv.SizeRemaining / 1GB, 1)) GB free" }
     "TRIM (DisableDeleteNotify, 0 = TRIM on): $((& fsutil behavior query DisableDeleteNotify 2>&1) -join ' | ')"
     Sub "Folder sizes"
     OrNone (@(
@@ -981,9 +1093,9 @@ $a = 0; $b = 0; $d = 0; $c.NumberOfItemsToIndex([ref]$a, [ref]$b, [ref]$d)
         $o = @(& winsat.exe disk $mode.Split(' ') -drive $sysDrive 2>&1 | ForEach-Object { "$_" } | Where-Object { $_ -match 'Disk|Total Run Time|Error|battery|cannot|not supported|remote' })
         OrNone $o
         $m = $o | Where-Object { $_ -match 'Random 16\.0 Read\s+([\d.]+) MB/s' } | Select-Object -First 1
-        if ($m -and $m -match '([\d.]+) MB/s') { $mbs = [double]$matches[1]; if ($mbs -lt 2) { Add-Flag "Random 16 KB read speed is $mbs MB/s (HDD-class). A healthy SSD does 20+ MB/s here." } }
+        if ($m -and $m -match '([\d.]+) MB/s') { $mbs = [double]$matches[1]; if ($mbs -lt 2) { Add-Flag "Random 16 KB read speed is $mbs MB/s (HDD-class). A healthy SSD does 20+ MB/s here." 'disk' } }
         $m = $o | Where-Object { $_ -match 'Sequential 64\.0 Read\s+([\d.]+) MB/s' } | Select-Object -First 1
-        if ($m -and $m -match '([\d.]+) MB/s') { $mbs = [double]$matches[1]; if ($mbs -lt 150) { Add-Flag "Sequential read speed is $mbs MB/s (slow disk, bad cable or SATA mode)." } }
+        if ($m -and $m -match '([\d.]+) MB/s') { $mbs = [double]$matches[1]; if ($mbs -lt 150) { Add-Flag "Sequential read speed is $mbs MB/s (slow disk, bad cable or SATA mode)." 'disk' } }
     }
 },
 
@@ -991,13 +1103,13 @@ $a = 0; $b = 0; $d = 0; $c.NumberOfItemsToIndex([ref]$a, [ref]$b, [ref]$d)
     $gpus = Get-CimInstance Win32_VideoController
     OrNone ($gpus | Select-Object Name, Status, DriverVersion, DriverDate, @{n = 'VRAM_MB'; e = { [math]::Round($_.AdapterRAM / 1MB) }}, CurrentHorizontalResolution, CurrentVerticalResolution, CurrentRefreshRate, VideoProcessor | Format-List)
     foreach ($g in $gpus) {
-        if ($g.Name -match 'Basic Display|Basic Render') { Add-Flag "'$($g.Name)' is active: no real graphics driver installed. Everything on screen is drawn by the CPU." }
-        if ("$($g.Status)" -ne 'OK') { Add-Flag "Graphics adapter '$($g.Name)' status is $($g.Status)." }
+        if ($g.Name -match 'Basic Display|Basic Render') { Add-Flag "'$($g.Name)' is active: no real graphics driver installed. Everything on screen is drawn by the CPU." 'graphics' }
+        if ("$($g.Status)" -ne 'OK') { Add-Flag "Graphics adapter '$($g.Name)' status is $($g.Status)." 'graphics' }
         if ($g.DriverDate -and $g.DriverDate -lt (Get-Date).AddYears(-4)) { "NOTE: driver for $($g.Name) dates from $($g.DriverDate.ToString('yyyy-MM-dd'))." }
     }
     $dwm = $global:ProcRows | Where-Object Name -eq 'dwm'
     if ($dwm) { "Desktop Window Manager: CPU $($dwm.'CPU%') %, $($dwm.WS_MB) MB, $($dwm.Handles) handles" }
-    if ($dwm -and $dwm.WS_MB -ge 800) { Add-Flag "dwm.exe (Desktop Window Manager) uses $($dwm.WS_MB) MB: graphics driver memory leak, restart or update the driver." }
+    if ($dwm -and $dwm.WS_MB -ge 800) { Add-Flag "dwm.exe (Desktop Window Manager) uses $($dwm.WS_MB) MB: graphics driver memory leak, restart or update the driver." 'leak' 'graphics driver' }
     Sub "Settings"
     Show-RegValues 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' @('HwSchMode')
     Show-RegValues 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects' @('VisualFXSetting')
@@ -1020,10 +1132,10 @@ $a = 0; $b = 0; $d = 0; $c.NumberOfItemsToIndex([ref]$a, [ref]$b, [ref]$d)
     OrNone ($av | Select-Object displayName, @{n = 'state'; e = { '0x{0:X6}' -f $_.productState }}, timestamp, pathToSignedProductExe | Format-Table -AutoSize)
     $third = @($av | Where-Object { $_.displayName -notmatch 'Windows Defender|Microsoft Defender' })
     if ($third.Count -ge 1) { "Third-party antivirus: $(($third | ForEach-Object { $_.displayName }) -join ', ')" }
-    if ($third.Count -ge 2 -or ($third.Count -ge 1 -and $mp -and $mp.RealTimeProtectionEnabled)) { Add-Flag "More than one real-time antivirus appears active ($(($av | ForEach-Object { $_.displayName }) -join ', ')). Two scanners double every file access." }
+    if ($third.Count -ge 2 -or ($third.Count -ge 1 -and $mp -and $mp.RealTimeProtectionEnabled)) { Add-Flag "More than one real-time antivirus appears active ($(($av | ForEach-Object { $_.displayName }) -join ', ')). Two scanners double every file access." 'security' 'two antivirus programs at once' }
     OrNone (Get-CimInstance -Namespace root/SecurityCenter2 -ClassName FirewallProduct -ErrorAction SilentlyContinue | Select-Object displayName | Format-Table -AutoSize)
     $msmp = $global:ProcRows | Where-Object Name -eq 'MsMpEng'
-    if ($msmp -and $msmp.'CPU%' -ge 15) { Add-Flag "Defender (MsMpEng) was using $($msmp.'CPU%') % CPU: a scan is running or something keeps triggering scans." }
+    if ($msmp -and $msmp.'CPU%' -ge 15) { Add-Flag "Defender (MsMpEng) was using $($msmp.'CPU%') % CPU: a scan is running or something keeps triggering scans." 'cpu' 'virus scan (Defender)' }
     Sub "Minifilter drivers (every file access passes through these; AV, backup, cloud sync)"
     OrNone (& fltmc.exe filters 2>&1)
     Sub "Virtualization-based security / Memory integrity"
@@ -1053,7 +1165,7 @@ $a = 0; $b = 0; $d = 0; $c.NumberOfItemsToIndex([ref]$a, [ref]$b, [ref]$d)
     OrNone ($su | Sort-Object State, Name | Format-Table -AutoSize)
     $enabledCount = @($su | Where-Object State -eq 'enabled').Count
     "Enabled startup entries: $enabledCount"
-    if ($enabledCount -ge 15) { Add-Flag "$enabledCount programs start with Windows. Each one costs memory and CPU at every logon." }
+    if ($enabledCount -ge 15) { Add-Flag "$enabledCount programs start with Windows. Each one costs memory and CPU at every logon." 'startup' "$enabledCount programs" }
     Sub "Non-Microsoft scheduled tasks that are enabled"
     $tasks = Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskPath -notlike '\Microsoft\*' -and $_.State -ne 'Disabled' }
     OrNone ($tasks | Select-Object TaskName, TaskPath, State, @{n = 'Triggers'; e = { ($_.Triggers | ForEach-Object { $_.CimClass.CimClassName -replace 'MSFT_Task|Trigger', '' }) -join ',' }}, @{n = 'Action'; e = { Short (($_.Actions | ForEach-Object { "$($_.Execute) $($_.Arguments)" }) -join '; ') 100 }} | Format-Table -AutoSize)
@@ -1085,7 +1197,7 @@ $a = 0; $b = 0; $d = 0; $c.NumberOfItemsToIndex([ref]$a, [ref]$b, [ref]$d)
     Sub "Devices with problems"
     # 'Degraded' devices with no error code work normally; code 22 is disabled on purpose
     $bad = @(Get-ProblemDevices | Where-Object ConfigManagerErrorCode -ne 22)
-    if ($bad) { OrNone ($bad | Select-Object Name, PNPClass, @{ n = 'Problem'; e = { $c = [int]$_.ConfigManagerErrorCode; "$c $($DevCodes[$c])" } } | Format-Table -AutoSize); foreach ($b in $bad) { Add-Flag "Device problem: $($b.Name) ($($b.PNPClass)) error code $($b.ConfigManagerErrorCode)." } }
+    if ($bad) { OrNone ($bad | Select-Object Name, PNPClass, @{ n = 'Problem'; e = { $c = [int]$_.ConfigManagerErrorCode; "$c $($DevCodes[$c])" } } | Format-Table -AutoSize); foreach ($b in $bad) { Add-Flag "Device problem: $($b.Name) ($($b.PNPClass)) error code $($b.ConfigManagerErrorCode)." 'driver' "$($b.Name)" } }
     else { 'None.' }
     Sub "Display, storage, network, chipset drivers"
     $drv = Get-CimInstance Win32_PnPSignedDriver | Where-Object { $_.DeviceName -and $_.DeviceClass -in 'DISPLAY', 'NET', 'HDC', 'SCSIADAPTER', 'DISKDRIVE', 'MEDIA', 'BLUETOOTH', 'SYSTEM' }
@@ -1106,9 +1218,9 @@ $a = 0; $b = 0; $d = 0; $c.NumberOfItemsToIndex([ref]$a, [ref]$b, [ref]$d)
     if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') { $pending += 'CBS RebootPending' }
     if (Get-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' 'PendingFileRenameOperations') { $pending += 'PendingFileRenameOperations' }
     "Pending reboot: $(if ($pending) { $pending -join ', ' } else { 'no' })"
-    if ($pending) { Add-Flag "A reboot is pending ($($pending -join ', ')). Restart before judging anything else." }
+    if ($pending) { Add-Flag "A reboot is pending ($($pending -join ', ')). Restart before judging anything else." 'restart' 'updates are waiting for it' }
     $serv = $global:ProcRows | Where-Object { $_.Name -in 'TiWorker', 'TrustedInstaller', 'MoUsoCoreWorker', 'CompatTelRunner', 'wuauclt', 'UsoClient', 'MicrosoftEdgeUpdate', 'OneDriveSetup', 'DismHost' }
-    if ($serv) { OrNone ($serv | Select-Object Name, PID, 'CPU%', WS_MB | Format-Table -AutoSize); if ($serv | Where-Object { $_.'CPU%' -ge 5 }) { Add-Flag "Windows servicing/telemetry ($(($serv | ForEach-Object { $_.Name }) -join ', ')) is busy right now. Updates are installing in the background." } }
+    if ($serv) { OrNone ($serv | Select-Object Name, PID, 'CPU%', WS_MB | Format-Table -AutoSize); if ($serv | Where-Object { $_.'CPU%' -ge 5 }) { Add-Flag "Windows servicing/telemetry ($(($serv | ForEach-Object { $_.Name }) -join ', ')) is busy right now. Updates are installing in the background." 'update' } }
     else { 'No servicing processes running.' }
     Sub "Update services"
     OrNone (Get-CimInstance Win32_Service | Where-Object { $_.Name -in 'wuauserv', 'UsoSvc', 'DoSvc', 'BITS', 'TrustedInstaller', 'WaaSMedicSvc' } | Select-Object Name, State, StartMode | Format-Table -AutoSize)
@@ -1126,12 +1238,12 @@ $a = 0; $b = 0; $d = 0; $c.NumberOfItemsToIndex([ref]$a, [ref]$b, [ref]$d)
     Sub "Latency"
     $ms = Measure-Ms { Resolve-DnsName www.bing.com -ErrorAction Stop -DnsOnly }
     "DNS lookup www.bing.com: $ms ms"
-    if ($ms -ge 1000) { Add-Flag "DNS lookup took $ms ms. Slow DNS makes web-enabled search spin." }
+    if ($ms -ge 1000) { Add-Flag "DNS lookup took $ms ms. Slow DNS makes web-enabled search spin." 'network' }
     foreach ($h in 'www.bing.com', 'www.microsoft.com') {
         $sw = [Diagnostics.Stopwatch]::StartNew(); $ok = $false
         try { $c = New-Object Net.Sockets.TcpClient; $ar = $c.BeginConnect($h, 443, $null, $null); $ok = $ar.AsyncWaitHandle.WaitOne(5000) -and $c.Connected; $c.Close() } catch {}
         "TCP connect $h`:443: $(if ($ok) { "$([math]::Round($sw.Elapsed.TotalMilliseconds)) ms" } else { 'FAILED / timeout' })"
-        if (-not $ok -and $h -eq 'www.bing.com') { Add-Flag "Cannot reach www.bing.com. With web results enabled, Start search waits on it." }
+        if (-not $ok -and $h -eq 'www.bing.com') { Add-Flag "Cannot reach www.bing.com. With web results enabled, Start search waits on it." 'network' }
     }
     $gw = (Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object RouteMetric | Select-Object -First 1).NextHop
     if ($gw) { $r = Test-Connection $gw -Count 3 -ErrorAction SilentlyContinue; "Ping gateway x3: $(if ($r) { ($r | ForEach-Object { $_.ResponseTime }) -join ' / ' } else { 'no reply' }) ms" }
@@ -1139,7 +1251,7 @@ $a = 0; $b = 0; $d = 0; $c.NumberOfItemsToIndex([ref]$a, [ref]$b, [ref]$d)
     $maps = @(Get-SmbMapping -ErrorAction SilentlyContinue)
     OrNone ($maps | Select-Object LocalPath, RemotePath, Status | Format-Table -AutoSize)
     OrNone (Get-CimInstance Win32_NetworkConnection -ErrorAction SilentlyContinue | Select-Object LocalName, RemoteName, Status, ConnectionState | Format-Table -AutoSize)
-    foreach ($m in $maps) { if ("$($m.Status)" -ne 'OK') { Add-Flag "Mapped drive $($m.LocalPath) -> $($m.RemotePath) is $($m.Status). Explorer stalls on unreachable network drives." } }
+    foreach ($m in $maps) { if ("$($m.Status)" -ne 'OK') { Add-Flag "Mapped drive $($m.LocalPath) -> $($m.RemotePath) is $($m.Status). Explorer stalls on unreachable network drives." 'network' "drive $($m.LocalPath) cannot be reached" } }
     $od = $global:ProcRows | Where-Object Name -eq 'OneDrive'
     "OneDrive running: $(if ($od) { "yes (CPU $($od.'CPU%') %, $($od.WS_MB) MB)" } else { 'no' })"
 },
@@ -1174,7 +1286,7 @@ $a = 0; $b = 0; $d = 0; $c.NumberOfItemsToIndex([ref]$a, [ref]$b, [ref]$d)
     "Total handlers: $(@($rows).Count)   non-Microsoft: $($nonMs.Count)"
     Sub "Non-Microsoft handlers (each runs inside Explorer when a window, menu or icon is drawn)"
     OrNone ($nonMs | Sort-Object Company, Type | Format-Table -AutoSize)
-    if ($nonMs.Count -ge 12) { Add-Flag "$($nonMs.Count) non-Microsoft shell extensions are loaded into Explorer. Known slow-window cause; disable with ShellExView." }
+    if ($nonMs.Count -ge 12) { Add-Flag "$($nonMs.Count) non-Microsoft shell extensions are loaded into Explorer. Known slow-window cause; disable with ShellExView." 'desktop' }
     $overlays = @($rows | Where-Object Type -like '*ShellIconOverlayIdentifiers*')
     if ($overlays.Count -gt 15) { Add-Flag "$($overlays.Count) icon overlay handlers registered (Windows uses only 15; cloud sync apps fight over them)." }
 },
@@ -1191,14 +1303,14 @@ $a = 0; $b = 0; $d = 0; $c.NumberOfItemsToIndex([ref]$a, [ref]$b, [ref]$d)
     OrNone ($hangs | ForEach-Object { [pscustomobject]@{ Kind = $(if ($_.Id -eq 1002) { 'hang' } else { 'crash' }); App = "$($_.Properties[0].Value)"; Module = $(if ($_.Id -eq 1000) { "$($_.Properties[3].Value)" } else { '' }) } } | Group-Object Kind, App, Module | Sort-Object Count -Descending | Select-Object -First 20 Count, Name | Format-Table -AutoSize)
     OrNone ($hangs | Select-Object -First 10 TimeCreated, Id, @{n = 'Message'; e = { Short $_.Message 200 } } | Format-Table -AutoSize -Wrap)
     $shellHang = $hangs | Where-Object { "$($_.Properties[0].Value)" -match '^(explorer|SearchHost|SearchApp|StartMenuExperienceHost|ShellExperienceHost|dwm)\.exe' }
-    if ($shellHang) { Add-Flag "$(@($shellHang).Count) hang/crash events for the shell ($(($shellHang | ForEach-Object { "$($_.Properties[0].Value)" } | Sort-Object -Unique) -join ', ')) in 14 days." }
+    if ($shellHang) { Add-Flag "$(@($shellHang).Count) hang/crash events for the shell ($(($shellHang | ForEach-Object { "$($_.Properties[0].Value)" } | Sort-Object -Unique) -join ', ')) in 14 days." 'desktop' "it crashed $(@($shellHang).Count) times in 14 days" }
 
     Sub "Disk / storage warnings and errors, last 30 days (7, 11, 51, 55, 98, 129, 153, 157 = bad sectors, resets, NTFS damage)"
     # The same IDs are used by unrelated providers (filter manager, hypervisor, CPU power), so keep storage ones only
     $disk = @(Get-Events @{ LogName = 'System'; Id = 7, 11, 51, 55, 98, 129, 140, 153, 157; Level = 1, 2, 3; StartTime = (Get-Date).AddDays(-30) } 200 |
         Where-Object { $_.ProviderName -match '^(disk|Ntfs|Microsoft-Windows-Ntfs|volmgr|partmgr|Microsoft-Windows-StorPort)$|^(stor|iaStor)|nvme' })
     OrNone ($disk | Select-Object -First 40 TimeCreated, Id, ProviderName, @{n = 'Message'; e = { Short $_.Message 200 } } | Format-Table -AutoSize -Wrap)
-    if ($disk) { Add-Flag "$($disk.Count) storage warning/error events in 30 days (IDs $(($disk | ForEach-Object Id | Sort-Object -Unique) -join ',')). The disk or its cable/driver is faulty." }
+    if ($disk) { Add-Flag "$($disk.Count) storage warning/error events in 30 days (IDs $(($disk | ForEach-Object Id | Sort-Object -Unique) -join ',')). The disk or its cable/driver is faulty." 'diskbad' }
 
     Sub "Hardware errors (WHEA warnings and errors), last 30 days"
     $whea = @(Get-Events @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WHEA-Logger'; Level = 1, 2, 3; StartTime = (Get-Date).AddDays(-30) } 20)
@@ -1218,10 +1330,10 @@ $a = 0; $b = 0; $d = 0; $c.NumberOfItemsToIndex([ref]$a, [ref]$b, [ref]$d)
     OrNone ($perf | Where-Object { $_.Id -ge 100 -and $_.Id -lt 200 } | Select-Object -First 5 TimeCreated, Id, @{n = 'Boot'; e = { Short $_.Message 200 } } | Format-Table -AutoSize -Wrap)
     OrNone ($perf | Where-Object { $_.Id -ge 400 } | Select-Object -First 20 TimeCreated, Id, LevelDisplayName, @{n = 'Message'; e = { Short $_.Message 220 } } | Format-Table -AutoSize -Wrap)
     $boot = $perf | Where-Object Id -eq 100 | Select-Object -First 1
-    if ($boot -and $boot.Message -match 'Boot Duration\s*:\s*(\d+)ms') { $bs = [int]$matches[1] / 1000; "Last measured boot: $bs s"; if ($bs -ge 120) { Add-Flag "Last boot took $bs s (events 101-110 below name the slow drivers/services/apps)." } }
+    if ($boot -and $boot.Message -match 'Boot Duration\s*:\s*(\d+)ms') { $bs = [int]$matches[1] / 1000; "Last measured boot: $bs s"; if ($bs -ge 120) { Add-Flag "Last boot took $bs s (events 101-110 below name the slow drivers/services/apps)." 'boot' "$([math]::Round($bs)) s last time" } }
     $slow = $perf | Where-Object { $_.Id -in 101..110 } | Select-Object -First 15
     OrNone ($slow | Select-Object TimeCreated, Id, @{n = 'Message'; e = { Short $_.Message 200 } } | Format-Table -AutoSize -Wrap)
-    if (@($perf | Where-Object { $_.Id -ge 500 -and $_.Id -lt 600 }).Count -ge 3) { Add-Flag "Windows logged $(@($perf | Where-Object { $_.Id -ge 500 -and $_.Id -lt 600 }).Count) Explorer responsiveness-degradation events in 14 days." }
+    if (@($perf | Where-Object { $_.Id -ge 500 -and $_.Id -lt 600 }).Count -ge 3) { Add-Flag "Windows logged $(@($perf | Where-Object { $_.Id -ge 500 -and $_.Id -lt 600 }).Count) Explorer responsiveness-degradation events in 14 days." 'desktop' }
 
     Sub "Store app deployment errors, last 7 days"
     OrNone (Get-Events @{ LogName = 'Microsoft-Windows-AppXDeploymentServer/Operational'; Level = 1, 2; StartTime = (Get-Date).AddDays(-7) } 10 | Select-Object TimeCreated, Id, @{n = 'Message'; e = { Short $_.Message 200 } } | Format-Table -AutoSize -Wrap)
@@ -1241,7 +1353,7 @@ $a = 0; $b = 0; $d = 0; $c.NumberOfItemsToIndex([ref]$a, [ref]$b, [ref]$d)
     "Minidumps (blue screens): $($md.Count)$(if ($md) { ", newest $($md[0].LastWriteTime)" })"
     $lk = @(Get-ChildItem -LiteralPath "$env:windir\LiveKernelReports" -Recurse -File -ErrorAction SilentlyContinue | Where-Object LastWriteTime -gt (Get-Date).AddDays(-30))
     "Live kernel reports (driver hangs, GPU timeouts), last 30 days: $($lk.Count)"
-    if ($lk) { OrNone ($lk | Select-Object -First 10 Name, LastWriteTime, @{n = 'MB'; e = { [math]::Round($_.Length / 1MB) }} | Format-Table -AutoSize); Add-Flag "$($lk.Count) live kernel reports in 30 days (a driver stopped responding; folder names say which: WATCHDOG, USB, PCI, NDIS...)." }
+    if ($lk) { OrNone ($lk | Select-Object -First 10 Name, LastWriteTime, @{n = 'MB'; e = { [math]::Round($_.Length / 1MB) }} | Format-Table -AutoSize); Add-Flag "$($lk.Count) live kernel reports in 30 days (a driver stopped responding; folder names say which: WATCHDOG, USB, PCI, NDIS...)." 'driver' }
     $wer = @(Get-ChildItem -LiteralPath "$env:ProgramData\Microsoft\Windows\WER\ReportQueue", "$env:ProgramData\Microsoft\Windows\WER\ReportArchive", "$env:LOCALAPPDATA\Microsoft\Windows\WER\ReportQueue", "$env:LOCALAPPDATA\Microsoft\Windows\WER\ReportArchive" -Directory -ErrorAction SilentlyContinue | Where-Object LastWriteTime -gt (Get-Date).AddDays(-14))
     "Error reports (WER), last 14 days: $($wer.Count)"
     OrNone ($wer | Group-Object { ($_.Name -split '_')[0, 1] -join '_' } | Sort-Object Count -Descending | Select-Object -First 15 Count, Name | Format-Table -AutoSize)
@@ -1249,6 +1361,63 @@ $a = 0; $b = 0; $d = 0; $c.NumberOfItemsToIndex([ref]$a, [ref]$b, [ref]$d)
     OrNone (@(& quser.exe 2>&1 | ForEach-Object { "$_" }))
 }
 )
+
+# Screen result per finding key (Add-Flag <text> <key> <detail>): Rank 1 = lagging now, 2 = slows everyday use.
+# Flags without a key are notes: counted on screen, listed in the report only
+$LagAdvice = @{
+    restart  = @{ Rank = 1; Say = 'Windows has not had a real restart'; Do = 'Restart now (Start > Power > Restart, not Shut down).' }
+    memory   = @{ Rank = 1; Say = 'Memory is full, so Windows keeps moving things to disk'; Do = 'Close apps and browser tabs you do not need, then Restart.' }
+    leak     = @{ Rank = 1; Say = 'A system component is hoarding memory (a leak)'; Do = 'Restart (not Shut down). If it returns, show IT the report.' }
+    cpu      = @{ Rank = 1; Say = 'A program keeps the processor busy'; Do = 'Close it, or wait if it is an update or a virus scan.' }
+    slowcpu  = @{ Rank = 1; Say = 'The processor is running slowed down (heat or power saving)'; Do = 'Plug in the charger, let it cool, keep the air vents clear.' }
+    disk     = @{ Rank = 1; Say = 'The disk is slow or busy'; Do = 'If it stays after a Restart, the disk needs replacing (with an SSD).' }
+    diskbad  = @{ Rank = 1; Say = 'The disk reports faults'; Do = 'Back up your files now, then have the disk replaced.' }
+    diskfull = @{ Rank = 1; Say = 'The disk is almost full'; Do = "Free up space (the 'cleanup' script helps)." }
+    frozen   = @{ Rank = 1; Say = 'A program is frozen'; Do = 'Close it (Task Manager > End task).' }
+    graphics = @{ Rank = 1; Say = 'The graphics driver is missing or faulty'; Do = 'Install the graphics driver from the PC maker.' }
+    update   = @{ Rank = 1; Say = 'Windows is installing updates in the background'; Do = 'Let it finish, then Restart.' }
+    lowram   = @{ Rank = 2; Say = 'This PC has little memory'; Do = 'Keep fewer apps open, or add memory.' }
+    security = @{ Rank = 2; Say = 'Security software slows every program start and file open'; Do = 'Normal on a company PC. Only IT can change it.' }
+    startup  = @{ Rank = 2; Say = 'Many programs start with Windows'; Do = 'Turn off those you do not need: Task Manager > Startup apps.' }
+    boot     = @{ Rank = 2; Say = 'Starting Windows takes long'; Do = 'Turn off startup apps you do not need: Task Manager > Startup apps.' }
+    search   = @{ Rank = 2; Say = 'Windows search is not working properly'; Do = 'Restart. If it stays, rebuild the index: Settings > Search > Searching Windows.' }
+    desktop  = @{ Rank = 2; Say = 'The desktop (Explorer, Start menu) is struggling'; Do = 'Restart. If it stays, show the report to whoever helps you.' }
+    network  = @{ Rank = 2; Say = 'Slow network lookups make search and file windows wait'; Do = 'Check Wi-Fi or VPN; disconnect network drives you no longer use.' }
+    driver   = @{ Rank = 2; Say = 'A hardware driver is misbehaving'; Do = 'Install driver and BIOS updates from the PC maker.' }
+}
+
+# What slows the PC in plain words, worst first, one fix each; everything else stays in the report
+function Show-LagResult([string]$Path) {
+    $groups = [ordered]@{}
+    $notes = 0
+    foreach ($f in $script:ReportFindings) {
+        $key, $detail = "$f" -split "`t", 2
+        if (-not $key -or -not $LagAdvice[$key]) { $notes++; continue }
+        if (-not $groups.Contains($key)) { $groups[$key] = New-Object System.Collections.Generic.List[string] }
+        if ($detail -and -not $groups[$key].Contains($detail) -and $groups[$key].Count -lt 3) { $groups[$key].Add($detail) }
+    }
+    $keys = @(foreach ($r in 1, 2) { $groups.Keys | Where-Object { $LagAdvice[$_].Rank -eq $r } })
+    if (-not $keys.Count) {
+        Say '  Nothing found that slows this PC right now.' 'Green'
+        Say '  Run it again while the PC is lagging.' 'Gray'
+    } else {
+        Say "  $(if ($keys.Count -eq 1) { '1 thing slows' } else { "$($keys.Count) things slow" }) this PC" 'Cyan'
+        $n = 0
+        foreach ($k in $keys) {
+            $n++
+            $a = $LagAdvice[$k]
+            Write-Host ''
+            Say ('  {0}  {1}' -f $n, $a.Say) $(if ($a.Rank -eq 1) { 'Yellow' } else { 'White' })
+            if ($groups[$k].Count) { Say "     $($groups[$k] -join ', ')" 'DarkGray' }
+            Say "     Fix: $($a.Do)" 'Gray'
+        }
+    }
+    Write-Host ''
+    if ($notes) { Say "  $notes smaller note$(if ($notes -ne 1) { 's' }) in the report." 'Gray' }
+    if ($script:ReportSkipped.Count) { Say "  [WARN] $($script:ReportSkipped.Count) check$(if ($script:ReportSkipped.Count -ne 1) { 's' }) did not finish (named in the report)." 'Yellow' }
+    Say "  Report: $Path" 'Green'
+    Say '  Holds the computer and user name, no serials or addresses.' 'Gray'
+}
 
 function Get-LagReport {
     $name = Get-LaptopModelName
@@ -1259,9 +1428,12 @@ function Get-LagReport {
         ModelName = $name; os = $os; cs = $cs; cpu = $cpu; cores = [int]$env:NUMBER_OF_PROCESSORS
         sysDrive = $env:SystemDrive.Substring(0, 1); isWin11 = [int]$os.BuildNumber -ge 22000
     }
-    Write-Report (Join-Path $OutDir "Diag Lag $(ConvertTo-OneWord $name) $Stamp.txt") 'LAG' "Computer: $env:COMPUTERNAME" `
-        'Takes 3-5 minutes and opens a few windows. Leave the PC alone until it finishes.' `
-        'Contains the computer and user name, no serials or addresses.' $vars $LagSections 240
+    $path = Join-Path $OutDir "Diag Lag $(ConvertTo-OneWord $name) $Stamp.txt"
+    Say ''
+    Say '  Checking: 3-5 minutes, opens a few windows. Leave the PC alone.' 'Gray'
+    Write-Host ''
+    Write-Report $path 'LAG' "Computer: $env:COMPUTERNAME" '' '' $vars $LagSections 240 -Quiet
+    Show-LagResult $path
 }
 
 # >>> layout
@@ -1528,6 +1700,3 @@ Write-Banner 'LAG CHECK > Lag check'
 
 $OutDir = Select-OutputFolder
 Get-LagReport
-
-Say ""
-Say "  Report is in: $OutDir" 'Green'
