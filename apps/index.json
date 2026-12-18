@@ -37,7 +37,7 @@
    "purpose": "List every script in this repo and turn its typed shortcut on or off, so no command needs copying again."
   },
   {
-   "name": "systeminfo",
+   "name": "sysinfo",
    "purpose": "Write a health report of a Windows laptop or Android phone, or find what makes a PC laggy, to a text file."
   },
   {
