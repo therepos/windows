@@ -5,7 +5,7 @@
 #   1 = Windows laptop
 #   2 = Android phone   USB cable, USB debugging on
 #   3 = Both
-#   4 = Lag check       3-5 minutes; samples CPU, memory, disk and processes, times real actions
+#   4 = Lag check       3-5 minutes; samples CPU, memory, kernel pool, disk and processes, times real actions
 #   5 = Settings        'systeminfo' shortcut (runs a local copy in %LOCALAPPDATA%\systeminfo)
 #   0 = Exit
 #
@@ -15,6 +15,7 @@
 # =============================================================================
 
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/systeminfo.ps1'
+$Version   = '2026.12.18'
 
 # >>> elevate
 function Test-Admin {
@@ -1178,10 +1179,74 @@ $LagSections = @(
     $v = & $avg '\PhysicalDisk(_Total)\Avg. Disk sec/Write';     if ($v -ge 0.03) { Add-Flag "Disk write latency averages $([math]::Round($v * 1000)) ms." }
     $v = & $avg '\PhysicalDisk(_Total)\Avg. Disk Queue Length';  if ($v -ge 2) { Add-Flag "Disk queue length averages $([math]::Round($v, 1)) while idle: the disk is the bottleneck." }
     $v = & $avg '\PhysicalDisk(_Total)\% Idle Time';             if ($null -ne $v -and $v -lt 50) { Add-Flag "Disk is busy $([math]::Round(100 - $v)) % of the time while idle." }
-    $v = & $avg '\Memory\Pool Nonpaged Bytes';                   if ($v -ge 1.5GB) { Add-Flag "Nonpaged pool is $([math]::Round($v / 1GB, 1)) GB: a driver is leaking kernel memory." }
+    $v = & $avg '\Memory\Pool Nonpaged Bytes';                   if ($v -ge 1.5GB) { Add-Flag "Nonpaged pool is $([math]::Round($v / 1GB, 1)) GB: kernel memory leak (KERNEL POOL names the holder)." }
+    $v = & $avg '\Memory\Pool Paged Bytes';                      if ($v -ge 4GB) { Add-Flag "Paged pool is $([math]::Round($v / 1GB, 1)) GB: kernel memory leak (KERNEL POOL names the holder)." }
     $v = & $avg '\Process(_Total)\Handle Count'; $pc = @(Get-Process).Count
     # Busy managed PCs run 400+ processes at ~500 handles each; only a high average points at a leak
     if ($v -ge 150000 -and $pc -and ($v / $pc) -ge 1000) { Add-Flag "$([math]::Round($v)) handles open system-wide ($([math]::Round($v / $pc)) per process): a process is leaking handles." }
+},
+
+'KERNEL POOL (TOP TAGS)', {
+    if ([IntPtr]::Size -ne 8) { '(64-bit PowerShell only)'; return }
+    if (-not ('SysInfo.Pool1' -as [type])) {
+        Add-Type -Namespace SysInfo -Name Pool1 -MemberDefinition '[DllImport("ntdll.dll")] public static extern int NtQuerySystemInformation(int infoClass, IntPtr buffer, int length, out int returned);'
+    }
+    $M = [Runtime.InteropServices.Marshal]
+    $len = 4MB; $need = 0; $st = -1; $buf = [IntPtr]::Zero
+    foreach ($try in 1..3) {
+        $buf = $M::AllocHGlobal($len)
+        # 22 = SystemPoolTagInformation: a count, then one 40-byte record per tag
+        $st = [SysInfo.Pool1]::NtQuerySystemInformation(22, $buf, $len, [ref]$need)
+        if ($st -eq 0) { break }
+        $M::FreeHGlobal($buf); $buf = [IntPtr]::Zero
+        $len = [Math]::Max($len * 2, $need + 64KB)
+    }
+    if ($st -ne 0) { 'Pool tag query failed (status 0x{0:X8}).' -f $st; return }
+    $n = $M::ReadInt32($buf)
+    $tags = for ($i = 0; $i -lt $n; $i++) {
+        $o = 8 + 40 * $i
+        $paged = $M::ReadInt64($buf, $o + 16); $non = $M::ReadInt64($buf, $o + 32)
+        if (($paged + $non) -lt 1MB) { continue }
+        $tag = -join (0..3 | ForEach-Object { $b = $M::ReadByte($buf, $o + $_); if ($b -ge 32 -and $b -lt 127) { [char]$b } else { '?' } })
+        [pscustomobject]@{ Tag = $tag; PagedMB = [long]($paged / 1MB); NonPagedMB = [long]($non / 1MB); TotalMB = [long](($paged + $non) / 1MB); Holder = '' }
+    }
+    $M::FreeHGlobal($buf)
+    $top = @($tags | Sort-Object TotalMB -Descending | Select-Object -First 12)
+    if (-not $top) { '(no pool tag holds 1 MB or more)'; return }
+    $known = [ordered]@{
+        '^CM' = 'Windows registry'; '^Nt[fFx]' = 'NTFS file system'; '^File' = 'open file objects'
+        '^FM' = 'filter manager (antivirus / sync filters)'; '^sm(Np|CB)' = 'memory compression store'
+        '^EtwB' = 'event tracing buffers'; '^Mm(St|Ca)' = 'file cache mappings'; '^Toke' = 'security tokens'
+        '^(Thre|Proc)' = 'threads / processes'
+    }
+    foreach ($t in $top) { foreach ($k in $known.Keys) { if ($t.Tag -cmatch $k) { $t.Holder = $known[$k]; break } } }
+    # Unknown large tags: the driver file that contains the 4 letters usually owns them
+    $scan = @($top | Where-Object { -not $_.Holder -and $_.TotalMB -ge 100 -and $_.Tag -notmatch '\?' })
+    if ($scan) {
+        $found = @{}
+        $latin = [Text.Encoding]::GetEncoding(28591)
+        foreach ($f in Get-ChildItem -LiteralPath "$env:SystemRoot\System32\drivers" -Filter *.sys -File) {
+            if ($f.Length -gt 64MB) { continue }
+            $txt = $null
+            try { $txt = $latin.GetString([IO.File]::ReadAllBytes($f.FullName)) } catch {}
+            if (-not $txt) { continue }
+            foreach ($t in $scan) { if ($txt.IndexOf($t.Tag, [StringComparison]::Ordinal) -ge 0) { $found[$t.Tag] = @($found[$t.Tag]) + $f.Name } }
+        }
+        foreach ($t in $scan) {
+            $files = @($found[$t.Tag] | Where-Object { $_ })
+            $t.Holder = if ($files) { "driver? $(($files | Select-Object -First 4) -join ', ')" } else { 'Windows kernel (no driver file has this tag)' }
+        }
+    }
+    OrNone ($top | Format-Table Tag, PagedMB, NonPagedMB, TotalMB, Holder -AutoSize)
+    'Healthy: no tag above a few hundred MB. "driver?" = file that contains the tag letters (can be coincidence).'
+    $limit = [Math]::Max(1024, $cs.TotalPhysicalMemory / 1MB * 0.05)
+    $reg = ($top | Where-Object { $_.Tag -clike 'CM*' } | Measure-Object TotalMB -Sum).Sum
+    if ($reg -ge $limit) {
+        Add-Flag "Windows registry holds $([math]::Round($reg / 1024, 1)) GB of kernel memory (pool tags CM..): a program never releases its registry notifications (often a security or sync agent). Restart (not Shut down) clears it; if it returns, IT must trace the program."
+    }
+    foreach ($t in $top | Where-Object { $_.TotalMB -ge $limit -and $_.Tag -cnotlike 'CM*' }) {
+        Add-Flag "Kernel pool tag '$($t.Tag)' holds $([math]::Round($t.TotalMB / 1024, 1)) GB ($($t.Holder)): kernel memory leak. Restart (not Shut down) clears it; if it returns, update or remove that driver."
+    }
 },
 
 'PROCESSES (5 S SAMPLE)', {
@@ -2023,6 +2088,8 @@ Move-Lagcheck
 $labels = @{ '1' = 'This Windows laptop'; '2' = 'Android phone'; '3' = 'Both'; '4' = 'Lag check' }
 while ($true) {
     Write-Banner 'SYSTEM INFO COLLECTOR'
+    Say "  Version $Version" 'Gray'
+    Write-Host ''
     Write-Option '1' 'This Windows laptop'
     Write-Option '2' 'Android phone (USB cable needed)'
     Write-Option '3' 'Both'
