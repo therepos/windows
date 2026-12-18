@@ -1,4 +1,4 @@
-# irm "https://github.com/therepos/windows/raw/main/apps/systeminfo.ps1?$(Get-Random)" | iex
+# irm "https://github.com/therepos/windows/raw/main/apps/sysinfo.ps1?$(Get-Random)" | iex
 # Purpose: Write a health report of a Windows laptop or Android phone, or find what makes a PC laggy, to a text file
 # =============================================================================
 # Usage:
@@ -6,7 +6,7 @@
 #   2 = Android phone   USB cable, USB debugging on
 #   3 = Both
 #   4 = Lag check       3-5 minutes; samples CPU, memory, kernel pool, disk and processes, times real actions
-#   5 = Settings        'systeminfo' shortcut (runs a local copy in %LOCALAPPDATA%\systeminfo)
+#   5 = Settings        'sysinfo' shortcut (runs a local copy in %LOCALAPPDATA%\sysinfo)
 #   0 = Exit
 #
 # Note:
@@ -14,8 +14,8 @@
 #   Output: Data System|Phone <model>, Diag Lag <model> yyyyMMdd-HHmm.txt (folder asked, default Downloads)
 # =============================================================================
 
-$ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/systeminfo.ps1'
-$Version   = '2026.12.18.2'
+$ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/sysinfo.ps1'
+$Version   = '2026.12.18.3'
 
 # >>> elevate
 function Test-Admin {
@@ -354,7 +354,7 @@ function Get-Battery {
     if (-not $global:BatDone) {
         $global:BatDone = $true
         $global:Bat = @()
-        $x = Join-Path $env:TEMP "systeminfo-battery-$PID.xml"
+        $x = Join-Path $env:TEMP "sysinfo-battery-$PID.xml"
         powercfg /batteryreport /xml /output $x | Out-Null
         if (Test-Path -LiteralPath $x) {
             $global:BatXml = [xml](Get-Content -LiteralPath $x -Raw)
@@ -857,7 +857,7 @@ function Ensure-Adb {
     }
     $script:Progress = $null
     [void](Invoke-Step 'Installing ADB' 'winget.exe' @('install', '--id', 'Google.PlatformTools', '-e',
-        '--accept-source-agreements', '--accept-package-agreements', '--disable-interactivity') (Join-Path $env:LOCALAPPDATA 'systeminfo\install.log'))
+        '--accept-source-agreements', '--accept-package-agreements', '--disable-interactivity') (Join-Path $env:LOCALAPPDATA 'sysinfo\install.log'))
     Sync-Path
     if (Get-Command adb -ErrorAction SilentlyContinue) { Say "  ADB installed." 'Green'; return $true }
 
@@ -2069,22 +2069,24 @@ function Show-ShortcutSettings([string]$Title, [switch]$KeepCopy) {
 }
 # <<< shortcut
 
-# lagcheck.ps1 became option 4: move its shortcut to this script and remove its local copy
-function Move-Lagcheck {
+# Renamed from systeminfo (and lagcheck, now option 4): move their shortcut here and remove their local copies
+function Move-OldNames {
     try {
-        if ((Test-Path -LiteralPath $PROFILE) -and @(Get-Content -LiteralPath $PROFILE) -match '^function lagcheck ') {
-            @(Get-Content -LiteralPath $PROFILE) | Where-Object { $_ -notmatch '^function lagcheck ' } | Set-Content -LiteralPath $PROFILE
+        if ((Test-Path -LiteralPath $PROFILE) -and @(@(Get-Content -LiteralPath $PROFILE) -match '^function (systeminfo|lagcheck) ').Count) {
+            @(Get-Content -LiteralPath $PROFILE) | Where-Object { $_ -notmatch '^function (systeminfo|lagcheck) ' } | Set-Content -LiteralPath $PROFILE
             if (-not (Test-Shortcut)) { Switch-Shortcut }
-            Say "  Lag check is now option 4 here; type 'systeminfo' instead of 'lagcheck'." 'Yellow'
+            Say "  Shortcut renamed: type sysinfo from now on." 'Yellow'
         }
-        $old = Join-Path $env:LOCALAPPDATA 'lagcheck'
-        if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force }
+        foreach ($name in 'systeminfo', 'lagcheck') {
+            $old = Join-Path $env:LOCALAPPDATA $name
+            if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force }
+        }
     } catch {}
 }
 
 Set-WindowRight
 Clear-Host
-Move-Lagcheck
+Move-OldNames
 $labels = @{ '1' = 'This Windows laptop'; '2' = 'Android phone'; '3' = 'Both'; '4' = 'Lag check' }
 while ($true) {
     Write-Banner 'SYSTEM INFO COLLECTOR'
