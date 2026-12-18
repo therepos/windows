@@ -960,6 +960,7 @@ function Select-OutputFolder {
 }
 
 # Report engine: sections run in a background runspace, time-boxed and tolerant
+$script:Out     = New-Object System.Collections.Generic.List[string]
 $script:OutPath = $null
 $script:Rs      = $null
 
