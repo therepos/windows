@@ -1,4 +1,4 @@
-# irm "https://github.com/therepos/windows/raw/main/apps/copilotreset.ps1?$(Get-Random)" | iex
+# irm "https://github.com/therepos/windows/raw/main/apps/cpreset.ps1?$(Get-Random)" | iex
 # Purpose: Clear the Copilot desktop app's local data so its Recent list matches the web
 # =============================================================================
 # Note:
@@ -6,8 +6,8 @@
 #   Chats stay online; sign in again when Copilot opens
 # =============================================================================
 
-$ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/copilotreset.ps1'
-$Version   = '2026.12.18'
+$ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/cpreset.ps1'
+$Version   = '2026.12.18.2'
 
 # >>> say
 function Say($msg, $color = 'Gray') { Write-Host $msg -ForegroundColor $color }
@@ -278,9 +278,30 @@ function Show-FolderLeft($folder) {
 # <<< layout
 Set-WindowRight
 
+# Renamed from copilotreset: its shortcut and saved copy move to the new name
+function Move-OldName {
+    try {
+        $oldDir = Join-Path $env:LOCALAPPDATA 'copilotreset'
+        if ((Test-Path -LiteralPath $PROFILE) -and @(@(Get-Content -LiteralPath $PROFILE) -match '^function copilotreset ').Count) {
+            $copy = Join-Path (Join-Path $env:LOCALAPPDATA 'cpreset') 'cpreset.ps1'
+            New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($copy)) -Force | Out-Null
+            if ($PSCommandPath -and $PSCommandPath -ine $copy) { Copy-Item -LiteralPath $PSCommandPath -Destination $copy -Force }
+            elseif (-not $PSCommandPath) {
+                try { Invoke-WebRequest -Uri "${ScriptUrl}?$(Get-Random)" -OutFile $copy -UseBasicParsing -ErrorAction Stop } catch {}
+            }
+            $lines = @(@(Get-Content -LiteralPath $PROFILE) | Where-Object { $_ -notmatch '^function (copilotreset|cpreset) ' })
+            if (Test-Path -LiteralPath $copy) { $lines += 'function cpreset { & "$env:LOCALAPPDATA\cpreset\cpreset.ps1" }' }
+            Set-Content -LiteralPath $PROFILE -Value $lines
+            Say '  Shortcut renamed: type cpreset from now on.' 'Gray'
+        }
+        if (Test-Path -LiteralPath $oldDir) { Remove-Item -LiteralPath $oldDir -Recurse -Force -ErrorAction SilentlyContinue }
+    } catch {}
+}
+
 Clear-Host
 Write-Banner 'COPILOT RESET'
 Say "  Version $Version" 'Gray'
+Move-OldName
 Say ''
 
 $data   = Join-Path $env:LOCALAPPDATA 'Microsoft\Copilot'
