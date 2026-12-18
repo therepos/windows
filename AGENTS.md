@@ -47,6 +47,9 @@ always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Cla
     (spinner and time only when the total is unknown; none when `$script:ProgressHidden`). Set `$script:Progress =
     @{ Index; Total }` per step and wait with `Wait-WithSpinner`, or run a program with `Invoke-Step <label> <exe> <args> <log>`:
     output goes to the log, then `[ OK ] <label>  m:ss`, or `[FAIL]` with its last lines and the log path.
+  - `agents`: the known monitoring agents and what each kind typically sees, `Get-Inventory`, `Find-Agents`, and the
+    agent report (`Add-Agent*`, `Save-AgentReport` to `$script:AgentOutDir`, default Downloads). Used by `sysinfo`
+    (option Agents) and `agentinfo` (Full test): add a product once, in the block.
 - `$Version = 'yyyy.MM.dd'` near the top (`.2` for a second change that day), bumped with every change, shown as a Gray
   `Version <v>` info line under the main menu banner, so the user can tell which copy runs.
 - Per-tool files (tools, settings, logs, local copy) go in `%LOCALAPPDATA%\<name>`, fetched without admin.
