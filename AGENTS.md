@@ -57,10 +57,11 @@ always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Cla
 ## Menus (see zipper.ps1)
 
 - `Clear-Host`, `Write-Banner '<TOOL NAME IN CAPS>'`, then `Write-Option '1' 'Zip'` per option (short labels; the key is a
-  DarkGray block, a trailing `[value]` DarkGray), `Write-Option '0' 'Exit'` last; Exit ends the script and
+  DarkGray block, a trailing `[value]` DarkGray, `[on]` Green), `Write-Option '0' 'Exit'` last; Exit ends the script and
   leaves the PowerShell prompt (`break` / `return`, never `[Environment]::Exit`; lint checks).
   Back, More and Exit labels are dimmed. The key Enter picks (the default) is a White block; Up/Down move it, Space or
-  Enter picks it, the same as the menu helper in therepos/proxmox. A list too long for one screen pages with `More`
+  Enter picks it, the same as the menu helper in therepos/proxmox. A list continues past `9` with keys `a`, `b`, `c` ...
+  (prompt `Choose 0-9, a-d`); only one too long for one screen (over 20 rows) pages with `More`
   (next page) and `Back` (previous page), `Page 1 of 2` on the status line, as `choose_long` there.
 - Prompt `Choose 0-N`, one keypress. Never write "press Enter"; defaults show as `[value]` or `(blank = ...)`.
 - One title per screen. Choosing an action clears the screen and shows `Write-Banner '<TOOL> > <Option>'` above
@@ -75,7 +76,7 @@ always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Cla
   Other y/n questions stay one keypress.
 - Status and instruction lines are terse: no filler such as "the copy of" or "then Enter" (`Restore paperless 2026-12-01`,
   `A key opens an item. Space marks several`).
-- A list where several items can be chosen (as Restore in `setup-backup.sh`, therepos/proxmox): rows `name  [on]`/`[off]`,
+- A list where several items can be chosen (as Restore in `setup-backup.sh`, therepos/proxmox): rows `name  [on]` (Green)/`[off]`,
   then `All`, `None`, `Done`, `Back`, with `More` for the next page of a long list. A key opens that one item at once;
   Space marks the highlighted row (arrows move, Shift+arrows a range); Enter or `Done` goes on with the marked ones.
   Nothing but a critical y/N needs Enter after a typed answer.
