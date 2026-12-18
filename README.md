@@ -13,7 +13,7 @@ windows
 ├── apps                    # one script per tool, one-word names
 │   └── index.json          # script list read by shortcuts.ps1 (generated)
 └── scripts
-    ├── sync-blocks.sh      # standardise scripts (say, menukey, downloads, elevate, layout, shortcut, progress, agents)
+    ├── sync-blocks.sh      # standardise scripts (say, menukey, downloads, elevate, layout, shortcut, progress, agents, report)
     ├── lint.sh             # diagnose and repair scripts
     └── docgen-pages.py     # build github pages and apps/index.json
 ```
