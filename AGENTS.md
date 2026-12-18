@@ -50,6 +50,10 @@ always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Cla
   - `agents`: the known monitoring agents and what each kind typically sees, `Get-Inventory`, `Find-Agents`, and the
     agent report (`Add-Agent*`, `Save-AgentReport` to `$script:AgentOutDir`, default Downloads). Used by `sysinfo`
     (option Agents) and `agentinfo` (Full test): add a product once, in the block.
+  - `report`: the report engine of `sysinfo` and `lagcheck`: `Write-Report <path> <title> ... <sections>` runs each section
+    (label, scriptblock) in a background runspace loaded from `$RsInit`, time-boxed; `Add-Flag` findings replace `[[CHECKS]]`.
+    Also `ConvertTo-OneWord`, `Get-LaptopModelName`, `Select-OutputFolder`, `$SystemMapSection`. A script adds its own
+    section helpers with `$RsInit += "`n" + @'...'@`.
 - `$Version = 'yyyy.MM.dd'` near the top (`.2` for a second change that day), bumped with every change, shown as a Gray
   `Version <v>` info line under the main menu banner, so the user can tell which copy runs.
 - Per-tool files (tools, settings, logs, local copy) go in `%LOCALAPPDATA%\<name>`, fetched without admin.
