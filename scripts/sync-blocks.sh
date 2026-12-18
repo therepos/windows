@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Purpose: Copy the shared blocks (say, menukey, downloads, elevate, layout, shortcut, progress, agents) into every PowerShell script
+# Purpose: Copy the shared blocks (say, menukey, downloads, elevate, layout, shortcut, progress, agents, report) into every PowerShell script
 # =============================================================================
 # Usage:
 #   scripts/sync-blocks.sh           copy each block into every script that has its markers
@@ -13,7 +13,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 # --- Blocks ------------------------------------------------------------------
-BLOCK_NAMES=(say menukey downloads elevate layout shortcut progress agents)
+BLOCK_NAMES=(say menukey downloads elevate layout shortcut progress agents report)
 
 # say: coloured console output
 # shellcheck disable=SC2034  # read via ${!var} below
@@ -918,6 +918,243 @@ function Add-ContentFlags($found) {
     if ($readers.Count) { Add-AgentFlag ("Can typically read content: {0}." -f ($readers -join ', ')) }
     $edr = @($found | Where-Object { $_.Running -and $_.Agent.Cat -eq 'EDR' } | ForEach-Object { $_.Agent.Label })
     if ($edr.Count) { Add-AgentFlag ("Records program, file-name and connection activity: {0}." -f ($edr -join ', ')) }
+}
+BLOCK
+)
+
+# report: the report engine (apps/report-pve.sh layout). Write-Report runs sections (label, scriptblock, ...)
+# in a background runspace loaded from $RsInit, time-boxed; Add-Flag findings replace the [[CHECKS]] line.
+# Also ConvertTo-OneWord, Get-LaptopModelName, Select-OutputFolder and $SystemMapSection.
+# A script adds its own section helpers with $RsInit += "`n" + @'...'@. Needs the say and downloads blocks.
+# shellcheck disable=SC2034  # read via ${!var} below
+BLOCK_report=$(cat <<'BLOCK'
+# Model as one word for file names: spaces -> dashes, characters Windows forbids removed
+function ConvertTo-OneWord([string]$s) {
+    $s = ($s -replace '[\\/:*?"<>|]', '').Trim() -replace '\s+', '-'
+    if ($s) { $s } else { 'Unknown' }
+}
+# Readable model name; Lenovo reports a part code (e.g. 21CB0020US) as Model and the name in Version
+function Get-LaptopModelName {
+    $cs = Get-CimInstance Win32_ComputerSystem
+    $model = $cs.Model
+    if ($cs.Manufacturer -match 'LENOVO') {
+        $friendly = (Get-CimInstance Win32_ComputerSystemProduct).Version
+        if ($friendly) { $model = $friendly }
+    }
+    "$model".Trim()
+}
+
+function Select-OutputFolder {
+    $default = Get-DownloadsFolder
+    while ($true) {
+        Say ""
+        Say "  Where should the report be saved?" 'Cyan'
+        $answer = Read-Host "  Folder [$default]"
+        $path = if ([string]::IsNullOrWhiteSpace($answer)) { $default } else { [Environment]::ExpandEnvironmentVariables($answer.Trim().Trim('"')) }
+        New-Item -ItemType Directory -Path $path -Force -ErrorAction SilentlyContinue | Out-Null
+        if (Test-Path -LiteralPath $path -PathType Container) {
+            return (Resolve-Path -LiteralPath $path).ProviderPath
+        }
+        Say "  Cannot use '$path'. Try another folder." 'Red'
+    }
+}
+
+# Report engine: sections run in a background runspace, time-boxed and tolerant
+$script:OutPath = $null
+$script:Rs      = $null
+
+# Loaded once into the runspace that runs the sections
+$RsInit = @'
+$ErrorActionPreference = 'SilentlyContinue'
+$ProgressPreference    = 'SilentlyContinue'
+$T = "$([char]0x251C)$([char]0x2500)$([char]0x2500) "
+$L = "$([char]0x2514)$([char]0x2500)$([char]0x2500) "
+function Sub([string]$t) { ''; "---- $t ----" }
+function Row([string]$k, $v) { '{0,-24} {1}' -f $k, $v }
+function Tree([string[]]$rows) { for ($i = 0; $i -lt $rows.Count; $i++) { $(if ($i -eq $rows.Count - 1) { $L } else { $T }) + $rows[$i] } }
+function OrNone($v, [string]$text = '(none)') { if (@($v | Where-Object { $null -ne $_ -and "$_" -ne '' }).Count) { $v } else { $text } }
+function Short([string]$s, [int]$n = 160) {
+    if (-not $s) { return '' }
+    $s = ($s -replace '\s+', ' ').Trim()
+    if ($s.Length -gt $n) { $s.Substring(0, $n) + '...' } else { $s }
+}
+function Norm([string]$s) { $s -replace '\{[0-9A-Fa-f-]{36}\}', '{GUID}' -replace '0x[0-9A-Fa-f]+', '0xN' -replace '\b\d+\b', 'N' }
+function Chars($a) { -join ($a | Where-Object { $_ } | ForEach-Object { [char]$_ }) }
+
+# --- Windows ---
+$DevCodes = @{ 1 = 'not configured'; 3 = 'driver corrupt'; 10 = 'cannot start'; 12 = 'not enough resources'; 14 = 'needs restart'
+    18 = 'reinstall driver'; 19 = 'registry problem'; 22 = 'disabled'; 24 = 'not present'; 28 = 'no driver'; 31 = 'driver failed to load'
+    32 = 'driver disabled'; 37 = 'driver failed to start'; 39 = 'driver missing'; 43 = 'stopped after a problem'; 48 = 'driver blocked'; 52 = 'unsigned driver' }
+function Get-ProblemDevices { @(Get-CimInstance Win32_PnPEntity -Filter 'ConfigManagerErrorCode <> 0') }
+function Get-FixedVolumes { @(Get-Volume | Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Fixed' -and $_.Size } | Sort-Object DriveLetter) }
+function Get-PendingReboot {
+    $r = @()
+    if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') { $r += 'component servicing' }
+    if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') { $r += 'Windows Update' }
+    $r -join ', '
+}
+function Get-LastUpdate { @(Get-HotFix | Where-Object InstalledOn | Sort-Object InstalledOn -Descending) | Select-Object -First 1 }
+function Get-SecureBoot { try { if (Confirm-SecureBootUEFI -ErrorAction Stop) { 'on' } else { 'off' } } catch { 'not supported (legacy BIOS)' } }
+# powercfg's battery report, read once per run
+function Get-Battery {
+    if (-not $global:BatDone) {
+        $global:BatDone = $true
+        $global:Bat = @()
+        $x = Join-Path $env:TEMP "report-battery-$PID.xml"
+        powercfg /batteryreport /xml /output $x | Out-Null
+        if (Test-Path -LiteralPath $x) {
+            $global:BatXml = [xml](Get-Content -LiteralPath $x -Raw)
+            Remove-Item -LiteralPath $x -Force
+            $global:Bat = @(foreach ($b in @($global:BatXml.BatteryReport.Batteries.Battery)) {
+                if (-not $b) { continue }
+                $design = [double]$b.DesignCapacity
+                $full   = [double]$b.FullChargeCapacity
+                [pscustomobject]@{
+                    Id           = $b.Id
+                    Manufacturer = $b.Manufacturer
+                    Chemistry    = $b.Chemistry
+                    Design_mWh   = $design
+                    Full_mWh     = $full
+                    HealthPct    = if ($design -gt 0) { [math]::Round($full / $design * 100, 1) } else { $null }
+                    Cycles       = $b.CycleCount
+                }
+            })
+        }
+    }
+    $global:Bat
+}
+# Findings made while sections run; they replace the [[CHECKS]] line
+function Add-Flag([string]$text) { if (-not $Flags.Contains($text)) { [void]$Flags.Add($text) } }
+'@
+
+function Save-Report { if ($script:OutPath) { [IO.File]::WriteAllLines($script:OutPath, [string[]]$script:Out) } }
+
+function Get-SectionRunspace([hashtable]$Vars) {
+    if (-not $script:Rs -or $script:Rs.RunspaceStateInfo.State -ne 'Opened') {
+        $script:Rs = [runspacefactory]::CreateRunspace()
+        # STA for the Shell.Application and Search COM objects the lag check times
+        $script:Rs.ApartmentState = 'STA'
+        $script:Rs.ThreadOptions = 'ReuseThread'
+        $script:Rs.Open()
+        $ps = [PowerShell]::Create()
+        $ps.Runspace = $script:Rs
+        [void]$ps.AddScript($RsInit).Invoke()
+        $ps.Dispose()
+    }
+    foreach ($k in $Vars.Keys) { $script:Rs.SessionStateProxy.SetVariable($k, $Vars[$k]) }
+    $script:Rs
+}
+
+# Runs one section in the background runspace: a failing command is noted, not fatal,
+# and a section that hangs (a stuck driver query, an adb call to a phone that went away) is abandoned
+function Invoke-Collect([string]$Label, [scriptblock]$Body, [hashtable]$Vars, [int]$Timeout) {
+    $script:Out.Add('')
+    $script:Out.Add("========== $Label ==========")
+    Write-Host "  [....] $Label" -NoNewline -ForegroundColor DarkGray
+    $ps = [PowerShell]::Create()
+    $ps.Runspace = Get-SectionRunspace $Vars
+    [void]$ps.AddScript("& {`n$Body`n} | Out-String -Width 220")
+    $state = 'ok'
+    $text = ''
+    $h = $ps.BeginInvoke()
+    if ($h.AsyncWaitHandle.WaitOne($Timeout * 1000)) {
+        try { $text = (@($ps.EndInvoke($h)) | ForEach-Object { "$_" }) -join "`n" } catch { $state = 'failed' }
+        $ps.Dispose()
+    } else {
+        [void]$ps.BeginStop($null, $null)
+        $script:Rs = $null
+        $state = 'timeout'
+    }
+    # Trailing spaces off, runs of blank lines collapsed to one
+    $lines = New-Object System.Collections.Generic.List[string]
+    foreach ($l in ($text -split '\r?\n')) {
+        $l = $l.TrimEnd()
+        if ($l -or ($lines.Count -and $lines[$lines.Count - 1])) { $lines.Add($l) }
+    }
+    while ($lines.Count -and -not $lines[$lines.Count - 1]) { $lines.RemoveAt($lines.Count - 1) }
+    if (-not $lines.Count -and $state -eq 'ok') { $lines.Add('(none)') }
+    $script:Out.AddRange($lines)
+    Write-Host "`r" -NoNewline
+    switch ($state) {
+        'ok'      { Say "  [ OK ] $Label" 'Green' }
+        'timeout' {
+            $script:Out.Add("(timed out after ${Timeout}s - skipped)")
+            Say "  [WARN] $Label - timed out after ${Timeout}s" 'Yellow'
+        }
+        default   {
+            $script:Out.Add('(unavailable or command failed)')
+            Say "  [WARN] $Label - unavailable, skipped" 'Yellow'
+        }
+    }
+    Save-Report
+}
+
+# $Sections: label, scriptblock, label, scriptblock, ...
+# A '[[CHECKS]]' line in the output is replaced by the issues sections add with Add-Flag
+function Write-Report([string]$Path, [string]$Title, [string]$Subject, [string]$Hint, [string]$Privacy,
+                      [hashtable]$Vars, [object[]]$Sections, [int]$Timeout = 90) {
+    $script:Out.Clear()
+    $script:OutPath = $Path
+    $flags = New-Object System.Collections.Generic.List[string]
+    $Vars['Flags'] = $flags
+    $script:Out.Add("==================== $Title REPORT: $(Get-Date -Format 'yyyy-MM-dd HH:mm') ====================")
+    $script:Out.Add($Subject)
+    Save-Report
+    Say ""
+    Say "  [INFO] Writing $($Title.ToLower()) report to: $Path" 'Cyan'
+    Say "  [INFO] $Hint" 'Cyan'
+    for ($i = 0; $i -lt $Sections.Count; $i += 2) { Invoke-Collect $Sections[$i] $Sections[$i + 1] $Vars $Timeout }
+    $at = $script:Out.IndexOf('[[CHECKS]]')
+    if ($at -ge 0) {
+        $script:Out.RemoveAt($at)
+        if ($flags.Count) { $script:Out.InsertRange($at, [string[]]@($flags | ForEach-Object { "!! $_" })) }
+        else { $script:Out.Insert($at, 'No issues detected by the automated checks.') }
+    }
+    $script:Out.Add('')
+    $script:Out.Add('==================== END OF REPORT ====================')
+    Save-Report
+    Say "  [ OK ] Report complete: $Path" 'Green'
+    if ($at -ge 0) {
+        if ($flags.Count) { Say "  [WARN] $($flags.Count) issue(s) flagged - listed at the top of the report" 'Yellow' }
+        else { Say "  [ OK ] No issues flagged" 'Green' }
+    }
+    Say "  [INFO] $Privacy" 'Yellow'
+}
+
+# First section of every Windows report
+$SystemMapSection = {
+    $cs = Get-CimInstance Win32_ComputerSystem
+    $os = Get-CimInstance Win32_OperatingSystem
+    $nt = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+    "$env:COMPUTERNAME  $($cs.Manufacturer) $ModelName  $($os.Caption) $($nt.DisplayVersion) build $($os.BuildNumber).$($nt.UBR)"
+    $rows = New-Object System.Collections.Generic.List[string]
+    foreach ($c in @(Get-CimInstance Win32_Processor)) {
+        $rows.Add(('cpu      {0}  {1}c/{2}t' -f (Short $c.Name 60), $c.NumberOfCores, $c.NumberOfLogicalProcessors))
+    }
+    $mem = @(Get-CimInstance Win32_PhysicalMemory)
+    $slots = (@(Get-CimInstance Win32_PhysicalMemoryArray) | Measure-Object MemoryDevices -Sum).Sum
+    $rows.Add(('memory   {0}G  {1} of {2} slots  {3} MT/s' -f [math]::Round(($mem | Measure-Object Capacity -Sum).Sum / 1GB), $mem.Count, $slots, $mem[0].ConfiguredClockSpeed))
+    foreach ($g in @(Get-CimInstance Win32_VideoController)) {
+        $res = if ($g.CurrentHorizontalResolution) { "$($g.CurrentHorizontalResolution)x$($g.CurrentVerticalResolution) @ $($g.CurrentRefreshRate)Hz" } else { 'no display' }
+        $rows.Add(('gpu      {0}  {1}' -f $g.Name, $res))
+    }
+    foreach ($d in @(Get-PhysicalDisk | Sort-Object DeviceId)) {
+        $rows.Add(('disk     {0}  {1} {2}  {3}G  {4}' -f $d.FriendlyName, $d.BusType, $d.MediaType, [math]::Round($d.Size / 1GB), $d.HealthStatus))
+    }
+    foreach ($v in Get-FixedVolumes) {
+        $u = $v.Size - $v.SizeRemaining
+        $rows.Add(('volume   {0}:  {1}  {2:n0}G/{3:n0}G ({4:n0}%)' -f $v.DriveLetter, $v.FileSystem, ($u / 1GB), ($v.Size / 1GB), ($u / $v.Size * 100)))
+    }
+    foreach ($n in @(Get-NetAdapter -Physical | Where-Object Status -eq 'Up')) {
+        $ip = (@(Get-NetIPAddress -InterfaceIndex $n.ifIndex -AddressFamily IPv4) | Select-Object -First 1).IPAddress
+        $rows.Add(('network  {0}  {1}  {2}' -f $n.Name, $n.LinkSpeed, $(if ($ip) { $ip } else { '-' })))
+    }
+    foreach ($b in @(Get-Battery)) { $rows.Add(('battery  {0}% of design capacity  {1} cycles' -f $b.HealthPct, $b.Cycles)) }
+    $tpm = Get-Tpm
+    $bl = (Get-BitLockerVolume -MountPoint $env:SystemDrive).ProtectionStatus
+    $rows.Add(('security BitLocker {0} {1}  Secure Boot {2}  TPM {3}' -f $env:SystemDrive, $(if ($bl) { "$bl".ToLower() } else { 'n/a' }), (Get-SecureBoot),
+        $(if ($tpm.TpmReady) { 'ready' } elseif ($tpm.TpmPresent) { 'not ready' } else { 'none' })))
+    Tree $rows
 }
 BLOCK
 )

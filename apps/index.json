@@ -33,12 +33,16 @@
    "purpose": "Compare two folders by file content, copy what is missing, replace older versions, remove duplicates."
   },
   {
+   "name": "lagcheck",
+   "purpose": "Find what makes a Windows PC laggy: samples CPU, memory, kernel pool, disk and processes, times real actions."
+  },
+  {
    "name": "shortcuts",
    "purpose": "List every script in this repo and turn its typed shortcut on or off, so no command needs copying again."
   },
   {
    "name": "sysinfo",
-   "purpose": "Write a health report of a Windows laptop or Android phone, find what makes a PC laggy, or list its monitoring agents."
+   "purpose": "Write a health report of a Windows laptop or Android phone, or list its monitoring agents."
   },
   {
    "name": "tweaks",
