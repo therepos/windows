@@ -4,7 +4,7 @@
 # Usage:
 #   python3 scripts/docgen-pages.py [out_dir]   write index.html and downloadable files (default: _site)
 #   python3 scripts/docgen-pages.py --index     write apps/index.json, the script list apps/shortcuts.ps1 shows
-#   python3 scripts/docgen-pages.py --check     list scripts with no display name in NAMES; say if apps/index.json is stale
+#   python3 scripts/docgen-pages.py --check     say if apps/index.json is stale
 # =============================================================================
 
 import html
@@ -19,31 +19,6 @@ OUTPUT_HTML = os.path.join(OUT_DIR, 'index.html')
 KINDS = {'.ps1': 'PowerShell', '.bat': 'Batch', '.cmd': 'Batch', '.py': 'Python'}
 REPO_URL = 'https://github.com/therepos/windows'
 INDEX_JSON = os.path.join('apps', 'index.json')
-
-# Display name per script: Title Case words, acronyms in caps (lint fails on a missing entry)
-NAMES = {
-    'addinexport': 'Add-in Export',
-    'addinsetup': 'Add-in Setup',
-    'agentprofiler': 'Agent Profiler',
-    'appupdate': 'App Update',
-    'checkenv': 'Check Env',
-    'cleanup': 'Cleanup',
-    'copilotreset': 'Copilot Reset',
-    'extractfiles': 'Extract Files',
-    'filesend': 'File Send',
-    'filemap': 'File Map',
-    'filesync': 'File Sync',
-    'kbbundle': 'KB Bundle',
-    'kbprofile': 'KB Profile',
-    'kbrcm': 'KB RCM',
-    'oleextract': 'OLE Extract',
-    'scanfiles': 'Scan Files',
-    'shortcuts': 'Shortcuts',
-    'systeminfo': 'System Info',
-    'tweaks': 'Tweaks',
-    'win11setup': 'Win11 Setup',
-    'zipper': 'Zipper',
-}
 
 # Inline icons (Lucide copy/download/check, GitHub mark), stroke/fill from currentColor
 ICON_COPY = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>'
@@ -88,13 +63,12 @@ def html_rows(run_by_command):
     for filename in scripts():
         stem, ext = os.path.splitext(filename)
         l1, l2 = header(os.path.join('apps', filename))
-        name = NAMES.get(stem, stem[0].upper() + stem[1:])
         purpose = purpose_of(l2)
         is_cmd = l1.startswith('# irm ')
         if is_cmd != run_by_command:
             continue
         button = actions(filename, l1[2:] if is_cmd else '')
-        rows.append(row(name, purpose, button))
+        rows.append(row(stem, purpose, button))
     return '\n'.join(rows)
 
 PAGE = """<!DOCTYPE html>
@@ -184,14 +158,14 @@ def generate_html():
     with open(OUTPUT_HTML, 'w') as out:
         out.write(page)
 
-# Bootstrap scripts (name, display name, purpose): the ones a shortcut can run
+# Bootstrap scripts (name, purpose): the ones a shortcut can run
 def index_text():
     items = []
     for filename in scripts():
         stem, ext = os.path.splitext(filename)
         l1, l2 = header(os.path.join('apps', filename))
         if ext == '.ps1' and l1.startswith('# irm '):
-            items.append({'name': stem, 'title': NAMES.get(stem, stem), 'purpose': purpose_of(l2)})
+            items.append({'name': stem, 'purpose': purpose_of(l2)})
     return json.dumps({'scripts': items}, indent=1) + '\n'
 
 def index_current():
@@ -202,13 +176,10 @@ def index_current():
         return False
 
 def check():
-    missing = [f for f in scripts() if os.path.splitext(f)[0] not in NAMES]
-    for f in missing:
-        print('apps/{}: no display name in NAMES (scripts/docgen-pages.py)'.format(f))
     stale = not index_current()
     if stale:
         print('{}: out of date (scripts/lint.sh --fix)'.format(INDEX_JSON))
-    return 1 if missing or stale else 0
+    return 1 if stale else 0
 
 if __name__ == "__main__":
     if OUT_DIR == '--check':
