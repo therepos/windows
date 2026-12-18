@@ -2,7 +2,7 @@
 # Purpose: Write a health report of a Windows laptop or Android phone, or list its monitoring agents
 # =============================================================================
 # Usage:
-#   1 = Windows laptop
+#   1 = Windows laptop  Screen: what needs attention in plain words and the fix for each; details go to the report
 #   2 = Android phone   USB cable, USB debugging on
 #   3 = Both
 #   4 = Agents          monitoring agents found by process, service and driver, and what each typically sees
@@ -15,7 +15,7 @@
 # =============================================================================
 
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/sysinfo.ps1'
-$Version   = '2026.12.18.6'
+$Version   = '2026.12.18.7'
 
 # >>> elevate
 function Test-Admin {
@@ -459,8 +459,8 @@ function Invoke-Collect([string]$Label, [scriptblock]$Body, [hashtable]$Vars, [i
 
 # $Sections: label, scriptblock, label, scriptblock, ...
 # A '[[CHECKS]]' line in the output is replaced by the issues sections add with Add-Flag
-# -Quiet (needs the progress block): one live line while it runs and nothing after it; the script shows its own
-# result from $script:ReportFlags, $script:ReportFindings and $script:ReportSkipped (sections that did not finish)
+# -Quiet (needs the progress block): one live line while it runs and nothing after it; the script then calls
+# Show-ReportResult, which reads $script:ReportFindings and $script:ReportSkipped (sections that did not finish)
 function Write-Report([string]$Path, [string]$Title, [string]$Subject, [string]$Hint, [string]$Privacy,
                       [hashtable]$Vars, [object[]]$Sections, [int]$Timeout = 90, [switch]$Quiet) {
     $script:Out.Clear()
@@ -503,6 +503,40 @@ function Write-Report([string]$Path, [string]$Title, [string]$Subject, [string]$
         else { Say "  [ OK ] No issues flagged" 'Green' }
     }
     Say "  [INFO] $Privacy" 'Yellow'
+}
+
+# Screen result of a quiet report, for a non-technical user: findings grouped by key through $Advice
+# (key -> Rank 1 worst | 2, Say, Do), worst first, details then one Fix each; flags whose key is not in
+# $Advice are notes, only counted. $Many takes the count as {0}; $None is the Green line and Gray lines after it
+function Show-ReportResult([string]$Path, [hashtable]$Advice, [string]$One, [string]$Many, [string[]]$None) {
+    $groups = [ordered]@{}
+    $notes = 0
+    foreach ($f in $script:ReportFindings) {
+        $key, $detail = "$f" -split "`t", 2
+        if (-not $key -or -not $Advice[$key]) { $notes++; continue }
+        if (-not $groups.Contains($key)) { $groups[$key] = New-Object System.Collections.Generic.List[string] }
+        if ($detail -and -not $groups[$key].Contains($detail) -and $groups[$key].Count -lt 3) { $groups[$key].Add($detail) }
+    }
+    $keys = @(foreach ($r in 1, 2) { $groups.Keys | Where-Object { $Advice[$_].Rank -eq $r } })
+    if (-not $keys.Count) {
+        Say "  $($None[0])" 'Green'
+        foreach ($l in @($None | Select-Object -Skip 1)) { Say "  $l" 'Gray' }
+    } else {
+        Say "  $(if ($keys.Count -eq 1) { $One } else { $Many -f $keys.Count })" 'Cyan'
+        $n = 0
+        foreach ($k in $keys) {
+            $n++
+            $a = $Advice[$k]
+            Write-Host ''
+            Say ('  {0}  {1}' -f $n, $a.Say) $(if ($a.Rank -eq 1) { 'Yellow' } else { 'White' })
+            if ($groups[$k].Count) { Say "     $($groups[$k] -join ', ')" 'DarkGray' }
+            Say "     Fix: $($a.Do)" 'Gray'
+        }
+    }
+    Write-Host ''
+    if ($notes) { Say "  $notes smaller note$(if ($notes -ne 1) { 's' }) in the report." 'Gray' }
+    if ($script:ReportSkipped.Count) { Say "  [WARN] $($script:ReportSkipped.Count) check$(if ($script:ReportSkipped.Count -ne 1) { 's' }) did not finish (named in the report)." 'Yellow' }
+    Say "  Report: $Path" 'Green'
 }
 
 # First section of every Windows report
@@ -601,45 +635,44 @@ $LaptopSections = @(
     Row 'Memory free/total:' ('{0:n1}G/{1:n1}G' -f ($os.FreePhysicalMemory / 1MB), ($os.TotalVisibleMemorySize / 1MB))
     Row 'Last update:' $(if ($last) { '{0} on {1:yyyy-MM-dd}' -f $last.HotFixID, $last.InstalledOn } else { '(unknown)' })
 
-    $issues = New-Object System.Collections.Generic.List[string]
     # Code 22 is a device disabled on purpose
     $bad = @(Get-ProblemDevices | Where-Object ConfigManagerErrorCode -ne 22)
-    if ($bad.Count) { $issues.Add("$($bad.Count) device(s) with a driver problem - see DEVICES") }
+    if ($bad.Count) { Add-Flag "$($bad.Count) device(s) with a driver problem - see DEVICES" 'driver' "$(($bad | Select-Object -First 2 | ForEach-Object { $_.Name }) -join ', ')" }
     foreach ($v in Get-FixedVolumes) {
         $p = [math]::Round(($v.Size - $v.SizeRemaining) / $v.Size * 100)
-        if ($p -ge 85) { $issues.Add("Drive $($v.DriveLetter): at $p% - see DISKS") }
+        if ($p -ge 85) { Add-Flag "Drive $($v.DriveLetter): at $p% - see DISKS" 'diskfull' "$($v.DriveLetter): is $p % full" }
     }
     foreach ($d in @(Get-PhysicalDisk)) {
-        if ($d.HealthStatus -and "$($d.HealthStatus)" -ne 'Healthy') { $issues.Add("Disk $($d.FriendlyName): $($d.HealthStatus) - see DISKS") }
+        if ($d.HealthStatus -and "$($d.HealthStatus)" -ne 'Healthy') { Add-Flag "Disk $($d.FriendlyName): $($d.HealthStatus) - see DISKS" 'diskbad' }
         $r = $d | Get-StorageReliabilityCounter
-        if ($r.Wear -ge 80) { $issues.Add("Disk $($d.FriendlyName): $($r.Wear)% worn - see DISKS") }
-        if ($r.ReadErrorsUncorrected -gt 0) { $issues.Add("Disk $($d.FriendlyName): $($r.ReadErrorsUncorrected) uncorrected read errors - see DISKS") }
+        if ($r.Wear -ge 80) { Add-Flag "Disk $($d.FriendlyName): $($r.Wear)% worn - see DISKS" 'diskbad' "$($r.Wear) % worn" }
+        if ($r.ReadErrorsUncorrected -gt 0) { Add-Flag "Disk $($d.FriendlyName): $($r.ReadErrorsUncorrected) uncorrected read errors - see DISKS" 'diskbad' 'read errors' }
     }
     foreach ($b in @(Get-Battery)) {
-        if ($b.HealthPct -and $b.HealthPct -lt 80) { $issues.Add("Battery at $($b.HealthPct)% of design capacity ($($b.Cycles) cycles) - see BATTERY & POWER") }
+        if ($b.HealthPct -and $b.HealthPct -lt 80) { Add-Flag "Battery at $($b.HealthPct)% of design capacity ($($b.Cycles) cycles) - see BATTERY & POWER" 'battery' "$($b.HealthPct) % of its capacity when new" }
     }
     $pend = Get-PendingReboot
-    if ($pend) { $issues.Add("Restart pending ($pend)") }
-    if ($last -and $last.InstalledOn -lt (Get-Date).AddDays(-60)) { $issues.Add("No update installed for $(((Get-Date) - $last.InstalledOn).Days) days - see UPDATES") }
-    if ((Get-SecureBoot) -eq 'off') { $issues.Add('Secure Boot off - see SECURITY') }
+    if ($pend) { Add-Flag "Restart pending ($pend)" 'restart' }
+    if ($last -and $last.InstalledOn -lt (Get-Date).AddDays(-60)) { Add-Flag "No update installed for $(((Get-Date) - $last.InstalledOn).Days) days - see UPDATES" 'updates' "$(((Get-Date) - $last.InstalledOn).Days) days since the last one" }
+    if ((Get-SecureBoot) -eq 'off') { Add-Flag 'Secure Boot off - see SECURITY' 'protect' 'Secure Boot' }
     $tpm = Get-Tpm
-    if ($tpm -and -not $tpm.TpmReady) { $issues.Add($(if ($tpm.TpmPresent) { 'TPM present but not ready - see SECURITY' } else { 'No TPM found - see SECURITY' })) }
+    if ($tpm -and -not $tpm.TpmReady) { Add-Flag $(if ($tpm.TpmPresent) { 'TPM present but not ready - see SECURITY' } else { 'No TPM found - see SECURITY' }) 'protect' 'security chip (TPM)' }
     $bl = Get-BitLockerVolume -MountPoint $env:SystemDrive
-    if ($bl -and "$($bl.ProtectionStatus)" -ne 'On') { $issues.Add("BitLocker protection off on $env:SystemDrive - see SECURITY") }
+    if ($bl -and "$($bl.ProtectionStatus)" -ne 'On') { Add-Flag "BitLocker protection off on $env:SystemDrive - see SECURITY" 'protect' 'disk encryption (BitLocker)' }
     $mp = Get-MpComputerStatus
     if ($mp -and $mp.AMRunningMode -eq 'Normal') {
-        if (-not $mp.RealTimeProtectionEnabled) { $issues.Add('Defender real-time protection off - see SECURITY') }
+        if (-not $mp.RealTimeProtectionEnabled) { Add-Flag 'Defender real-time protection off - see SECURITY' 'antivirus' 'it is switched off' }
         $age = ((Get-Date) - $mp.AntivirusSignatureLastUpdated).Days
-        if ($age -gt 7) { $issues.Add("Defender signatures $age days old - see SECURITY") }
+        if ($age -gt 7) { Add-Flag "Defender signatures $age days old - see SECURITY" 'antivirus' "not updated for $age days" }
     }
     $k41 = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Power'; Id = 41; StartTime = (Get-Date).AddDays(-30) }).Count
-    if ($k41) { $issues.Add("$k41 unexpected shutdown(s) in 30 days - see LOGS") }
+    if ($k41) { Add-Flag "$k41 unexpected shutdown(s) in 30 days - see LOGS" 'crash' "$k41 sudden shutdown$(if ($k41 -ne 1) { 's' }) in 30 days" }
     $bsod = @(Get-ChildItem -LiteralPath "$env:windir\Minidump" -File | Where-Object LastWriteTime -gt (Get-Date).AddDays(-30)).Count
-    if ($bsod) { $issues.Add("$bsod blue screen(s) in 30 days - see LOGS") }
+    if ($bsod) { Add-Flag "$bsod blue screen(s) in 30 days - see LOGS" 'crash' "$bsod blue screen$(if ($bsod -ne 1) { 's' }) in 30 days" }
 
     ''
     '---- Checks ----'
-    if ($issues.Count) { $issues | ForEach-Object { "!! $_" } } else { 'No issues detected by the automated checks.' }
+    '[[CHECKS]]'
 },
 'WINDOWS / BIOS', {
     $os = Get-CimInstance Win32_OperatingSystem
@@ -815,10 +848,38 @@ $LaptopSections = @(
 }
 )
 
+# Screen result per finding key (Add-Flag <text> <key> <detail>): Rank 1 = act now, 2 = worth fixing
+$HealthAdvice = @{
+    diskbad   = @{ Rank = 1; Say = 'The disk reports faults'; Do = 'Back up your files now, then have the disk replaced.' }
+    diskfull  = @{ Rank = 1; Say = 'A drive is almost full'; Do = "Free up space (the 'cleanup' script helps)." }
+    antivirus = @{ Rank = 1; Say = 'Virus protection is off or out of date'; Do = 'Open Windows Security, turn protection on and update it.' }
+    restart   = @{ Rank = 1; Say = 'A restart is waiting'; Do = 'Restart now (Start > Power > Restart).' }
+    updates   = @{ Rank = 1; Say = 'Windows has not been updated for a while'; Do = 'Settings > Windows Update > Check for updates.' }
+    hot       = @{ Rank = 1; Say = 'The battery is hot'; Do = 'Unplug the phone and let it cool.' }
+    storage   = @{ Rank = 1; Say = 'Storage is almost full'; Do = 'Delete photos, videos or apps you do not need.' }
+    patch     = @{ Rank = 1; Say = 'The phone has not had a security update for a while'; Do = 'Settings > System > Software update.' }
+    battery   = @{ Rank = 2; Say = 'The battery is worn'; Do = 'Have it replaced when it no longer lasts long enough.' }
+    protect   = @{ Rank = 2; Say = 'A security protection is off'; Do = 'Tell IT, or whoever set up this PC.' }
+    driver    = @{ Rank = 2; Say = 'A device has a driver problem'; Do = 'Install driver updates from the PC maker.' }
+    crash     = @{ Rank = 2; Say = 'The PC has crashed or lost power recently'; Do = 'If it keeps happening, show the report to whoever helps you.' }
+    appcrash  = @{ Rank = 2; Say = 'Apps have crashed'; Do = 'Update or reinstall the app that keeps crashing.' }
+}
+
+# One live line while the report is written, then the result in plain words; the details stay in the report
+function Write-HealthReport([string]$Path, [string]$Title, [string]$Subject, [string]$Hint, [string]$Thing, [string]$Privacy, [hashtable]$Vars, [object[]]$Sections) {
+    Say ''
+    Say "  Checking this ${Thing}: $Hint" 'Gray'
+    Write-Host ''
+    Write-Report $Path $Title $Subject '' '' $Vars $Sections -Quiet
+    Show-ReportResult $Path $HealthAdvice "1 thing needs attention on this $Thing" "{0} things need attention on this $Thing" @(
+        "No problems found on this $Thing.")
+    Say "  $Privacy" 'Yellow'
+}
+
 function Get-LaptopReport {
     $name = Get-LaptopModelName
-    Write-Report (Join-Path $OutDir "Data System $(ConvertTo-OneWord $name) $Stamp.txt") 'WINDOWS' "Computer: $env:COMPUTERNAME" `
-        'Takes 1-2 minutes.' 'Contains serials, MACs and IPs - review before sharing.' @{ ModelName = $name } $LaptopSections
+    Write-HealthReport (Join-Path $OutDir "Data System $(ConvertTo-OneWord $name) $Stamp.txt") 'WINDOWS' "Computer: $env:COMPUTERNAME" `
+        '1-2 minutes.' 'laptop' 'Holds serials, MACs and IPs: review before sharing.' @{ ModelName = $name } $LaptopSections
 }
 
 # =====================================================================
@@ -920,22 +981,21 @@ $PhoneSections = @(
     Row 'Uptime:' ('{0}d {1}h' -f [math]::Floor($upS / 86400), [math]::Floor(($upS % 86400) / 3600))
     Row 'Battery:' "$($b['level'])%, $($BatStatus[$b['status']])"
 
-    $issues = New-Object System.Collections.Generic.List[string]
     $patch = [datetime]::MinValue
     if ([datetime]::TryParseExact("$($p['ro.build.version.security_patch'])", 'yyyy-MM-dd', $null, 'None', [ref]$patch)) {
         $age = ((Get-Date) - $patch).Days
-        if ($age -gt 90) { $issues.Add("Security patch is $age days old - check for a system update") }
+        if ($age -gt 90) { Add-Flag "Security patch is $age days old - check for a system update" 'patch' "$age days old" }
     }
-    if ($b['health'] -and $b['health'] -ne '2') { $issues.Add("Battery health: $($BatHealth[$b['health']]) - see BATTERY") }
-    if ($cap['pct'] -and $cap['pct'] -lt 80) { $issues.Add("Battery at $($cap['pct'])% of design capacity - see BATTERY") }
-    if ([double]$b['temperature'] -ge 450) { $issues.Add(('Battery at {0:n1}C - see BATTERY' -f ([double]$b['temperature'] / 10))) }
-    if ($d -and $d.Pct -ge 85) { $issues.Add("Storage at $($d.Pct)% - see STORAGE") }
+    if ($b['health'] -and $b['health'] -ne '2') { Add-Flag "Battery health: $($BatHealth[$b['health']]) - see BATTERY" 'battery' }
+    if ($cap['pct'] -and $cap['pct'] -lt 80) { Add-Flag "Battery at $($cap['pct'])% of design capacity - see BATTERY" 'battery' "$($cap['pct']) % of its capacity when new" }
+    if ([double]$b['temperature'] -ge 450) { Add-Flag ('Battery at {0:n1}C - see BATTERY' -f ([double]$b['temperature'] / 10)) 'hot' ('{0:n0} C' -f ([double]$b['temperature'] / 10)) }
+    if ($d -and $d.Pct -ge 85) { Add-Flag "Storage at $($d.Pct)% - see STORAGE" 'storage' "$($d.Pct) % used" }
     $cr = @(Get-CrashApps (Get-Crashes))
-    if ($cr.Count) { $issues.Add("$($cr.Count) app crash(es) logged - see CRASHES") }
+    if ($cr.Count) { Add-Flag "$($cr.Count) app crash(es) logged - see CRASHES" 'appcrash' "$((@($cr | Select-Object -Unique | Select-Object -First 2)) -join ', ')" }
 
     ''
     '---- Checks ----'
-    if ($issues.Count) { $issues | ForEach-Object { "!! $_" } } else { 'No issues detected by the automated checks.' }
+    '[[CHECKS]]'
 },
 'DEVICE', {
     $p = Get-Props
@@ -1017,8 +1077,8 @@ function Get-PhoneReport {
     if (-not $serial) { return }
     $adb = (Get-Command adb).Source
     $model = "$(& $adb -s $serial shell getprop ro.product.model)".Trim()
-    Write-Report (Join-Path $OutDir "Data Phone $(ConvertTo-OneWord $model) $Stamp.txt") 'ANDROID' "Device: $model" `
-        'Takes about a minute. Keep the phone plugged in and unlocked.' 'Contains serials and IPs - review before sharing.' `
+    Write-HealthReport (Join-Path $OutDir "Data Phone $(ConvertTo-OneWord $model) $Stamp.txt") 'ANDROID' "Device: $model" `
+        'about a minute. Keep it plugged in and unlocked.' 'phone' 'Holds serials and IPs: review before sharing.' `
         @{ Adb = $adb; Serial = $serial } $PhoneSections
 }
 
@@ -1776,5 +1836,7 @@ switch ($choice) {
     '4' { $script:AgentOutDir = $OutDir; Invoke-AgentScan }
 }
 
-Say ""
-Say "  Reports are in: $OutDir" 'Green'
+if ($choice -eq '4') {
+    Say ""
+    Say "  Reports are in: $OutDir" 'Green'
+}
