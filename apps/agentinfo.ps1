@@ -1,21 +1,19 @@
-# irm "https://github.com/therepos/windows/raw/main/apps/agentprofiler.ps1?$(Get-Random)" | iex
-# Purpose: List the monitoring agents on this PC, or measure which of them react to file transfers
+# irm "https://github.com/therepos/windows/raw/main/apps/agentinfo.ps1?$(Get-Random)" | iex
+# Purpose: Measure which monitoring agents on this PC react to file transfers
 # =============================================================================
 # Usage:
-#   1 = Scan        agents found by process, service and driver, and what each typically sees
-#   2 = Full test   which agents react to a loopback, peer and internet transfer
-#   3 = Settings    peer, test content, internet upload, 'agentprofiler' shortcut
+#   1 = Full test   which agents react to a loopback, peer and internet transfer
+#   2 = Settings    peer, test content, internet upload, 'agentinfo' shortcut
 #   0 = Exit
 #
 # Note:
-#   Scan needs no admin and no network
-#   Full test needs admin and asks y/N before it sends anything
-#   Output: Scan Agents <pc>, Test Agents <pc> yyyyMMdd-HHmm.txt in Downloads
+#   Needs admin and asks y/N before it sends anything
+#   Output: Test Agents <pc> yyyyMMdd-HHmm.txt in Downloads. The list of agents alone: sysinfo, option 5
 # =============================================================================
 
-$Version      = '2026.12.18.2'
-$ScriptUrl    = 'https://github.com/therepos/windows/raw/main/apps/agentprofiler.ps1'
-$ToolDir      = Join-Path $env:LOCALAPPDATA 'agentprofiler'
+$Version      = '2026.12.18.3'
+$ScriptUrl    = 'https://github.com/therepos/windows/raw/main/apps/agentinfo.ps1'
+$ToolDir      = Join-Path $env:LOCALAPPDATA 'agentinfo'
 $MarkerFile   = Join-Path $ToolDir 'run-fulltest.flag'
 $SettingsFile = Join-Path $ToolDir 'settings.json'
 
@@ -527,6 +525,7 @@ $DefaultPeerPort = 53318    # filesend Receive
 $UploadUrls      = @('https://httpbin.org/post', 'https://postman-echo.com/post')
 $TlsInspectors   = 'Zscaler|Netskope|Forcepoint|Palo Alto|Fortinet|FortiGate|Umbrella|Blue ?Coat|Symantec|McAfee|Skyhigh|Trellix|iboss|Menlo|Sophos|Check Point|Barracuda|WatchGuard|SonicWall|Cisco|Gateway CA'
 
+# >>> agents
 # =============================================================================
 #  KNOWLEDGE BASE
 #  What a product of each kind typically does. The configuration on this PC decides what it really does.
@@ -751,99 +750,6 @@ function Get-ErrorText($err) {
 }
 
 # =============================================================================
-#  SETTINGS  (%LOCALAPPDATA%\agentprofiler\settings.json)
-# =============================================================================
-function Get-Settings {
-    $set = @{ Peer = ''; Content = 'neutral'; Upload = $true }
-    try {
-        if (Test-Path -LiteralPath $SettingsFile) {
-            $j = Get-Content -LiteralPath $SettingsFile -Raw -ErrorAction Stop | ConvertFrom-Json
-            if ("$($j.Peer)" -match '^[A-Za-z0-9][A-Za-z0-9.\-]*:\d{1,5}$') { $set.Peer = "$($j.Peer)" }
-            if ("$($j.Content)" -eq 'markers') { $set.Content = 'markers' }
-            if ($j.Upload -eq $false) { $set.Upload = $false }
-        }
-    } catch {}
-    return $set
-}
-function Save-Settings($set) {
-    try {
-        New-Item -ItemType Directory -Path $ToolDir -Force -ErrorAction Stop | Out-Null
-        $set | ConvertTo-Json | Set-Content -LiteralPath $SettingsFile -Encoding ASCII -ErrorAction Stop
-        return $true
-    } catch {
-        Say "  Could not save the settings: $(Get-ErrorText $_)" 'Red'
-        return $false
-    }
-}
-function Get-ContentLabel($set) { if ($set.Content -eq 'markers') { 'DLP markers' } else { 'neutral' } }
-
-# Returns 'back' or 'quit'
-function Show-Settings {
-    while ($true) {
-        $set = Get-Settings
-        $peer = if ($set.Peer) { $set.Peer } else { 'none' }
-        $upload = if ($set.Upload) { 'on' } else { 'off' }
-        $short = if (Test-Shortcut) { 'on' } else { 'off' }
-        Clear-Host
-        Write-Banner 'AGENT PROFILER > Settings'
-        Write-Option '1' "Set peer   [$peer]"
-        Write-Option '2' "Set test content   [$(Get-ContentLabel $set)]"
-        Write-Option '3' "Set internet upload   [$upload]"
-        Write-Option '4' ("Shortcut '{0}'   [{1}]" -f (Get-ShortcutName), $short)
-        Write-Option '5' 'Back'
-        Write-Option '0' 'Exit'
-        Write-Host ''
-        $k = Read-MenuKey 'Choose 0-5' '012345'
-        if ($k -eq '5') { return 'back' }
-        if ($k -eq '0') { return 'quit' }
-        Clear-Host
-        if ($k -eq '1') {
-            Write-Banner 'AGENT PROFILER > Settings > Peer'
-            Say '  A device on this network that accepts a TCP connection, so the test' 'Gray'
-            Say "  traffic really leaves this PC. A PC with filesend Receive open works (port $DefaultPeerPort)." 'Gray'
-            Say ''
-            $a = "$(Read-Host "  Peer name or address[:port] (blank = keep $peer, - = none)")".Trim()
-            if ($a -eq '-') {
-                $set.Peer = ''
-                if (Save-Settings $set) { Say '  Peer removed.' 'Green' }
-            } elseif ($a) {
-                $port = $DefaultPeerPort
-                $ok = $a -match '^([A-Za-z0-9][A-Za-z0-9.\-]*)(:(\d{1,5}))?$'
-                if ($ok -and $Matches[3]) { $port = [int]$Matches[3] }
-                if ($ok -and $port -ge 1 -and $port -le 65535) {
-                    $set.Peer = '{0}:{1}' -f $Matches[1], $port
-                    if (Save-Settings $set) { Say "  Peer set to $($set.Peer)." 'Green' }
-                } else {
-                    Say '  Not a name or address. Nothing changed.' 'Yellow'
-                }
-            } else {
-                Say '  Nothing changed.' 'Gray'
-            }
-        } elseif ($k -eq '2') {
-            Write-Banner 'AGENT PROFILER > Settings > Test content'
-            $set.Content = if ($set.Content -eq 'markers') { 'neutral' } else { 'markers' }
-            if (Save-Settings $set) {
-                Say "  Test content: $(Get-ContentLabel $set)." 'Green'
-                if ($set.Content -eq 'markers') {
-                    Say '  The test file now holds fake card, ID and bank numbers marked confidential.' 'Yellow'
-                    Say '  Sending it can raise a real DLP alert in your name.' 'Yellow'
-                } else {
-                    Say '  The test file holds plain sample text; a DLP rule will not match it.' 'Gray'
-                }
-            }
-        } elseif ($k -eq '3') {
-            Write-Banner 'AGENT PROFILER > Settings > Internet upload'
-            $set.Upload = -not $set.Upload
-            if (Save-Settings $set) { Say "  Internet upload: $(if ($set.Upload) { 'on' } else { 'off' })." 'Green' }
-        } else {
-            Write-Banner 'AGENT PROFILER > Settings > Shortcut'
-            Switch-Shortcut
-        }
-        if ((Read-Footer) -eq '0') { return 'quit' }
-    }
-}
-
-# =============================================================================
 #  INVENTORY  (processes, services, drivers; no admin)
 # =============================================================================
 $script:FileInfoCache = @{}
@@ -910,56 +816,57 @@ function Find-Agents($inv) {
 # =============================================================================
 #  REPORT  (title, SYSTEM MAP, HEALTH SUMMARY, sections, END OF REPORT)
 # =============================================================================
-$script:Out   = New-Object System.Collections.Generic.List[string]
-$script:Flags = New-Object System.Collections.Generic.List[string]
-function Reset-Report { $script:Out.Clear(); $script:Flags.Clear() }
-function Add-Line([string]$Text = '') { $script:Out.Add($Text) }
-function Add-Section([string]$Title) { Add-Line ''; Add-Line "========== $Title ==========" }
-function Add-Sub([string]$Title) { Add-Line ''; Add-Line "---- $Title ----" }
-function Add-Flag([string]$Text) { if (-not $script:Flags.Contains($Text)) { $script:Flags.Add($Text) } }
+$script:AgentOut   = New-Object System.Collections.Generic.List[string]
+$script:AgentFlags = New-Object System.Collections.Generic.List[string]
+$script:AgentOutDir = ''
+function Reset-AgentReport { $script:AgentOut.Clear(); $script:AgentFlags.Clear() }
+function Add-AgentLine([string]$Text = '') { $script:AgentOut.Add($Text) }
+function Add-AgentSection([string]$Title) { Add-AgentLine ''; Add-AgentLine "========== $Title ==========" }
+function Add-AgentSub([string]$Title) { Add-AgentLine ''; Add-AgentLine "---- $Title ----" }
+function Add-AgentFlag([string]$Text) { if (-not $script:AgentFlags.Contains($Text)) { $script:AgentFlags.Add($Text) } }
 # Runs one report section; a failure is noted in the report and does not stop the rest
-function Invoke-Section([string]$Name, [scriptblock]$Body) {
+function Invoke-AgentSection([string]$Name, [scriptblock]$Body) {
     $ok = $true
-    try { & $Body } catch { $ok = $false; Add-Line "(section failed: $(Get-ErrorText $_))" }
+    try { & $Body } catch { $ok = $false; Add-AgentLine "(section failed: $(Get-ErrorText $_))" }
     if ($ok) { Write-Host '  [ OK ]' -ForegroundColor Green -NoNewline } else { Write-Host '  [WARN]' -ForegroundColor Yellow -NoNewline }
     Write-Host " $Name" -ForegroundColor White
 }
 # Title, SYSTEM MAP (found products by kind) and HEALTH SUMMARY with the [[CHECKS]] placeholder
-function Add-ReportHead([string]$Title, $inv, $found) {
-    Add-Line ("{0}  {1}  {2}" -f $Title, $env:COMPUTERNAME, (Get-Date -Format 'yyyy-MM-dd HH:mm'))
-    Add-Line ''
-    Add-Line 'SYSTEM MAP'
-    Add-Line ("{0}  {1}" -f $env:COMPUTERNAME, $inv.Os).TrimEnd()
+function Add-AgentReportHead([string]$Title, $inv, $found) {
+    Add-AgentLine ("{0}  {1}  {2}" -f $Title, $env:COMPUTERNAME, (Get-Date -Format 'yyyy-MM-dd HH:mm'))
+    Add-AgentLine ''
+    Add-AgentLine 'SYSTEM MAP'
+    Add-AgentLine ("{0}  {1}" -f $env:COMPUTERNAME, $inv.Os).TrimEnd()
     $cats = @($Categories.Keys | Where-Object { $c = $_; @($found | Where-Object { $_.Agent.Cat -eq $c }).Count })
-    if (-not $cats.Count) { Add-Line '`- no known monitoring product found' }
+    if (-not $cats.Count) { Add-AgentLine '`- no known monitoring product found' }
     for ($i = 0; $i -lt $cats.Count; $i++) {
         $lastCat = ($i -eq $cats.Count - 1)
-        Add-Line ("{0} {1}" -f $(if ($lastCat) { '`-' } else { '|-' }), $Categories[$cats[$i]].Name)
+        Add-AgentLine ("{0} {1}" -f $(if ($lastCat) { '`-' } else { '|-' }), $Categories[$cats[$i]].Name)
         $items = @($found | Where-Object { $_.Agent.Cat -eq $cats[$i] })
         for ($j = 0; $j -lt $items.Count; $j++) {
             $state = if ($items[$j].Running) { 'running' } else { 'installed, not running' }
-            Add-Line ("{0}  {1} {2}  [{3}]" -f $(if ($lastCat) { ' ' } else { '|' }), $(if ($j -eq $items.Count - 1) { '`-' } else { '|-' }), $items[$j].Agent.Label, $state)
+            Add-AgentLine ("{0}  {1} {2}  [{3}]" -f $(if ($lastCat) { ' ' } else { '|' }), $(if ($j -eq $items.Count - 1) { '`-' } else { '|-' }), $items[$j].Agent.Label, $state)
         }
     }
-    Add-Line ''
-    Add-Line 'HEALTH SUMMARY'
-    Add-Line '[[CHECKS]]'
+    Add-AgentLine ''
+    Add-AgentLine 'HEALTH SUMMARY'
+    Add-AgentLine '[[CHECKS]]'
 }
-# Fills in the checks and writes the report to Downloads; returns the path, or '' when it cannot be written
-function Save-Report([string]$Kind, [string]$NoIssues) {
-    $at = $script:Out.IndexOf('[[CHECKS]]')
+# Fills in the checks and writes the report to $script:AgentOutDir (Downloads when not set); returns the path, or '' when it cannot be written
+function Save-AgentReport([string]$Kind, [string]$NoIssues) {
+    $at = $script:AgentOut.IndexOf('[[CHECKS]]')
     if ($at -ge 0) {
-        $script:Out.RemoveAt($at)
-        $lines = @($script:Flags | ForEach-Object { "!! $_" })
+        $script:AgentOut.RemoveAt($at)
+        $lines = @($script:AgentFlags | ForEach-Object { "!! $_" })
         if (-not $lines.Count) { $lines = @($NoIssues) }
-        $script:Out.InsertRange($at, [string[]]$lines)
+        $script:AgentOut.InsertRange($at, [string[]]$lines)
     }
     $name = '{0} Agents {1} {2}.txt' -f $Kind, ($env:COMPUTERNAME -replace '[^\w\-]', '-'), (Get-Date -Format 'yyyyMMdd-HHmm')
-    foreach ($dir in @((Get-DownloadsFolder), $env:USERPROFILE, [IO.Path]::GetTempPath())) {
+    foreach ($dir in @($script:AgentOutDir, (Get-DownloadsFolder), $env:USERPROFILE, [IO.Path]::GetTempPath())) {
         try {
             if (-not $dir -or -not (Test-Path -LiteralPath $dir -ErrorAction SilentlyContinue)) { continue }
             $file = Join-Path $dir $name
-            [IO.File]::WriteAllText($file, ($script:Out -join "`r`n") + "`r`n")
+            [IO.File]::WriteAllText($file, ($script:AgentOut -join "`r`n") + "`r`n")
             return $file
         } catch {}
     }
@@ -968,115 +875,116 @@ function Save-Report([string]$Kind, [string]$NoIssues) {
 function Add-AgentDetails($found) {
     foreach ($f in $found) {
         $a = $f.Agent; $c = $Categories[$a.Cat]
-        Add-Sub ("{0}  [{1}]" -f $a.Label, $(if ($f.Running) { 'running' } else { 'installed, not running' }))
-        Add-Line "Kind:     $($c.Name)"
-        Add-Line "Purpose:  $($c.Purpose)"
-        Add-Line "Found by: $($f.Found -join '; ')"
-        Add-Line 'Typically sees:'
-        foreach ($i in $c.Sees) { Add-Line "  + $i" }
-        Add-Line 'Typically does not see:'
-        foreach ($i in $c.NotSees) { Add-Line "  - $i" }
-        if ($a.Note) { Add-Line "Note:     $($a.Note)" }
+        Add-AgentSub ("{0}  [{1}]" -f $a.Label, $(if ($f.Running) { 'running' } else { 'installed, not running' }))
+        Add-AgentLine "Kind:     $($c.Name)"
+        Add-AgentLine "Purpose:  $($c.Purpose)"
+        Add-AgentLine "Found by: $($f.Found -join '; ')"
+        Add-AgentLine 'Typically sees:'
+        foreach ($i in $c.Sees) { Add-AgentLine "  + $i" }
+        Add-AgentLine 'Typically does not see:'
+        foreach ($i in $c.NotSees) { Add-AgentLine "  - $i" }
+        if ($a.Note) { Add-AgentLine "Note:     $($a.Note)" }
     }
 }
 function Add-ContentFlags($found) {
     $readers = @($found | Where-Object { $_.Running -and $Categories[$_.Agent.Cat].Content } |
         ForEach-Object { '{0} ({1})' -f $_.Agent.Label, $Categories[$_.Agent.Cat].Content })
-    if ($readers.Count) { Add-Flag ("Can typically read content: {0}." -f ($readers -join ', ')) }
+    if ($readers.Count) { Add-AgentFlag ("Can typically read content: {0}." -f ($readers -join ', ')) }
     $edr = @($found | Where-Object { $_.Running -and $_.Agent.Cat -eq 'EDR' } | ForEach-Object { $_.Agent.Label })
-    if ($edr.Count) { Add-Flag ("Records program, file-name and connection activity: {0}." -f ($edr -join ', ')) }
+    if ($edr.Count) { Add-AgentFlag ("Records program, file-name and connection activity: {0}." -f ($edr -join ', ')) }
 }
+# <<< agents
 
 # =============================================================================
-#  OPTION 1 - SCAN  (reads the process, service and driver lists; no admin, no network)
+#  SETTINGS  (%LOCALAPPDATA%\agentinfo\settings.json)
 # =============================================================================
-function Invoke-Scan {
-    Reset-Report
-    Say '  Reading processes, services and drivers...' 'DarkGray'
-    $inv = $null
-    try { $inv = Get-Inventory } catch {
-        Say "  Could not read the process list: $(Get-ErrorText $_)" 'Red'
-        return
+function Get-Settings {
+    $set = @{ Peer = ''; Content = 'neutral'; Upload = $true }
+    try {
+        if (Test-Path -LiteralPath $SettingsFile) {
+            $j = Get-Content -LiteralPath $SettingsFile -Raw -ErrorAction Stop | ConvertFrom-Json
+            if ("$($j.Peer)" -match '^[A-Za-z0-9][A-Za-z0-9.\-]*:\d{1,5}$') { $set.Peer = "$($j.Peer)" }
+            if ("$($j.Content)" -eq 'markers') { $set.Content = 'markers' }
+            if ($j.Upload -eq $false) { $set.Upload = $false }
+        }
+    } catch {}
+    return $set
+}
+function Save-Settings($set) {
+    try {
+        New-Item -ItemType Directory -Path $ToolDir -Force -ErrorAction Stop | Out-Null
+        $set | ConvertTo-Json | Set-Content -LiteralPath $SettingsFile -Encoding ASCII -ErrorAction Stop
+        return $true
+    } catch {
+        Say "  Could not save the settings: $(Get-ErrorText $_)" 'Red'
+        return $false
     }
-    $found = @(Find-Agents $inv)
-    Add-ReportHead 'AGENT SCAN' $inv $found
-    Add-ContentFlags $found
+}
+function Get-ContentLabel($set) { if ($set.Content -eq 'markers') { 'DLP markers' } else { 'neutral' } }
 
-    Invoke-Section 'Known agents' {
-        Add-Section 'KNOWN AGENTS'
-        if (-not $found.Count) { Add-Line 'None of the known products was found. See the third-party lists below for others.' }
-        Add-AgentDetails $found
-    }
-    $knownSvc = @($Agents | ForEach-Object { $_.Svc })
-    $knownDrv = @($Agents | ForEach-Object { $_.Drv })
-    $script:ScanOther = 0
-    Invoke-Section 'Third-party services' {
-        Add-Section 'THIRD-PARTY SERVICES (running, not Microsoft)'
-        Add-Line ('{0,-32} {1,-30} {2}' -f 'Service', 'Publisher', 'Description')
-        foreach ($s in @($inv.Svcs | Where-Object { $_.State -eq 'Running' } | Sort-Object Name)) {
-            $fi = Get-FileInfoText (Resolve-ImagePath $s.PathName)
-            if ($fi.Company -match '^Microsoft') { continue }
-            $mark = if ($knownSvc -contains "$($s.Name)".ToLower()) { '*' } else { ' '; $script:ScanOther++ }
-            Add-Line ('{0,-32} {1,-30} {2}' -f ("$mark$($s.Name)"), $(if ($fi.Company) { $fi.Company } else { '(unknown)' }), "$($s.DisplayName)")
-        }
-        Add-Line '* = part of a known agent above'
-    }
-    Invoke-Section 'Third-party drivers' {
-        Add-Section 'THIRD-PARTY DRIVERS (running, not Microsoft)'
-        Add-Line ('{0,-32} {1,-30} {2}' -f 'Driver', 'Publisher', 'Description')
-        foreach ($d in @($inv.Drvs | Where-Object { $_.State -eq 'Running' } | Sort-Object Name)) {
-            $fi = Get-FileInfoText (Resolve-ImagePath $d.PathName)
-            if ($fi.Company -match '^Microsoft') { continue }
-            $mark = if ($knownDrv -contains "$($d.Name)".ToLower()) { '*' } else { ' ' }
-            Add-Line ('{0,-32} {1,-30} {2}' -f ("$mark$($d.Name)"), $(if ($fi.Company) { $fi.Company } else { '(unknown)' }), $(if ($fi.Description) { $fi.Description } else { "$($d.DisplayName)" }))
-        }
-    }
-    $script:ScanProcs = 0
-    Invoke-Section 'Processes' {
-        Add-Section 'PROCESSES (name, count, publisher, description)'
-        $svcPath = @{}
-        foreach ($s in $inv.Svcs) { if ($s.ProcessId) { $svcPath[[int]$s.ProcessId] = Resolve-ImagePath $s.PathName } }
-        foreach ($g in @($inv.Procs | Group-Object Name | Sort-Object Name)) {
-            $script:ScanProcs++
-            # Protected agents hide their path from a non-admin: their service gives it
-            $path = ''
-            foreach ($p in $g.Group) {
-                if ($p.ExecutablePath) { $path = $p.ExecutablePath; break }
-                if ($svcPath.ContainsKey([int]$p.ProcessId)) { $path = $svcPath[[int]$p.ProcessId]; break }
+# Returns 'back' or 'quit'
+function Show-Settings {
+    while ($true) {
+        $set = Get-Settings
+        $peer = if ($set.Peer) { $set.Peer } else { 'none' }
+        $upload = if ($set.Upload) { 'on' } else { 'off' }
+        $short = if (Test-Shortcut) { 'on' } else { 'off' }
+        Clear-Host
+        Write-Banner 'AGENT INFO > Settings'
+        Write-Option '1' "Set peer   [$peer]"
+        Write-Option '2' "Set test content   [$(Get-ContentLabel $set)]"
+        Write-Option '3' "Set internet upload   [$upload]"
+        Write-Option '4' ("Shortcut '{0}'   [{1}]" -f (Get-ShortcutName), $short)
+        Write-Option '5' 'Back'
+        Write-Option '0' 'Exit'
+        Write-Host ''
+        $k = Read-MenuKey 'Choose 0-5' '012345'
+        if ($k -eq '5') { return 'back' }
+        if ($k -eq '0') { return 'quit' }
+        Clear-Host
+        if ($k -eq '1') {
+            Write-Banner 'AGENT INFO > Settings > Peer'
+            Say '  A device on this network that accepts a TCP connection, so the test' 'Gray'
+            Say "  traffic really leaves this PC. A PC with filesend Receive open works (port $DefaultPeerPort)." 'Gray'
+            Say ''
+            $a = "$(Read-Host "  Peer name or address[:port] (blank = keep $peer, - = none)")".Trim()
+            if ($a -eq '-') {
+                $set.Peer = ''
+                if (Save-Settings $set) { Say '  Peer removed.' 'Green' }
+            } elseif ($a) {
+                $port = $DefaultPeerPort
+                $ok = $a -match '^([A-Za-z0-9][A-Za-z0-9.\-]*)(:(\d{1,5}))?$'
+                if ($ok -and $Matches[3]) { $port = [int]$Matches[3] }
+                if ($ok -and $port -ge 1 -and $port -le 65535) {
+                    $set.Peer = '{0}:{1}' -f $Matches[1], $port
+                    if (Save-Settings $set) { Say "  Peer set to $($set.Peer)." 'Green' }
+                } else {
+                    Say '  Not a name or address. Nothing changed.' 'Yellow'
+                }
+            } else {
+                Say '  Nothing changed.' 'Gray'
             }
-            $fi = Get-FileInfoText $path
-            Add-Line ('{0,-34} {1,3}  {2,-30} {3}' -f $g.Name, $g.Count, $fi.Company, $fi.Description)
+        } elseif ($k -eq '2') {
+            Write-Banner 'AGENT INFO > Settings > Test content'
+            $set.Content = if ($set.Content -eq 'markers') { 'neutral' } else { 'markers' }
+            if (Save-Settings $set) {
+                Say "  Test content: $(Get-ContentLabel $set)." 'Green'
+                if ($set.Content -eq 'markers') {
+                    Say '  The test file now holds fake card, ID and bank numbers marked confidential.' 'Yellow'
+                    Say '  Sending it can raise a real DLP alert in your name.' 'Yellow'
+                } else {
+                    Say '  The test file holds plain sample text; a DLP rule will not match it.' 'Gray'
+                }
+            }
+        } elseif ($k -eq '3') {
+            Write-Banner 'AGENT INFO > Settings > Internet upload'
+            $set.Upload = -not $set.Upload
+            if (Save-Settings $set) { Say "  Internet upload: $(if ($set.Upload) { 'on' } else { 'off' })." 'Green' }
+        } else {
+            Write-Banner 'AGENT INFO > Settings > Shortcut'
+            Switch-Shortcut
         }
-    }
-    Add-Section 'NOTES'
-    Add-Line '- "Typically" describes the kind of product, not how it is set up on this PC.'
-    Add-Line '- Only known products are named. Monitoring tools that hide under other names show up in the'
-    Add-Line '  third-party lists and the process list: look up any publisher you do not recognise.'
-    Add-Line '- Kernel drivers and cloud-side inspection (firewalls, proxies, mail gateways) leave no process here.'
-    Add-Line '- This report holds names of programs, services and drivers and the PC name. No file contents,'
-    Add-Line '  no user files, no network data.'
-    Add-Line ''
-    Add-Line 'END OF REPORT'
-    $file = Save-Report 'Scan' 'No known monitoring product found.'
-
-    Say ''
-    if (-not $found.Count) {
-        Say '  No known monitoring agent found.' 'Green'
-    } else {
-        Say ("  {0} known agent{1} found:" -f $found.Count, $(if ($found.Count -ne 1) { 's' })) 'White'
-        foreach ($f in $found) {
-            Write-Host ("    {0,-38}" -f $f.Agent.Label) -ForegroundColor Cyan -NoNewline
-            Write-Host (" {0}{1}" -f $Categories[$f.Agent.Cat].Name, $(if (-not $f.Running) { '  [not running]' })) -ForegroundColor Gray
-        }
-    }
-    Say ("  {0} other third-party services, {1} processes listed in the report." -f $script:ScanOther, $script:ScanProcs) 'Gray'
-    foreach ($fl in $script:Flags) { Say "  !! $fl" 'Yellow' }
-    Say ''
-    if ($file) {
-        Say '  Report saved:' 'Green'
-        Say "    $file" 'White'
-    } else {
-        Say '  Could not save the report file.' 'Red'
+        if ((Read-Footer) -eq '0') { return 'quit' }
     }
 }
 
@@ -1193,8 +1101,8 @@ function New-TestFile([string]$Dir, [string]$Content) {
         [void]$sb.AppendLine('Wire: ABA 021000021 / Acct 123456789')
         [void]$sb.AppendLine('MNPI - Material Non-Public Information')
     } else {
-        $path = Join-Path $Dir 'agentprofiler-test.txt'
-        [void]$sb.AppendLine('agentprofiler transfer test - sample text, safe to delete')
+        $path = Join-Path $Dir 'agentinfo-test.txt'
+        [void]$sb.AppendLine('agentinfo transfer test - sample text, safe to delete')
     }
     $i = 0
     while ($sb.Length -lt $TestFileBytes) {
@@ -1330,12 +1238,12 @@ function Invoke-Phase([string]$Label, [int]$Count, [scriptblock]$Action) {
     return @{ Windows = $windows; Good = $good; Errors = $errs }
 }
 function Invoke-FullTest($set) {
-    Reset-Report
+    Reset-AgentReport
     $script:TlsIssuer = ''; $script:TlsSite = ''
     $plan = @(Get-TestPlan $set)
     $script:PhaseIndex = 0
     $script:PhaseTotal = $BaselineWindows + $plan.Count * $Runs
-    $testDir = Join-Path ([IO.Path]::GetTempPath()) ('agentprofiler-' + [IO.Path]::GetRandomFileName())
+    $testDir = Join-Path ([IO.Path]::GetTempPath()) ('agentinfo-' + [IO.Path]::GetRandomFileName())
     $complete = $false
     $inv = $null
     try { $inv = Get-Inventory } catch {
@@ -1343,16 +1251,16 @@ function Invoke-FullTest($set) {
         return
     }
     $found = @(Find-Agents $inv)
-    Add-ReportHead 'AGENT TEST' $inv $found
+    Add-AgentReportHead 'AGENT TEST' $inv $found
     try {
         New-Item -ItemType Directory -Path $testDir -Force -ErrorAction Stop | Out-Null
         $file = New-TestFile $testDir $set.Content
-        Add-Section 'SETUP'
-        Add-Line ("Test file:  {0:N0} bytes, {1}" -f (Get-Item -LiteralPath $file).Length, (Get-ContentLabel $set))
-        Add-Line ("Windows:    {0} idle, then {1} per transfer, {2} s each" -f $BaselineWindows, $Runs, $Window)
-        Add-Line ("Reaction:   extra IO over {0:N0} KB or extra CPU over {1} ms, and over 3 standard deviations of idle" -f ($FloorIoBytes / 1KB), $FloorCpuMs)
-        Add-Line ("Peer:       {0}" -f $(if ($set.Peer) { $set.Peer } else { 'not set' }))
-        Add-Line ("Upload:     {0}" -f $(if ($set.Upload) { 'on' } else { 'off' }))
+        Add-AgentSection 'SETUP'
+        Add-AgentLine ("Test file:  {0:N0} bytes, {1}" -f (Get-Item -LiteralPath $file).Length, (Get-ContentLabel $set))
+        Add-AgentLine ("Windows:    {0} idle, then {1} per transfer, {2} s each" -f $BaselineWindows, $Runs, $Window)
+        Add-AgentLine ("Reaction:   extra IO over {0:N0} KB or extra CPU over {1} ms, and over 3 standard deviations of idle" -f ($FloorIoBytes / 1KB), $FloorCpuMs)
+        Add-AgentLine ("Peer:       {0}" -f $(if ($set.Peer) { $set.Peer } else { 'not set' }))
+        Add-AgentLine ("Upload:     {0}" -f $(if ($set.Upload) { 'on' } else { 'off' }))
 
         $base = Invoke-Phase 'Baseline (idle)' $BaselineWindows { }
         if (-not $base.Good.Count) { throw 'The process counters could not be read.' }
@@ -1365,13 +1273,13 @@ function Invoke-FullTest($set) {
             }
             $ph = Invoke-Phase ("{0} transfer" -f $t.Name) $Runs $action
             $results[$t.Key] = @{ Test = $t; Phase = $ph; React = (Get-Reactions $base.Good $ph.Good) }
-            Add-Sub $t.Where
+            Add-AgentSub $t.Where
             $r = 0
             foreach ($w in $ph.Windows) {
                 $r++
-                Add-Line ("Run {0}: {1}" -f $r, $(if ($w.Error) { "FAILED - $($w.Error)" } else { $w.Note }))
+                Add-AgentLine ("Run {0}: {1}" -f $r, $(if ($w.Error) { "FAILED - $($w.Error)" } else { $w.Note }))
             }
-            if (-not $ph.Good.Count) { Add-Flag ("{0} transfer failed, so it was not measured: {1}" -f $t.Name, ($ph.Errors -join '; ')) }
+            if (-not $ph.Good.Count) { Add-AgentFlag ("{0} transfer failed, so it was not measured: {1}" -f $t.Name, ($ph.Errors -join '; ')) }
         }
 
         # Rows: every known agent that runs, then any other process that reacted
@@ -1393,25 +1301,25 @@ function Invoke-FullTest($set) {
         }
         $keys = @('loop', 'peer', 'inet')
 
-        Add-Section 'RESULTS'
-        Add-Line ('{0,-36} {1,-10} {2,-10} {3,-10}' -f 'Agent', 'Loopback', 'Peer', 'Internet')
+        Add-AgentSection 'RESULTS'
+        Add-AgentLine ('{0,-36} {1,-10} {2,-10} {3,-10}' -f 'Agent', 'Loopback', 'Peer', 'Internet')
         foreach ($g in $agentLabels) {
-            Add-Line ('{0,-36} {1,-10} {2,-10} {3,-10}' -f $g, (& $cell 'loop' $g), (& $cell 'peer' $g), (& $cell 'inet' $g)).TrimEnd()
+            Add-AgentLine ('{0,-36} {1,-10} {2,-10} {3,-10}' -f $g, (& $cell 'loop' $g), (& $cell 'peer' $g), (& $cell 'inet' $g)).TrimEnd()
         }
-        if (-not $agentLabels.Count) { Add-Line '(no known agent has a running process)' }
-        if ($noProc.Count) { Add-Line ("Not measurable (driver or service only, no process): {0}" -f ($noProc -join ', ')) }
+        if (-not $agentLabels.Count) { Add-AgentLine '(no known agent has a running process)' }
+        if ($noProc.Count) { Add-AgentLine ("Not measurable (driver or service only, no process): {0}" -f ($noProc -join ', ')) }
         if ($others.Count) {
-            Add-Line ''
-            Add-Line 'Other processes that reacted (may be ordinary Windows work):'
+            Add-AgentLine ''
+            Add-AgentLine 'Other processes that reacted (may be ordinary Windows work):'
             foreach ($g in $others) {
-                Add-Line ('{0,-36} {1,-10} {2,-10} {3,-10}' -f $g, (& $cell 'loop' $g), (& $cell 'peer' $g), (& $cell 'inet' $g)).TrimEnd()
+                Add-AgentLine ('{0,-36} {1,-10} {2,-10} {3,-10}' -f $g, (& $cell 'loop' $g), (& $cell 'peer' $g), (& $cell 'inet' $g)).TrimEnd()
             }
         }
-        Add-Line ''
-        Add-Line 'reacted = did extra work in most runs; unclear = in one run; quiet = none; - = not measured'
+        Add-AgentLine ''
+        Add-AgentLine 'reacted = did extra work in most runs; unclear = in one run; quiet = none; - = not measured'
 
-        Add-Section 'MEASUREMENTS (median extra work per window, hits of runs)'
-        Add-Line ('{0,-36} {1,10}  {2,-24} {3,-24} {4,-24}' -f 'Agent', 'Idle KB', 'Loopback', 'Peer', 'Internet')
+        Add-AgentSection 'MEASUREMENTS (median extra work per window, hits of runs)'
+        Add-AgentLine ('{0,-36} {1,10}  {2,-24} {3,-24} {4,-24}' -f 'Agent', 'Idle KB', 'Loopback', 'Peer', 'Internet')
         foreach ($g in @($agentLabels) + @($others)) {
             $cols = @(); $idle = 0
             foreach ($k in $keys) {
@@ -1419,7 +1327,7 @@ function Invoke-FullTest($set) {
                 if ($x -and $x.Runs) { $cols += ('{0:N1} KB {1:N0} ms {2}/{3}' -f $x.IoKb, $x.CpuMs, $x.Hits, $x.Runs); $idle = $x.BaseKb }
                 else { $cols += '-' }
             }
-            Add-Line ('{0,-36} {1,10:N1}  {2,-24} {3,-24} {4,-24}' -f $g, $idle, $cols[0], $cols[1], $cols[2]).TrimEnd()
+            Add-AgentLine ('{0,-36} {1,10:N1}  {2,-24} {3,-24} {4,-24}' -f $g, $idle, $cols[0], $cols[1], $cols[2]).TrimEnd()
         }
 
         foreach ($f in @($found | Where-Object { $_.Running })) {
@@ -1428,42 +1336,42 @@ function Invoke-FullTest($set) {
                 $x = $results[$k].React[$f.Agent.Label]
                 if ($x -and $x.Verdict -eq 'reacted') { $where += $results[$k].Test.Name.ToLower() }
             }
-            if ($where.Count) { Add-Flag ("{0} reacted to the {1} transfer." -f $f.Agent.Label, ($where -join ' and ')) }
+            if ($where.Count) { Add-AgentFlag ("{0} reacted to the {1} transfer." -f $f.Agent.Label, ($where -join ' and ')) }
         }
         if ($results.Contains('inet')) {
-            Add-Section 'HTTPS INSPECTION'
+            Add-AgentSection 'HTTPS INSPECTION'
             if ($script:TlsIssuer) {
-                Add-Line "Certificate of $($script:TlsSite) was issued by: $($script:TlsIssuer)"
+                Add-AgentLine "Certificate of $($script:TlsSite) was issued by: $($script:TlsIssuer)"
                 if ($script:TlsIssuer -match $TlsInspectors) {
-                    Add-Line 'That is a security product, not a public certificate authority: HTTPS content is decrypted and inspected.'
-                    Add-Flag "HTTPS to $($script:TlsSite) is decrypted and inspected (certificate issued by $($script:TlsIssuer))."
+                    Add-AgentLine 'That is a security product, not a public certificate authority: HTTPS content is decrypted and inspected.'
+                    Add-AgentFlag "HTTPS to $($script:TlsSite) is decrypted and inspected (certificate issued by $($script:TlsIssuer))."
                 } else {
-                    Add-Line 'A public certificate authority here means this site was not decrypted on the way. A company name here means it was.'
+                    Add-AgentLine 'A public certificate authority here means this site was not decrypted on the way. A company name here means it was.'
                 }
             } else {
-                Add-Line 'The certificate could not be read.'
+                Add-AgentLine 'The certificate could not be read.'
             }
         }
-        if (-not $set.Peer) { Add-Flag 'No peer set: nothing was measured for a transfer that leaves this PC on the local network.' }
+        if (-not $set.Peer) { Add-AgentFlag 'No peer set: nothing was measured for a transfer that leaves this PC on the local network.' }
         Add-ContentFlags $found
 
-        Add-Section 'AGENTS THAT REACTED'
+        Add-AgentSection 'AGENTS THAT REACTED'
         $reacted = @($found | Where-Object { $l = $_.Agent.Label; $_.Running -and @($results.Keys | Where-Object { $results[$_].React[$l] -and $results[$_].React[$l].Verdict -eq 'reacted' }).Count })
-        if (-not $reacted.Count) { Add-Line 'None.' }
+        if (-not $reacted.Count) { Add-AgentLine 'None.' }
         foreach ($f in $reacted) {
-            Add-Sub $f.Agent.Label
-            Add-Line "What a reaction usually means: $($Categories[$f.Agent.Cat].React)"
+            Add-AgentSub $f.Agent.Label
+            Add-AgentLine "What a reaction usually means: $($Categories[$f.Agent.Cat].React)"
         }
-        Add-Section 'KNOWN AGENTS'
-        if (-not $found.Count) { Add-Line 'None of the known products was found.' }
+        Add-AgentSection 'KNOWN AGENTS'
+        if (-not $found.Count) { Add-AgentLine 'None of the known products was found.' }
         Add-AgentDetails $found
 
-        Add-Section 'LIMITS'
-        Add-Line '- A reaction shows that a process did extra work during the transfer. It does not show what it read.'
-        Add-Line '- Quiet does not prove the transfer went unseen: kernel drivers, work done later in batches and'
-        Add-Line '  inspection in the cloud or on the network leave no trace in these counters.'
-        Add-Line '- The loopback transfer never leaves this PC. Only the peer transfer shows a local-network transfer.'
-        Add-Line '- "Typically" describes the kind of product, not how it is set up on this PC.'
+        Add-AgentSection 'LIMITS'
+        Add-AgentLine '- A reaction shows that a process did extra work during the transfer. It does not show what it read.'
+        Add-AgentLine '- Quiet does not prove the transfer went unseen: kernel drivers, work done later in batches and'
+        Add-AgentLine '  inspection in the cloud or on the network leave no trace in these counters.'
+        Add-AgentLine '- The loopback transfer never leaves this PC. Only the peer transfer shows a local-network transfer.'
+        Add-AgentLine '- "Typically" describes the kind of product, not how it is set up on this PC.'
         $complete = $true
 
         # Screen summary
@@ -1482,18 +1390,18 @@ function Invoke-FullTest($set) {
         if (-not ($agentLabels.Count + $others.Count)) { Say '  No known agent has a running process and no other process reacted.' 'Green' }
         if ($noProc.Count) { Say ("  Not measurable (no process): {0}" -f ($noProc -join ', ')) 'DarkGray' }
         Say ''
-        foreach ($fl in $script:Flags) { Say "  !! $fl" 'Yellow' }
+        foreach ($fl in $script:AgentFlags) { Say "  !! $fl" 'Yellow' }
         Say '  Reacted = extra work during the transfer. It does not show what was read.' 'Gray'
     } catch {
         Say "  The test stopped: $(Get-ErrorText $_)" 'Red'
-        Add-Flag "The test stopped early: $(Get-ErrorText $_)"
+        Add-AgentFlag "The test stopped early: $(Get-ErrorText $_)"
     } finally {
         $script:Progress = $null
         Remove-Item -LiteralPath $testDir -Recurse -Force -ErrorAction SilentlyContinue
-        Add-Line ''
-        if (-not $complete) { Add-Line 'INCOMPLETE: the test did not finish.' }
-        Add-Line 'END OF REPORT'
-        $saved = Save-Report 'Test' 'No agent reacted.'
+        Add-AgentLine ''
+        if (-not $complete) { Add-AgentLine 'INCOMPLETE: the test did not finish.' }
+        Add-AgentLine 'END OF REPORT'
+        $saved = Save-AgentReport 'Test' 'No agent reacted.'
         Say ''
         if ($saved) {
             Say '  Report saved:' 'Green'
@@ -1529,30 +1437,47 @@ $pending = ''
 if (Test-Path -LiteralPath $MarkerFile -ErrorAction SilentlyContinue) {
     try {
         $age = ((Get-Date) - (Get-Item -LiteralPath $MarkerFile -ErrorAction Stop).LastWriteTime).TotalMinutes
-        if ((Test-Admin) -and $age -ge 0 -and $age -lt 5) { $pending = '2' }
+        if ((Test-Admin) -and $age -ge 0 -and $age -lt 5) { $pending = '1' }
     } catch {}
     Remove-Item -LiteralPath $MarkerFile -Force -ErrorAction SilentlyContinue
 }
+# Renamed from agentprofiler: its settings, shortcut and saved copy move to the new name
+function Move-OldName {
+    try {
+        $oldDir = Join-Path $env:LOCALAPPDATA 'agentprofiler'
+        $oldSet = Join-Path $oldDir 'settings.json'
+        if ((Test-Path -LiteralPath $oldSet) -and -not (Test-Path -LiteralPath $SettingsFile)) {
+            New-Item -ItemType Directory -Path $ToolDir -Force | Out-Null
+            Move-Item -LiteralPath $oldSet -Destination $SettingsFile -Force
+        }
+        if ((Test-Path -LiteralPath $PROFILE) -and @(@(Get-Content -LiteralPath $PROFILE) -match '^function agentprofiler ').Count) {
+            @(Get-Content -LiteralPath $PROFILE) | Where-Object { $_ -notmatch '^function agentprofiler ' } | Set-Content -LiteralPath $PROFILE
+            if (-not (Test-Shortcut)) { Switch-Shortcut }
+            $script:Moved = $true
+        }
+        if (Test-Path -LiteralPath $oldDir) { Remove-Item -LiteralPath $oldDir -Recurse -Force }
+    } catch {}
+}
+Move-OldName
 $last = ''
-$labels = @{ '1' = 'Scan'; '2' = 'Full Test' }
 while ($true) {
     $confirmed = [bool]$pending
     if ($pending) {
         $choice = $pending; $pending = ''
     } else {
         Clear-Host
-        Write-Banner 'AGENT PROFILER'
+        Write-Banner 'AGENT INFO'
         Say "  Version $Version" 'Gray'
+        if ($script:Moved) { Say '  Renamed from agentprofiler: type agentinfo from now on. The agent list is in sysinfo, option 5.' 'Yellow'; $script:Moved = $false }
         Write-Host ''
-        Write-Option '1' 'Scan'
-        Write-Option '2' 'Full Test'
-        Write-Option '3' 'Settings'
+        Write-Option '1' 'Full Test'
+        Write-Option '2' 'Settings'
         Write-Option '0' 'Exit'
         Write-Host ''
-        $choice = Read-MenuKey 'Choose 0-3' '0123' $last
+        $choice = Read-MenuKey 'Choose 0-2' '012' $last
     }
     if ($choice -eq '0') { break }
-    if ($choice -eq '3') {
+    if ($choice -eq '2') {
         if (@(Show-Settings) -contains 'quit') { break }
         continue
     }
@@ -1560,10 +1485,10 @@ while ($true) {
     $exit = $false
     while ($true) {
         Clear-Host
-        Write-Banner "AGENT PROFILER > $($labels[$choice])"
-        if ($choice -eq '1') { Invoke-Scan } else { Start-FullTest -Confirmed:$confirmed }
+        Write-Banner 'AGENT INFO > Full Test'
+        Start-FullTest -Confirmed:$confirmed
         $confirmed = $false
-        $next = Read-Footer -Again $labels[$choice]
+        $next = Read-Footer -Again 'Full Test'
         if ($next -eq '0') { $exit = $true }
         if ($next -ne '1') { break }
     }
