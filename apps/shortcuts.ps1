@@ -13,10 +13,11 @@
 #   No admin. The list is apps/index.json in the repo (built by scripts/docgen-pages.py)
 # =============================================================================
 
-$Version   = '2026.12.18.2'
+$Version   = '2026.12.18.3'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/shortcuts.ps1'
 $IndexUrl  = 'https://github.com/therepos/windows/raw/main/apps/index.json'
-$PageSize  = 7
+$PageSize  = 20
+$Keys      = '123456789abcdefghijklmnopqrstuvwxyz'   # row keys: 1-9, then a, b, c ...
 $PageUrl   = 'https://therepos.github.io/windows'
 
 $ProgressPreference = 'SilentlyContinue'
@@ -94,7 +95,7 @@ function Write-Banner([string]$Title) {
     Write-Host ''
 }
 # "  [ 1 ] Text   [value]": key as a DarkGray block (Read-MenuKey turns the key Enter picks White),
-# a trailing [value] in DarkGray; Back, More and Exit dimmed
+# a trailing [value] in DarkGray ([on ...] in Green); Back, More and Exit dimmed
 function Write-Option([string]$Key, [string]$Text) {
     try { if ($Key -ne '0') { [void]$script:MenuRows.Add([pscustomobject]@{ Key = $Key; Text = $Text; Top = [Console]::CursorTop }) } } catch {}
     Write-MenuRow $Key $Text $false
@@ -106,7 +107,7 @@ function Write-MenuRow([string]$Key, [string]$Text, [bool]$On) {
     $label = $Text; $value = ''
     if ($Text -match '^(.*?\S)(\s+\[[^\]]*\])\s*$') { $label = $Matches[1]; $value = $Matches[2] }
     Write-Host " $label" -ForegroundColor $(if ($Text -in 'Back', 'More', 'Exit') { 'DarkGray' } else { 'White' }) -NoNewline
-    Write-Host $value -ForegroundColor DarkGray
+    Write-Host $value -ForegroundColor $(if ($value -match '^\s+\[on\b') { 'Green' } else { 'DarkGray' })
 }
 # End of a result screen: rule, then 1 = back to the menu (Enter too), 0 = exit. -Again '<Action>' puts the
 # action first: 1 = run it again (Enter too), 2 = menu, 0 = exit. -Typed for PowerShell ISE.
@@ -351,27 +352,27 @@ function Show-Scripts {
         else { Say "  A key switches a shortcut on or off.$(if ($pages -gt 1) { "  Page $($page + 1) of $pages" })" 'Gray' }
         if ($note) { Say "  $($note.Text)" $note.Color }
         Write-Host ''
-        $valid = '0'
-        for ($i = 0; $i -lt $shown.Count; $i++) {
-            Write-Option "$($i + 1)" (Format-Row $shown[$i])
-            $valid += "$($i + 1)"
-        }
-        if ($page -lt $pages - 1) { Write-Option '8' 'More'; $valid += '8' }
-        Write-Option '9' 'Back'; $valid += '9'
+        $n = 0
+        foreach ($item in $shown) { Write-Option "$($Keys[$n])" (Format-Row $item); $n++ }
+        $more = ''
+        if ($page -lt $pages - 1) { $more = "$($Keys[$n])"; Write-Option $more 'More'; $n++ }
+        $back = "$($Keys[$n])"; Write-Option $back 'Back'; $n++
         Write-Option '0' 'Exit'
+        $valid = '0' + $Keys.Substring(0, $n) + $Keys.Substring(0, $n).ToUpper()
+        $range = if ($n -gt 9) { "0-9, a-$($Keys[$n - 1])" } else { "0-$n" }
         Write-Host ''
         Say "  What each does: $PageUrl" 'Gray'
         Write-Host ''
-        $k = Read-MenuKey 'Choose 0-9' $valid $last
+        $k = (Read-MenuKey "Choose $range" $valid $last).ToLower()
         $note = $null
         if ($k -eq '0') { return 'quit' }
-        if ($k -eq '8') { $page++; $last = ''; continue }
-        if ($k -eq '9') {
+        if ($k -eq $more) { $page++; $last = ''; continue }
+        if ($k -eq $back) {
             if ($page -eq 0) { return 'back' }
             $page--; $last = ''; continue
         }
         $last = $k
-        $name = $shown[[int]$k - 1].Name
+        $name = $shown[$Keys.IndexOf($k)].Name
         if (Test-ScriptOn $name) { $note = Disable-Script $name }
         else {
             Say "  Downloading $name ..." 'DarkGray'

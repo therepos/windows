@@ -12,11 +12,12 @@
 #   Word templates go to Word's STARTUP folder. Restart the Office app afterwards
 # =============================================================================
 
-$Version   = '2026.12.18'
+$Version   = '2026.12.18.2'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/addinsetup.ps1'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'addinsetup'
 $SettingsFile = Join-Path $ToolDir 'settings.json'
-$PageSize  = 6
+$PageSize  = 20
+$Keys      = '123456789abcdefghijklmnopqrstuvwxyz'   # row keys: 1-9, then a, b, c ...
 
 # >>> say
 function Say($msg, $color = 'Gray') { Write-Host $msg -ForegroundColor $color }
@@ -103,7 +104,7 @@ function Write-Banner([string]$Title) {
     Write-Host ''
 }
 # "  [ 1 ] Text   [value]": key as a DarkGray block (Read-MenuKey turns the key Enter picks White),
-# a trailing [value] in DarkGray; Back, More and Exit dimmed
+# a trailing [value] in DarkGray ([on ...] in Green); Back, More and Exit dimmed
 function Write-Option([string]$Key, [string]$Text) {
     try { if ($Key -ne '0') { [void]$script:MenuRows.Add([pscustomobject]@{ Key = $Key; Text = $Text; Top = [Console]::CursorTop }) } } catch {}
     Write-MenuRow $Key $Text $false
@@ -115,7 +116,7 @@ function Write-MenuRow([string]$Key, [string]$Text, [bool]$On) {
     $label = $Text; $value = ''
     if ($Text -match '^(.*?\S)(\s+\[[^\]]*\])\s*$') { $label = $Matches[1]; $value = $Matches[2] }
     Write-Host " $label" -ForegroundColor $(if ($Text -in 'Back', 'More', 'Exit') { 'DarkGray' } else { 'White' }) -NoNewline
-    Write-Host $value -ForegroundColor DarkGray
+    Write-Host $value -ForegroundColor $(if ($value -match '^\s+\[on\b') { 'Green' } else { 'DarkGray' })
 }
 # End of a result screen: rule, then 1 = back to the menu (Enter too), 0 = exit. -Again '<Action>' puts the
 # action first: 1 = run it again (Enter too), 2 = menu, 0 = exit. -Typed for PowerShell ISE.
@@ -344,25 +345,24 @@ function Read-ListPick([string]$Title, [string]$Hint, [string[]]$Rows, [switch]$
         Write-Banner $Title
         Say "  $Hint$(if ($pages -gt 1) { "  Page $($page + 1) of $pages" })" 'Gray'
         Write-Host ''
-        $valid = '0'
         $first = $page * $PageSize
-        for ($i = 0; $i -lt $PageSize -and ($first + $i) -lt $Rows.Count; $i++) {
-            Write-Option "$($i + 1)" $Rows[$first + $i]
-            $valid += "$($i + 1)"
-        }
-        if ($All -and $Rows.Count -gt 1) { Write-Option '7' 'All'; $valid += '7' }
-        if ($page -lt $pages - 1) { Write-Option '8' 'More'; $valid += '8' }
-        Write-Option '9' 'Back'; $valid += '9'
+        $n = 0
+        for (; $n -lt $PageSize -and ($first + $n) -lt $Rows.Count; $n++) { Write-Option "$($Keys[$n])" $Rows[$first + $n] }
+        $rows = $n
+        $allKey = ''; $more = ''
+        if ($All -and $Rows.Count -gt 1) { $allKey = "$($Keys[$n])"; Write-Option $allKey 'All'; $n++ }
+        if ($page -lt $pages - 1) { $more = "$($Keys[$n])"; Write-Option $more 'More'; $n++ }
+        $back = "$($Keys[$n])"; Write-Option $back 'Back'; $n++
         Write-Option '0' 'Exit'
         Write-Host ''
-        $k = Read-MenuKey 'Choose 0-9' $valid
-        switch ($k) {
-            '0' { return 'quit' }
-            '7' { return 'all' }
-            '8' { $page++ }
-            '9' { if ($page -eq 0) { return 'back' }; $page-- }
-            default { return ($first + [int]$k - 1) }
-        }
+        $valid = '0' + $Keys.Substring(0, $n) + $Keys.Substring(0, $n).ToUpper()
+        $range = if ($n -gt 9) { "0-9, a-$($Keys[$n - 1])" } else { "0-$n" }
+        $k = (Read-MenuKey "Choose $range" $valid).ToLower()
+        if ($k -eq '0') { return 'quit' }
+        if ($k -eq $allKey) { return 'all' }
+        if ($k -eq $more) { $page++; continue }
+        if ($k -eq $back) { if ($page -eq 0) { return 'back' }; $page--; continue }
+        return ($first + $Keys.IndexOf($k))
     }
 }
 
