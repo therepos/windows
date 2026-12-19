@@ -14,7 +14,7 @@
 #   Erase USB lists USB drives only, asks before erasing; FAT32 up to 32 GB, exFAT above. Log: %LOCALAPPDATA%\tweaks\tweaks.log
 # =============================================================================
 
-$Version   = '2026.12.18.2'
+$Version   = '2026.12.19'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/tweaks.ps1'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'tweaks'
 $LogFile   = Join-Path $ToolDir 'tweaks.log'
@@ -92,7 +92,15 @@ function Read-MenuKey([string]$Prompt, [string]$Valid, [string]$Default = '') {
                 }
                 continue
             }
-            $c = if ($k.Key -eq 'Enter') { $Default } elseif ($k.Key -eq 'Spacebar' -and $cur -ge 0) { $rows[$cur].Key } else { "$($k.KeyChar)" }
+            # Left arrow or Esc picks the Back row, Right arrow the More row; ignored where the menu has none
+            $nav = @{ LeftArrow = 'Back'; Escape = 'Back'; RightArrow = 'More' }["$($k.Key)"]
+            if ($nav) {
+                $r = @($rows | Where-Object { $_.Text -eq $nav }) | Select-Object -First 1
+                if (-not $r) { continue }
+                $c = $r.Key
+            } else {
+                $c = if ($k.Key -eq 'Enter') { $Default } elseif ($k.Key -eq 'Spacebar' -and $cur -ge 0) { $rows[$cur].Key } else { "$($k.KeyChar)" }
+            }
         } catch {
             # No keyboard (input redirected): fall back to a typed line
             $line = [Console]::ReadLine()
