@@ -3,7 +3,7 @@
 # =============================================================================
 # Usage:
 #   1 = Zip        files or folders -> YYYYMMDD-HHMMSS (no extension); over the split size -> .001, .002, ...
-#   2 = Unzip      an archive or any part of a split set -> <name>-extracted
+#   2 = Unzip      an archive or any part of a split set -> <name>-extracted (a new <name>-extracted (2) when it exists)
 #   3 = Settings   password, save-to folder, split size, and the 'zipper' shortcut (local copy in %LOCALAPPDATA%\zipper)
 #   0 = Exit
 #
@@ -12,7 +12,7 @@
 #   Uses an installed 7-Zip, else downloads 7za.exe into %LOCALAPPDATA%\zipper (no admin)
 # =============================================================================
 
-$Version         = '2026.12.19.2'
+$Version         = '2026.12.19.3'
 $DefaultSplitMB  = 500
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/zipper.ps1'
 $ToolDir         = Join-Path $env:LOCALAPPDATA 'zipper'
@@ -81,7 +81,9 @@ function ConvertTo-Arg([string]$s) {
     return '"' + $s + '"'
 }
 
-# Run 7-Zip with its progress shown live; return exit code and the most useful error line
+# Run 7-Zip with its progress shown live; return exit code, the most useful error line and the log
+# Exit 1 is a warning (some files skipped or in use), 2 and up a failure
+$SevenZipLog = Join-Path $ToolDir '7zip.log'
 function Invoke-SevenZip([string[]]$Arguments) {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName  = $SevenZip
@@ -97,6 +99,10 @@ function Invoke-SevenZip([string[]]$Arguments) {
     if (-not $err) { $err = $lines | Where-Object { $_ -match 'missing volume|unexpected end' } | Select-Object -First 1 }
     if (-not $err) { $err = $lines | Where-Object { $_ -match 'cannot|can not|^ERROR' } | Select-Object -First 1 }
     if (-not $err -and $lines) { $err = $lines[-1] }
+    try {
+        New-Item -ItemType Directory -Path $ToolDir -Force -ErrorAction Stop | Out-Null
+        [IO.File]::WriteAllLines($SevenZipLog, [string[]]$lines)
+    } catch {}
     [pscustomobject]@{ Code = $p.ExitCode; Error = "$err" }
 }
 
@@ -295,8 +301,8 @@ function Get-Password([switch]$Confirm) {
     Say ""
     Say "  Your zip password is needed once. It will be remembered." 'Cyan'
     while ($true) {
-        $s = Read-Host '  Zip password' -AsSecureString
-        if ($s.Length -eq 0) { continue }
+        $s = Read-Host '  Zip password (blank = menu)' -AsSecureString
+        if ($s.Length -eq 0) { return $null }
         if ($Confirm -and (ConvertFrom-Secure (Read-Host '  Confirm password' -AsSecureString)) -cne (ConvertFrom-Secure $s)) {
             Say "  Passwords differ, try again." 'Red'
             continue
@@ -350,7 +356,7 @@ function Set-OutDirSetting {
         if ([string]::IsNullOrWhiteSpace($answer)) { $Settings.OutDir = $null; Say "  Save to: same folder as the file" 'Green'; return }
         $path = [Environment]::ExpandEnvironmentVariables($answer.Trim().Trim('"').Trim("'"))
         New-Item -ItemType Directory -Path $path -Force -ErrorAction SilentlyContinue | Out-Null
-        if (Test-Path -LiteralPath $path -PathType Container) {
+        if (Test-PathQuiet $path 'Container') {
             $Settings.OutDir = (Resolve-Path -LiteralPath $path).ProviderPath
             Say "  Save to: $($Settings.OutDir)" 'Green'
             return
@@ -378,9 +384,51 @@ function Set-SplitSetting {
 function Get-ShortcutName { [IO.Path]::GetFileNameWithoutExtension(([uri]$ScriptUrl).AbsolutePath) }
 function Get-ShortcutCopy { $n = Get-ShortcutName; Join-Path (Join-Path $env:LOCALAPPDATA $n) "$n.ps1" }
 function Get-ShortcutLine { 'function {0} {{ & "$env:LOCALAPPDATA\{0}\{0}.ps1" }}' -f (Get-ShortcutName) }
+# The profile every PowerShell host reads (console, ISE, Terminal, pwsh); older versions wrote the per-host one
+function Get-ShortcutProfiles { @($PROFILE.CurrentUserAllHosts, $PROFILE.CurrentUserCurrentHost) | Select-Object -Unique }
+# Reads a profile keeping its encoding (BOM detected, no BOM read as ANSI as Windows PowerShell does)
+function Read-ProfileText([string]$Path) {
+    $r = New-Object IO.StreamReader($Path, [Text.Encoding]::Default, $true)
+    try { $t = $r.ReadToEnd(); return @{ Text = $t; Encoding = $r.CurrentEncoding } } finally { $r.Close() }
+}
+# Removes lines matching $Pattern from both profiles, with the blank line older versions put before them
+function Remove-ProfileLine([string]$Pattern) {
+    foreach ($p in Get-ShortcutProfiles) {
+        if (-not (Test-Path -LiteralPath $p)) { continue }
+        $f = Read-ProfileText $p
+        $nl = if ($f.Text -match "`r`n") { "`r`n" } else { "`n" }
+        $lines = New-Object 'Collections.Generic.List[string]'
+        foreach ($l in ($f.Text -split '\r?\n')) { $lines.Add($l) }
+        $changed = $false
+        for ($i = $lines.Count - 1; $i -ge 0; $i--) {
+            if ($lines[$i] -match $Pattern) {
+                $lines.RemoveAt($i); $changed = $true
+                if ($i -gt 0 -and $lines[$i - 1] -eq '') { $lines.RemoveAt($i - 1); $i-- }
+            }
+        }
+        if ($changed) { [IO.File]::WriteAllText($p, ($lines -join $nl), $f.Encoding) }
+    }
+}
+# Appends a line to the all-hosts profile, keeping its encoding and line endings
+function Add-ProfileLine([string]$Line) {
+    $p = $PROFILE.CurrentUserAllHosts
+    if (-not (Test-Path -LiteralPath $p)) {
+        New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($p)) -Force | Out-Null
+        [IO.File]::WriteAllText($p, "$Line`r`n", (New-Object Text.UTF8Encoding $true))
+        return
+    }
+    $f = Read-ProfileText $p
+    $t = $f.Text
+    $nl = if ($t -match "`r`n" -or $t -notmatch "`n") { "`r`n" } else { "`n" }
+    if ($t.Length -and -not $t.EndsWith("`n")) { $t += $nl }
+    [IO.File]::WriteAllText($p, "$t$Line$nl", $f.Encoding)
+}
 function Test-Shortcut {
-    (Test-Path -LiteralPath $PROFILE) -and (Test-Path -LiteralPath (Get-ShortcutCopy)) -and
-        (@(Get-Content -LiteralPath $PROFILE -ErrorAction SilentlyContinue) -contains (Get-ShortcutLine))
+    if (-not (Test-Path -LiteralPath (Get-ShortcutCopy))) { return $false }
+    foreach ($p in Get-ShortcutProfiles) {
+        if ((Test-Path -LiteralPath $p) -and (@(Get-Content -LiteralPath $p -ErrorAction SilentlyContinue) -contains (Get-ShortcutLine))) { return $true }
+    }
+    return $false
 }
 # Downloads the latest script over the local copy; the copy is only replaced by a complete download
 function Save-ShortcutCopy($copy) {
@@ -406,9 +454,7 @@ function Switch-Shortcut([switch]$KeepCopy) {
     try {
         $on = Test-Shortcut
         # Remove any shortcut of this name, including older ones that downloaded the script each time
-        if (Test-Path -LiteralPath $PROFILE) {
-            @(Get-Content -LiteralPath $PROFILE) | Where-Object { $_ -notmatch "^function $name " } | Set-Content -LiteralPath $PROFILE
-        }
+        Remove-ProfileLine "^function $name "
         if ($on) {
             if (-not $KeepCopy) {
                 # Kept in memory so a failed download on the next "on" can restore it
@@ -431,10 +477,10 @@ function Switch-Shortcut([switch]$KeepCopy) {
         }
         Unblock-File -LiteralPath $copy -ErrorAction SilentlyContinue
         if ((Get-ExecutionPolicy -Scope CurrentUser) -in 'Undefined', 'Restricted', 'AllSigned') {
-            Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force
+            # A group policy can override this; the check below then tells the user
+            try { Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force -ErrorAction Stop } catch {}
         }
-        if (-not (Test-Path -LiteralPath $PROFILE)) { New-Item -ItemType File -Path $PROFILE -Force | Out-Null }
-        Add-Content -LiteralPath $PROFILE "`n$(Get-ShortcutLine)"
+        Add-ProfileLine (Get-ShortcutLine)
         $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
         $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
         if ($fetched)    { Say "  Downloaded the latest copy from GitHub$v." 'Green' }
@@ -442,6 +488,9 @@ function Switch-Shortcut([switch]$KeepCopy) {
         else             { Say "  Saved this script as the shortcut copy$v." 'Green' }
         Say "  Shortcut added. In a new PowerShell window, just type: $name" 'Green'
         Say "  It runs this saved copy, without downloading; turn the shortcut off and on to update it." 'Gray'
+        if ((Get-ExecutionPolicy) -in 'Restricted', 'AllSigned') {
+            Say "  Windows policy on this PC blocks scripts, so the shortcut may not run. Ask IT to allow RemoteSigned." 'Yellow'
+        }
     } catch {
         Say "  Could not change the shortcut: $($_.Exception.Message)" 'Red'
     }
@@ -484,7 +533,7 @@ function Show-Settings {
         Write-Option '5' 'Back'
         Write-Option '0' 'Exit'
         Write-Host ''
-        $k = Read-MenuKey 'Choose 0-5' '012345'
+        $k = Read-MenuKey 'Choose 0-4' '012345'
         if ($k -eq '5') { return 'back' }
         if ($k -eq '0') { return 'quit' }
         Clear-Host
@@ -512,14 +561,12 @@ function Split-Dropped([string]$line) {
 function Read-DroppedPaths([string]$What, [scriptblock]$Resolve) {
     $items = New-Object System.Collections.Generic.List[string]
     Say ""
-    Say "  Drop $What here (one or many, then a blank line):" 'Cyan'
+    Say "  Drop $What here, one or many, then a blank line (blank = menu):" 'Cyan'
     while ($true) {
         Write-Host '  > ' -NoNewline
         $line = [Console]::ReadLine()
-        if ([string]::IsNullOrWhiteSpace($line)) {
-            if ($items.Count) { return $items.ToArray() }
-            continue
-        }
+        # Blank with nothing dropped returns an empty list: back to the menu
+        if ([string]::IsNullOrWhiteSpace($line)) { return $items.ToArray() }
         foreach ($raw in Split-Dropped $line) {
             $p = & $Resolve $raw
             if (-not $p) { Say "    not found: $raw" 'Red' }
@@ -538,7 +585,9 @@ function Invoke-Zip {
         $p = [Environment]::ExpandEnvironmentVariables($raw)
         if (Test-PathQuiet $p) { (Resolve-Path -LiteralPath $p).ProviderPath }
     })
+    if (-not $targets.Count) { return 'back' }
     $password = Get-Password -Confirm
+    if (-not $password) { return 'back' }
     $outDir   = Get-OutputDir $targets[0]
     $SplitMB  = $Settings.SplitMB
 
@@ -568,7 +617,7 @@ function Invoke-Zip {
     if ($split) { Say "  Over $SplitMB MB - will split into $SplitMB MB parts." 'Yellow' }
     Say "  Zipping..." 'Cyan'
     $r = Invoke-SevenZip $args7z
-    if ($r.Code -ne 0) {
+    if ($r.Code -ge 2) {
         Get-ChildItem -LiteralPath $outDir -Filter "$(Split-Path $base -Leaf).7z*" | Remove-Item -Force -ErrorAction SilentlyContinue
         Say "  FAILED: $($r.Error)" 'Red'
         return
@@ -589,7 +638,8 @@ function Invoke-Zip {
     Say ""
     Say "  DONE - $($saved.Count) file(s)" 'Green'
     foreach ($f in $saved) { Say ("    {0}  ({1})" -f $f.FullName, (Format-Size $f.Length)) 'Green' }
-    if ($saved.Count -gt 1) { Say "  Keep all parts together in one folder to unzip." 'DarkYellow' }
+    if ($r.Code -eq 1) { Say "  Warning: some files were skipped. Details: $SevenZipLog" 'Yellow' }
+    if ($saved.Count -gt 1) { Say "  Keep all parts together in one folder to unzip." 'Yellow' }
 }
 
 # =====================================================================
@@ -624,7 +674,9 @@ function Test-SplitSet([string]$first) {
 
 function Invoke-Unzip {
     $archives = @(Read-DroppedPaths 'archives' { param($raw) Resolve-Archive $raw })
+    if (-not $archives.Count) { return 'back' }
     $password = Get-Password
+    if (-not $password) { return 'back' }
     Say ""
 
     $ok = 0
@@ -635,13 +687,22 @@ function Invoke-Unzip {
             $problem = Test-SplitSet $arc
             if ($problem) { Say "  SKIPPED $stem - $problem" 'Red'; continue }
         }
-        $dest = Join-Path (Get-OutputDir $arc) "$stem-extracted"
+        # A new folder each time, so files edited after an earlier unzip are never overwritten
+        $destBase = Join-Path (Get-OutputDir $arc) "$stem-extracted"
+        $dest = $destBase
+        for ($n = 2; Test-PathQuiet $dest; $n++) { $dest = "$destBase ($n)" }
         New-Item -ItemType Directory -Path $dest -Force | Out-Null
 
         for ($attempt = 1; $attempt -le 4; $attempt++) {
             Say "  Extracting $stem..." 'Cyan'
             $r = Invoke-SevenZip @('x', "-p$password", '-y', "-o$dest", $arc)
             if ($r.Code -eq 0) { $ok++; Say "    done -> $dest" 'Green'; break }
+            if ($r.Code -eq 1) {
+                $ok++
+                Say "    done -> $dest" 'Green'
+                Say "    Warning: some files were skipped. Details: $SevenZipLog" 'Yellow'
+                break
+            }
             if ($r.Error -notmatch 'password' -or $attempt -eq 4) { Say "  SKIPPED $stem - $($r.Error)" 'Red'; break }
             $s = Read-Host "  Wrong password, try again ($attempt/3, blank = skip)" -AsSecureString
             if ($s.Length -eq 0) { Say "  SKIPPED $stem" 'Red'; break }
@@ -808,11 +869,11 @@ function Show-FolderLeft($folder) {
 }
 # <<< layout
 Set-WindowRight
-Show-FolderLeft (Get-DownloadsFolder)
+$Settings = Import-Settings
+Show-FolderLeft $(if ($Settings.OutDir -and (Test-PathQuiet $Settings.OutDir 'Container')) { $Settings.OutDir } else { Get-DownloadsFolder })
 Clear-Host
 $SevenZip = $null
 $last     = ''
-$Settings = Import-Settings
 $labels = @{ '1' = 'Zip'; '2' = 'Unzip' }
 while ($true) {
     Write-Banner 'ZIPPER'
@@ -837,7 +898,9 @@ while ($true) {
         Write-Banner "ZIPPER > $($labels[$choice])"
         if (-not $SevenZip) { $SevenZip = Get-SevenZip }
         if ($SevenZip) {
-            if ($choice -eq '1') { Invoke-Zip } else { Invoke-Unzip }
+            $nav = if ($choice -eq '1') { @(Invoke-Zip) } else { @(Invoke-Unzip) }
+            # Blank at the first prompt goes back to the menu, with no footer
+            if ($nav -contains 'back') { $next = '2'; break }
         }
         $next = Read-Footer -Again $labels[$choice]
     } while ($next -eq '1')

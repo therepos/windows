@@ -2,12 +2,12 @@
 # Purpose: Clear the Copilot desktop app's local data so its Recent list matches the web
 # =============================================================================
 # Note:
-#   Closes Copilot, renames %LOCALAPPDATA%\Microsoft\Copilot to Copilot.old (replacing an older one), reopens Copilot
+#   Asks first, then closes Copilot, renames %LOCALAPPDATA%\Microsoft\Copilot to Copilot.old (replacing an older one), reopens Copilot
 #   Chats stay online; sign in again when Copilot opens
 # =============================================================================
 
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/cpreset.ps1'
-$Version   = '2026.12.19.2'
+$Version   = '2026.12.19.3'
 
 # >>> say
 function Say($msg, $color = 'Gray') { Write-Host $msg -ForegroundColor $color }
@@ -307,13 +307,30 @@ function Move-OldName {
         if ((Test-Path -LiteralPath $PROFILE) -and @(@(Get-Content -LiteralPath $PROFILE) -match '^function copilotreset ').Count) {
             $copy = Join-Path (Join-Path $env:LOCALAPPDATA 'cpreset') 'cpreset.ps1'
             New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($copy)) -Force | Out-Null
-            if ($PSCommandPath -and $PSCommandPath -ine $copy) { Copy-Item -LiteralPath $PSCommandPath -Destination $copy -Force }
-            elseif (-not $PSCommandPath) {
-                try { Invoke-WebRequest -Uri "${ScriptUrl}?$(Get-Random)" -OutFile $copy -UseBasicParsing -ErrorAction Stop } catch {}
+            if ($PSCommandPath -and $PSCommandPath -ine $copy -and (Test-Path -LiteralPath $PSCommandPath)) {
+                try { Copy-Item -LiteralPath $PSCommandPath -Destination $copy -Force -ErrorAction Stop } catch {}
+            } elseif (-not $PSCommandPath) {
+                # Only a complete download replaces the copy
+                $tmp = "$copy.new"
+                try {
+                    Invoke-WebRequest -Uri "${ScriptUrl}?$(Get-Random)" -OutFile $tmp -UseBasicParsing -ErrorAction Stop
+                    if (Select-String -LiteralPath $tmp -SimpleMatch '$ScriptUrl' -Quiet) { Move-Item -LiteralPath $tmp -Destination $copy -Force }
+                } catch {}
+                Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
             }
-            $lines = @(@(Get-Content -LiteralPath $PROFILE) | Where-Object { $_ -notmatch '^function (copilotreset|cpreset) ' })
-            if (Test-Path -LiteralPath $copy) { $lines += 'function cpreset { & "$env:LOCALAPPDATA\cpreset\cpreset.ps1" }' }
-            Set-Content -LiteralPath $PROFILE -Value $lines
+            # The old line goes only once the new copy is saved
+            if (-not (Test-Path -LiteralPath $copy)) {
+                Say "  Could not rename the shortcut: the new copy was not saved. 'copilotreset' still works." 'Yellow'
+                return
+            }
+            # Written back in the profile's own encoding (Set-Content would turn a UTF-8 profile into ANSI)
+            $r = New-Object IO.StreamReader($PROFILE, [Text.Encoding]::Default, $true)
+            try { $text = $r.ReadToEnd(); $enc = $r.CurrentEncoding } finally { $r.Close() }
+            $nl = if ($text -match "`r`n" -or $text -notmatch "`n") { "`r`n" } else { "`n" }
+            $lines = @(($text -split '\r?\n') | Where-Object { $_ -notmatch '^function (copilotreset|cpreset) ' })
+            while ($lines.Count -and $lines[-1] -eq '') { $lines = @($lines | Select-Object -SkipLast 1) }
+            $lines += 'function cpreset { & "$env:LOCALAPPDATA\cpreset\cpreset.ps1" }'
+            [IO.File]::WriteAllText($PROFILE, (($lines -join $nl) + $nl), $enc)
             Say '  Shortcut renamed: type cpreset from now on.' 'Gray'
         }
         if (Test-Path -LiteralPath $oldDir) { Remove-Item -LiteralPath $oldDir -Recurse -Force -ErrorAction SilentlyContinue }
@@ -337,6 +354,9 @@ if (-not (Test-Path -LiteralPath $data)) {
     Say "  Nothing to clear: $data not found." 'Yellow'
     return
 }
+
+if (-not (Read-Confirm "Reset Copilot? You'll need to sign in again")) { Say '  Nothing changed.' 'Gray'; return }
+Say ''
 
 if ($running.Count) {
     Say '  Closing Copilot' 'DarkGray'

@@ -11,7 +11,8 @@ windows
 ├── .github
 │   └── workflows
 ├── apps                    # one script per tool, one-word names
-│   └── index.json          # script list read by shortcuts.ps1 (generated)
+│   ├── index.json          # script list read by shortcuts.ps1 (generated)
+│   └── win11setup.json     # optional WinUtil preset (separate from win11setup.ps1)
 └── scripts
     ├── sync-blocks.sh      # standardise scripts (say, menukey, downloads, elevate, layout, shortcut, progress, agents, report)
     ├── lint.sh             # diagnose and repair scripts

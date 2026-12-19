@@ -6,8 +6,8 @@
 #   2 = Add: A -> B       copy files B does not have
 #   3 = Add: B -> A       copy files A does not have
 #   4 = Add: A <> B       2 and 3 together; never replaces a file
-#   5 = Replace: A -> B   newer in A, same name and place: replace B's copy
-#   6 = Replace: B -> A   newer in B, same name and place: replace A's copy
+#   5 = Replace: A -> B   newer in A, same name and place: replace B's copy (the old copy to the Recycle Bin)
+#   6 = Replace: B -> A   newer in B, same name and place: replace A's copy (the old copy to the Recycle Bin)
 #   7 = Sync              add both ways, then replace every older copy (same date, different content: left alone)
 #   8 = Duplicates        identical files inside A or B: keep the oldest, the rest to the Recycle Bin
 #   9 = Settings          Folder A, Folder B, and the 'filesync' shortcut (local copy in %LOCALAPPDATA%\filesync)
@@ -16,18 +16,22 @@
 # Note:
 #   Same file = same name, size and SHA-256 in any folder; contents are read only for name and size matches
 #   Only Replace, Sync and Duplicates change existing files, always after listing them and asking
-#   Duplicates uses the Recycle Bin; network and mapped drives have none, so it asks you to type yes
-#   A path too long for the Recycle Bin is moved to <folder>\~filesync-bin first, then recycled
+#   Replace and Duplicates use the Recycle Bin; network, mapped and removable (USB, SD card) drives have none, so
+#   there Duplicates asks you to type yes and Replace overwrites for good
+#   A path too long for the Recycle Bin is moved to <folder>\~filesync-bin first, then recycled (moved back if that fails)
 #   Works with OneDrive and SharePoint (online-only files download), network drives, paths over 260 chars
 #   Before a change the first 10 files are shown; v at the y/n/v prompt shows all
 #   Folders are kept only while the window is open (fine on a shared PC). No admin, no downloads
 # =============================================================================
 
+$Version      = '2026.12.19.3'
 $ToolDir      = Join-Path $env:LOCALAPPDATA 'filesync'
 $ScriptUrl    = 'https://github.com/therepos/windows/raw/main/apps/filesync.ps1'
 $Preview      = 10                      # lines shown before "... and N more"
 $PageSize     = 40                      # lines per page when viewing a full list
 
+# Restored when the menu ends: run via irm | iex, this script shares the user's session
+$OldErrorAction        = $ErrorActionPreference
 $ErrorActionPreference = 'Stop'
 $ProgressPreference    = 'SilentlyContinue'
 
@@ -266,9 +270,51 @@ function Confirm-Folders([string[]]$Which = @('A', 'B')) {
 function Get-ShortcutName { [IO.Path]::GetFileNameWithoutExtension(([uri]$ScriptUrl).AbsolutePath) }
 function Get-ShortcutCopy { $n = Get-ShortcutName; Join-Path (Join-Path $env:LOCALAPPDATA $n) "$n.ps1" }
 function Get-ShortcutLine { 'function {0} {{ & "$env:LOCALAPPDATA\{0}\{0}.ps1" }}' -f (Get-ShortcutName) }
+# The profile every PowerShell host reads (console, ISE, Terminal, pwsh); older versions wrote the per-host one
+function Get-ShortcutProfiles { @($PROFILE.CurrentUserAllHosts, $PROFILE.CurrentUserCurrentHost) | Select-Object -Unique }
+# Reads a profile keeping its encoding (BOM detected, no BOM read as ANSI as Windows PowerShell does)
+function Read-ProfileText([string]$Path) {
+    $r = New-Object IO.StreamReader($Path, [Text.Encoding]::Default, $true)
+    try { $t = $r.ReadToEnd(); return @{ Text = $t; Encoding = $r.CurrentEncoding } } finally { $r.Close() }
+}
+# Removes lines matching $Pattern from both profiles, with the blank line older versions put before them
+function Remove-ProfileLine([string]$Pattern) {
+    foreach ($p in Get-ShortcutProfiles) {
+        if (-not (Test-Path -LiteralPath $p)) { continue }
+        $f = Read-ProfileText $p
+        $nl = if ($f.Text -match "`r`n") { "`r`n" } else { "`n" }
+        $lines = New-Object 'Collections.Generic.List[string]'
+        foreach ($l in ($f.Text -split '\r?\n')) { $lines.Add($l) }
+        $changed = $false
+        for ($i = $lines.Count - 1; $i -ge 0; $i--) {
+            if ($lines[$i] -match $Pattern) {
+                $lines.RemoveAt($i); $changed = $true
+                if ($i -gt 0 -and $lines[$i - 1] -eq '') { $lines.RemoveAt($i - 1); $i-- }
+            }
+        }
+        if ($changed) { [IO.File]::WriteAllText($p, ($lines -join $nl), $f.Encoding) }
+    }
+}
+# Appends a line to the all-hosts profile, keeping its encoding and line endings
+function Add-ProfileLine([string]$Line) {
+    $p = $PROFILE.CurrentUserAllHosts
+    if (-not (Test-Path -LiteralPath $p)) {
+        New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($p)) -Force | Out-Null
+        [IO.File]::WriteAllText($p, "$Line`r`n", (New-Object Text.UTF8Encoding $true))
+        return
+    }
+    $f = Read-ProfileText $p
+    $t = $f.Text
+    $nl = if ($t -match "`r`n" -or $t -notmatch "`n") { "`r`n" } else { "`n" }
+    if ($t.Length -and -not $t.EndsWith("`n")) { $t += $nl }
+    [IO.File]::WriteAllText($p, "$t$Line$nl", $f.Encoding)
+}
 function Test-Shortcut {
-    (Test-Path -LiteralPath $PROFILE) -and (Test-Path -LiteralPath (Get-ShortcutCopy)) -and
-        (@(Get-Content -LiteralPath $PROFILE -ErrorAction SilentlyContinue) -contains (Get-ShortcutLine))
+    if (-not (Test-Path -LiteralPath (Get-ShortcutCopy))) { return $false }
+    foreach ($p in Get-ShortcutProfiles) {
+        if ((Test-Path -LiteralPath $p) -and (@(Get-Content -LiteralPath $p -ErrorAction SilentlyContinue) -contains (Get-ShortcutLine))) { return $true }
+    }
+    return $false
 }
 # Downloads the latest script over the local copy; the copy is only replaced by a complete download
 function Save-ShortcutCopy($copy) {
@@ -294,9 +340,7 @@ function Switch-Shortcut([switch]$KeepCopy) {
     try {
         $on = Test-Shortcut
         # Remove any shortcut of this name, including older ones that downloaded the script each time
-        if (Test-Path -LiteralPath $PROFILE) {
-            @(Get-Content -LiteralPath $PROFILE) | Where-Object { $_ -notmatch "^function $name " } | Set-Content -LiteralPath $PROFILE
-        }
+        Remove-ProfileLine "^function $name "
         if ($on) {
             if (-not $KeepCopy) {
                 # Kept in memory so a failed download on the next "on" can restore it
@@ -319,10 +363,10 @@ function Switch-Shortcut([switch]$KeepCopy) {
         }
         Unblock-File -LiteralPath $copy -ErrorAction SilentlyContinue
         if ((Get-ExecutionPolicy -Scope CurrentUser) -in 'Undefined', 'Restricted', 'AllSigned') {
-            Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force
+            # A group policy can override this; the check below then tells the user
+            try { Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force -ErrorAction Stop } catch {}
         }
-        if (-not (Test-Path -LiteralPath $PROFILE)) { New-Item -ItemType File -Path $PROFILE -Force | Out-Null }
-        Add-Content -LiteralPath $PROFILE "`n$(Get-ShortcutLine)"
+        Add-ProfileLine (Get-ShortcutLine)
         $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
         $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
         if ($fetched)    { Say "  Downloaded the latest copy from GitHub$v." 'Green' }
@@ -330,6 +374,9 @@ function Switch-Shortcut([switch]$KeepCopy) {
         else             { Say "  Saved this script as the shortcut copy$v." 'Green' }
         Say "  Shortcut added. In a new PowerShell window, just type: $name" 'Green'
         Say "  It runs this saved copy, without downloading; turn the shortcut off and on to update it." 'Gray'
+        if ((Get-ExecutionPolicy) -in 'Restricted', 'AllSigned') {
+            Say "  Windows policy on this PC blocks scripts, so the shortcut may not run. Ask IT to allow RemoteSigned." 'Yellow'
+        }
     } catch {
         Say "  Could not change the shortcut: $($_.Exception.Message)" 'Red'
     }
@@ -370,7 +417,7 @@ function Show-Settings {
         Write-Option '4' 'Back'
         Write-Option '0' 'Exit'
         Write-Host ''
-        $k = Read-MenuKey 'Choose 0-4' '01234'
+        $k = Read-MenuKey 'Choose 0-3' '01234'
         if ($k -eq '4') { return 'back' }
         if ($k -eq '0') { return 'quit' }
         Clear-Host
@@ -627,17 +674,25 @@ function Show-List([string]$title, [string[]]$items, [string]$color, [string]$in
     if ($items.Count -gt $Preview) { Say "$indent  ... and $($items.Count - $Preview) more" 'DarkGray' }
 }
 
-# The whole list, a page at a time
-function Show-Page([string]$title, [string[]]$items) {
-    if (-not $items.Count) { Say ""; Say "  $title (0)" 'Cyan'; Say "    none" 'Green'; return }
+# The whole list, a page at a time. -Banner: each page on its own screen under that title, ending
+# with the footer (returns its key); without it the pages follow on the current screen.
+function Show-Page([string]$title, [string[]]$items, [string]$Banner = '') {
+    if (-not $items.Count) {
+        if ($Banner) { Clear-Host; Write-Banner $Banner } else { Say "" }
+        Say "  $title (0)" 'Cyan'; Say "    none" 'Green'
+        if ($Banner) { return (Read-Footer) }
+        return
+    }
     for ($i = 0; $i -lt $items.Count; $i += $PageSize) {
         $end = [Math]::Min($i + $PageSize, $items.Count)
-        Say ""
+        if ($Banner) { Clear-Host; Write-Banner $Banner } else { Say "" }
         Say "  $title  $($i + 1)-$end of $($items.Count)" 'Cyan'
         for ($j = $i; $j -lt $end; $j++) { Say "    $($items[$j])" 'White' }
         if ($end -ge $items.Count) { break }
+        Say ""
         if ((Read-MenuKey "Next $([Math]::Min($PageSize, $items.Count - $end))? y/n" 'ynYN') -notin 'y', 'Y') { break }
     }
+    if ($Banner) { return (Read-Footer) }
 }
 
 # y/n question that also accepts v to view the full list first.
@@ -705,29 +760,39 @@ function Invoke-Compare {
         @{ Title = 'IN BOTH BUT DIFFERENT (SAME PLACE, DIFFERENT CONTENT)';  Items = (Format-Different $c.Different) }
     )
     Show-Errors $c.Errors
+    $top = 'FILE SYNC > Compare A and B'
+    $views = @{ '1' = 'Missing from B'; '2' = 'Missing from A'; '3' = 'Same file, different place'; '4' = 'In both but different'; '5' = 'Save report' }
+    $first = $true
     while ($true) {
+        # The first menu follows the scan on its screen; after a view it gets a fresh one
+        if (-not $first) { Clear-Host; Write-Banner $top }
+        $first = $false
         Say ""
         Say "  A: $($c.A.Map.Count) file(s)    B: $($c.B.Map.Count) file(s)" 'White'
         if (-not $c.MissingA.Count -and -not $c.MissingB.Count -and -not $c.Different.Count) { Say "  A and B have the same files." 'Green' }
         Say ""
-        Write-Option '1' "Missing from B (only in A)      $($c.MissingB.Count.ToString().PadLeft(6))"
-        Write-Option '2' "Missing from A (only in B)      $($c.MissingA.Count.ToString().PadLeft(6))"
-        Write-Option '3' "Same file, different place      $($c.Elsewhere.Count.ToString().PadLeft(6))"
-        Write-Option '4' "In both but different           $($c.Different.Count.ToString().PadLeft(6))"
+        Write-Option '1' "Missing from B (only in A)   [$($c.MissingB.Count)]"
+        Write-Option '2' "Missing from A (only in B)   [$($c.MissingA.Count)]"
+        Write-Option '3' "Same file, different place   [$($c.Elsewhere.Count)]"
+        Write-Option '4' "In both but different        [$($c.Different.Count)]"
         Write-Option '5' 'Save report to Downloads'
         Write-Option '6' 'Back'
         Write-Option '0' 'Exit'
         Write-Host ''
-        $k = Read-MenuKey 'Choose 0-6' '0123456'
-        switch ($k) {
-            '1' { Show-Page $sections[0].Title $sections[0].Items }
-            '2' { Show-Page $sections[1].Title $sections[1].Items }
-            '3' { Show-Page $sections[2].Title $sections[2].Items }
-            '4' { Show-Page $sections[3].Title $sections[3].Items }
-            '5' { Save-Report $c $sections }
-            '6' { return 'back' }
-            '0' { return 'quit' }
+        $k = Read-MenuKey 'Choose 0-5' '0123456'
+        if ($k -eq '6') { return 'back' }
+        if ($k -eq '0') { return 'quit' }
+        $banner = "$top > $($views[$k])"
+        if ($k -eq '5') {
+            Clear-Host
+            Write-Banner $banner
+            Save-Report $c $sections
+            $next = Read-Footer
+        } else {
+            $sec = $sections[[int]$k - 1]
+            $next = Show-Page $sec.Title $sec.Items $banner
         }
+        if ($next -eq '0') { return 'quit' }
     }
 }
 
@@ -817,8 +882,17 @@ function Invoke-Update([bool]$AtoB, [bool]$BtoA, $c = $null) {
     $lines = Format-Different $todo
     Show-List $title $lines 'Cyan'
     Say ""
+    # The older copy goes to the Recycle Bin where its drive has one; elsewhere it is overwritten
+    $bin = @{ A = (Test-RecycleBin $Settings.FolderA); B = (Test-RecycleBin $Settings.FolderB) }
+    foreach ($side in @($todo | ForEach-Object { if ($_.Newer -eq 'A') { 'B' } else { 'A' } } | Select-Object -Unique)) {
+        if ($bin[$side]) { Say "  Older copies in $side go to the Recycle Bin." 'Gray' }
+        else { Say "  NO RECYCLE BIN ON FOLDER ${side}'S DRIVE - OLDER COPIES THERE ARE REPLACED FOR GOOD." 'Red' }
+    }
     if (-not (Confirm-Action "Replace $($todo.Count) older file(s)?" $title $lines -Critical)) { Say "  Skipped." 'Yellow'; return }
 
+    Add-Type -AssemblyName Microsoft.VisualBasic
+    $script:HoldingN = 0
+    $holdings = @{}
     $done = 0; $n = 0
     $failed = New-Object System.Collections.Generic.List[string]
     foreach ($d in $todo) {
@@ -826,15 +900,29 @@ function Invoke-Update([bool]$AtoB, [bool]$BtoA, $c = $null) {
         try {
             $src = $(if ($d.Newer -eq 'A') { $c.A.Map } else { $c.B.Map })[$d.Path].FullName
             $dst = $(if ($d.Newer -eq 'A') { $c.B.Map } else { $c.A.Map })[$d.Path].FullName
-            Say "    [$n/$($todo.Count)] $($d.Path)  ($($d.Newer) -> $(if ($d.Newer -eq 'A') { 'B' } else { 'A' }))" 'DarkGray'
-            Copy-File $src $dst $true
+            $to  = if ($d.Newer -eq 'A') { 'B' } else { 'A' }
+            Say "    [$n/$($todo.Count)] $($d.Path)  ($($d.Newer) -> $to)" 'DarkGray'
+            if ($bin[$to]) {
+                # Copy beside it first, so a failed copy leaves the older file where it was
+                $tmp = "$dst.~filesync"
+                Copy-File $src $tmp $true
+                $holding = $Settings."Folder$to".TrimEnd('\') + '\~filesync-bin'
+                $holdings[$holding] = $true
+                try { Remove-ToBin $dst $true $false $holding }
+                catch { $e = $_; try { Remove-File $tmp } catch {}; throw $e }
+                Move-File $tmp $dst
+            } else {
+                Copy-File $src $dst $true
+            }
             $done++
         } catch {
             $msg = if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_.Exception.Message }
             $failed.Add("$($d.Path): $msg")
         }
     }
+    foreach ($h in @($holdings.Keys)) { Clear-Holding $h }
     Say "  DONE - $done of $($todo.Count) updated" $(if ($failed.Count) { 'Yellow' } else { 'Green' })
+    if ($script:HoldingN) { Say "  $script:HoldingN older file(s) had paths too long for the Recycle Bin, so they were moved to ~filesync-bin first; restoring them puts them back there." 'Yellow' }
     Show-Errors $failed
 }
 
@@ -854,11 +942,14 @@ function Invoke-FullSync {
 #  DUPLICATES: identical files inside one folder; keep the oldest copy
 # =====================================================================
 
-# Local drives (OneDrive included) have a Recycle Bin; network and mapped drives do not
+# Local drives (OneDrive included) have a Recycle Bin; network, mapped and removable (USB, SD card) drives do not
 function Test-RecycleBin([string]$folder) {
     $root = [IO.Path]::GetPathRoot($folder)
     if ($root.StartsWith('\\')) { return $false }
-    try { return ((New-Object IO.DriveInfo $root).DriveType -ne 'Network') } catch { return $false }
+    try {
+        $type = "$((New-Object IO.DriveInfo $root).DriveType)"
+        return ($type -ne 'Network' -and $type -ne 'Removable')
+    } catch { return $false }
 }
 
 # Delete through the Windows shell: the only route that behaves on OneDrive folders.
@@ -875,16 +966,42 @@ function Remove-ToBin([string]$path, [bool]$bin, [bool]$folder = $false, [string
         else { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($path, 'OnlyErrorDialogs', 'SendToRecycleBin') }
         return
     }
+    $orig = $null
     if ($path.Length -gt 259 -and $Holding) {
         New-Folder $Holding
         $leaf = $path.Substring($path.LastIndexOf('\') + 1)
-        $script:HoldingN++
-        $short = "$Holding\$script:HoldingN-$leaf"
-        if ($short.Length -gt 259) { $short = $short.Substring(0, 259) }
+        $n = $script:HoldingN + 1
+        $short = "$Holding\$n-$leaf"
+        if ($short.Length -gt 259) {
+            # Shorten the name, never the extension
+            $ext  = [IO.Path]::GetExtension($leaf)
+            $stem = [IO.Path]::GetFileNameWithoutExtension($leaf)
+            $room = 259 - "$Holding\$n-".Length - $ext.Length
+            $short = if ($room -ge 1) { "$Holding\$n-" + $stem.Substring(0, [Math]::Min($room, $stem.Length)) + $ext } else { "$Holding\$n$ext" }
+        }
+        if ($short.Length -gt 259) { throw "path too long for the Recycle Bin ($($path.Length) characters)" }
         Move-File $path $short
+        $script:HoldingN = $n
+        $orig = $path
         $path = $short
     }
-    [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($path, 'OnlyErrorDialogs', 'SendToRecycleBin')
+    try {
+        [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($path, 'OnlyErrorDialogs', 'SendToRecycleBin')
+    } catch {
+        $why = $_.Exception.Message
+        if (-not $orig) { throw $why }
+        # Not recycled: put the file back where it was
+        try { Move-File $path $orig } catch { throw "$why (left in $path)" }
+        $script:HoldingN--
+        throw "$why (left in place)"
+    }
+}
+
+# Remove the long-path holding folder once it is empty
+function Clear-Holding([string]$Holding) {
+    if ($Holding -and (Test-PathQuiet $Holding 'Container')) {
+        try { if (-not @(Get-ChildItem -LiteralPath $Holding -Force -ErrorAction Stop).Count) { Remove-Folder $Holding } } catch {}
+    }
 }
 
 function Invoke-Duplicates([string]$Which) {
@@ -978,9 +1095,7 @@ function Invoke-Duplicates([string]$Which) {
             $cur = Get-ParentPath $cur
         }
     }
-    if ($holding -and (Test-PathQuiet $holding 'Container')) {
-        try { if (-not @(Get-ChildItem -LiteralPath $holding -Force -ErrorAction Stop).Count) { Remove-Folder $holding } } catch {}
-    }
+    Clear-Holding $holding
     $where = if ($bin) { 'sent to the Recycle Bin' } else { 'deleted' }
     Say "  DONE - $done of $($todo.Count) $where$(if ($removed) { ", $removed empty folder(s) removed" })" $(if ($failed.Count) { 'Yellow' } else { 'Green' })
     if ($script:HoldingN) { Say "  $script:HoldingN file(s) had paths too long for the Recycle Bin, so they were moved to $holding first; restoring them puts them back there." 'Yellow' }
@@ -998,12 +1113,13 @@ function Show-Duplicates {
     Write-Option '3' 'Back'
     Write-Option '0' 'Exit'
     Write-Host ''
-    switch (Read-MenuKey 'Choose 0-3' '0123') {
-        '1' { Invoke-Duplicates 'A' }
-        '2' { Invoke-Duplicates 'B' }
-        '3' { return 'back' }
-        '0' { return 'quit' }
-    }
+    $k = Read-MenuKey 'Choose 0-2' '0123'
+    if ($k -eq '3') { return 'back' }
+    if ($k -eq '0') { return 'quit' }
+    $which = if ($k -eq '1') { 'A' } else { 'B' }
+    Clear-Host
+    Write-Banner "FILE SYNC > Duplicates > Find in $which"
+    Invoke-Duplicates $which
 }
 
 # =====================================================================
@@ -1159,52 +1275,58 @@ function Show-FolderLeft($folder) {
 }
 # <<< layout
 Set-WindowRight
-Clear-Host
-$last = ''
-$labels = @{ '1' = 'Compare A and B'; '2' = 'Add: A -> B'; '3' = 'Add: B -> A'; '4' = 'Add: A <> B'
-             '5' = 'Replace: A -> B'; '6' = 'Replace: B -> A'; '7' = 'Sync'; '8' = 'Duplicates' }
-while ($true) {
-    Write-Banner 'FILE SYNC'
-    Write-Option '1' 'Compare A and B'
-    Write-Option '2' 'Add: A -> B'
-    Write-Option '3' 'Add: B -> A'
-    Write-Option '4' 'Add: A <> B'
-    Write-Option '5' 'Replace: A -> B'
-    Write-Option '6' 'Replace: B -> A'
-    Write-Option '7' 'Sync'
-    Write-Option '8' 'Duplicates'
-    Write-Option '9' 'Settings'
-    Write-Option '0' 'Exit'
-    Write-Host ''
-    $choice = Read-MenuKey 'Choose 0-9' '0123456789' $last
-    if ($choice -eq '0') { break }
-    if ($choice -eq '9') {
-        if (@(Show-Settings) -contains 'quit') { break }
-        Clear-Host
-        continue
-    }
+try {
     Clear-Host
-    Write-Banner "FILE SYNC > $($labels[$choice])"
-    $nav = @()
-    try {
-        switch ($choice) {
-            '1' { Confirm-Folders; $nav = @(Invoke-Compare) }
-            '2' { Confirm-Folders; Invoke-Sync $true  $false }
-            '3' { Confirm-Folders; Invoke-Sync $false $true }
-            '4' { Confirm-Folders; Invoke-Sync $true  $true }
-            '5' { Confirm-Folders; Invoke-Update $true  $false }
-            '6' { Confirm-Folders; Invoke-Update $false $true }
-            '7' { Confirm-Folders; Invoke-FullSync }
-            '8' { $nav = @(Show-Duplicates) }
+    $last = ''
+    $labels = @{ '1' = 'Compare A and B'; '2' = 'Add: A -> B'; '3' = 'Add: B -> A'; '4' = 'Add: A <> B'
+                 '5' = 'Replace: A -> B'; '6' = 'Replace: B -> A'; '7' = 'Sync'; '8' = 'Duplicates' }
+    while ($true) {
+        Write-Banner 'FILE SYNC'
+        Say "  Version $Version" 'Gray'
+        Write-Host ''
+        Write-Option '1' 'Compare A and B'
+        Write-Option '2' 'Add: A -> B'
+        Write-Option '3' 'Add: B -> A'
+        Write-Option '4' 'Add: A <> B'
+        Write-Option '5' 'Replace: A -> B'
+        Write-Option '6' 'Replace: B -> A'
+        Write-Option '7' 'Sync'
+        Write-Option '8' 'Duplicates'
+        Write-Option '9' 'Settings'
+        Write-Option '0' 'Exit'
+        Write-Host ''
+        $choice = Read-MenuKey 'Choose 0-9' '0123456789' $last
+        if ($choice -eq '0') { break }
+        if ($choice -eq '9') {
+            if (@(Show-Settings) -contains 'quit') { break }
+            Clear-Host
+            continue
         }
-    } catch {
-        Say "  FAILED: $($_.Exception.Message)  (line $($_.InvocationInfo.ScriptLineNumber))" 'Red'
-        Say "  $($_.Exception.GetType().FullName)" 'DarkGray'
-        Say "  $($_.ScriptStackTrace -replace "`r?`n", "`n  ")" 'DarkGray'
+        Clear-Host
+        Write-Banner "FILE SYNC > $($labels[$choice])"
+        $nav = @()
+        try {
+            switch ($choice) {
+                '1' { Confirm-Folders; $nav = @(Invoke-Compare) }
+                '2' { Confirm-Folders; Invoke-Sync $true  $false }
+                '3' { Confirm-Folders; Invoke-Sync $false $true }
+                '4' { Confirm-Folders; Invoke-Sync $true  $true }
+                '5' { Confirm-Folders; Invoke-Update $true  $false }
+                '6' { Confirm-Folders; Invoke-Update $false $true }
+                '7' { Confirm-Folders; Invoke-FullSync }
+                '8' { $nav = @(Show-Duplicates) }
+            }
+        } catch {
+            Say "  FAILED: $($_.Exception.Message)  (line $($_.InvocationInfo.ScriptLineNumber))" 'Red'
+            Say "  $($_.Exception.GetType().FullName)" 'DarkGray'
+            Say "  $($_.ScriptStackTrace -replace "`r?`n", "`n  ")" 'DarkGray'
+        }
+        if ($nav -contains 'quit') { break }
+        $last = $choice
+        # Back from a submenu returns straight to this menu; any other result ends with the footer
+        if ($nav -notcontains 'back' -and (Read-Footer) -eq '0') { break }
+        Clear-Host
     }
-    if ($nav -contains 'quit') { break }
-    $last = $choice
-    # Back from a submenu returns straight to this menu; any other result ends with the footer
-    if ($nav -notcontains 'back' -and (Read-Footer) -eq '0') { break }
-    Clear-Host
+} finally {
+    $ErrorActionPreference = $OldErrorAction
 }

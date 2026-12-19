@@ -48,6 +48,7 @@ jobs:
             if [ "$DRY_RUN" = "true" ]; then echo "Dry run: nothing is deleted."; echo ""; fi
           } >> "$GITHUB_STEP_SUMMARY"
 
+          default_sha=$(gh api "repos/$REPO/commits/$DEFAULT" --jq '.sha')
           branches=$(gh api --paginate "repos/$REPO/branches?per_page=100" \
             --jq '.[] | [.name, .protected, .commit.sha] | @tsv')
 
@@ -62,7 +63,11 @@ jobs:
 
             reason=""
             ahead=$(gh api "repos/$REPO/compare/$DEFAULT...$name" --jq '.ahead_by' 2>/dev/null || echo "unknown")
-            if [ "$ahead" = "0" ]; then
+            if [ "$ahead" = "0" ] && [ "$sha" = "$default_sha" ]; then
+              echo "keep    $name (new branch, no commits yet)"
+              kept=$((kept + 1))
+              continue
+            elif [ "$ahead" = "0" ]; then
               reason="everything is in $DEFAULT"
             else
               merged=$(gh api "repos/$REPO/pulls?state=closed&head=$OWNER:$name&per_page=30" \

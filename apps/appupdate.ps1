@@ -9,15 +9,17 @@
 #   0 = Exit
 #
 # Note:
-#   Open apps are closed first (forced after 20 s), updated, then reopened as they were (minimized or tray)
-#   A failed update is retried twice (second with winget --force), closing apps that hold its files
+#   Apps open in a window: Update now lists them and asks before closing; the weekly task skips them that week
+#   Other running parts of an app are closed first (forced after 20 s), then reopened as they were (minimized or tray)
+#   A failed update is retried twice (second with winget --force), closing apps that hold its files (same rule)
 #   Update now shows a bar per app; the weekly task runs hidden and ends with a notification
 #   Skipped: apps pinned with 'winget pin add <id>', and Microsoft Store apps
 #   Needs admin (asks); installs Microsoft.WinGet.Client if missing
-#   The task runs a local copy; turning the weekly update on again refreshes it
+#   The task runs a local copy; turning the weekly update on downloads the latest copy (keeps the old one if that fails)
 # =============================================================================
 
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/appupdate.ps1'
+$Version   = '2026.12.19.3'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'appupdate'
 $LocalCopy = Join-Path $ToolDir 'appupdate.ps1'
 $LogFile   = Join-Path $ToolDir 'update.log'
@@ -250,13 +252,20 @@ function Initialize-WinGet {
     try { & winget.exe source update --disable-interactivity *> $null } catch {}
 }
 
-# The task can start right after the PC wakes, before Wi-Fi is back: wait up to 10 min
+# The task can start right after the PC wakes, before Wi-Fi is back: wait up to 10 min (live line in a window)
 function Wait-Network {
-    for ($i = 0; $i -lt 60; $i++) {
-        try { $null = [Net.Dns]::GetHostEntry('cdn.winget.microsoft.com'); return $true } catch {}
-        Start-Sleep -Seconds 10
-    }
-    $false
+    try { $null = [Net.Dns]::GetHostEntry('cdn.winget.microsoft.com'); return $true } catch {}
+    Log 'No internet yet, waiting up to 10 min...' 'DarkGray'
+    $netWait = @{ Until = (Get-Date).AddMinutes(10); Next = (Get-Date).AddSeconds(10); Ok = $false }
+    $script:Progress = $null
+    Wait-WithSpinner ({
+        if ((Get-Date) -ge $netWait.Next) {
+            $netWait.Next = (Get-Date).AddSeconds(10)
+            try { $null = [Net.Dns]::GetHostEntry('cdn.winget.microsoft.com'); $netWait.Ok = $true } catch {}
+        }
+        $netWait.Ok -or (Get-Date) -ge $netWait.Until
+    }.GetNewClosure())
+    $netWait.Ok
 }
 
 # Raw lines of 'winget pin list'; a package is pinned when its id appears as a word
@@ -299,17 +308,21 @@ function Test-AppDir([string]$d) {
         Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\') }
     foreach ($r in $roots) { if ($d -ieq $r) { return $false } }
     if ($d.StartsWith($env:windir.TrimEnd('\') + '\', 'OrdinalIgnoreCase')) { return $false }
+    # Shared Edge runtime (WebView2 inside Teams, Outlook and others)
+    if ($d -match '\\(EdgeWebView|EdgeCore)(\\|$)') { return $false }
     try { return (Test-Path -LiteralPath $d -PathType Container) } catch { return $false }
 }
 
 # Install folders of a package: from its Add/Remove Programs entry, plus winget's portable folder
 function Get-AppDirs($pkg) {
     $dirs = New-Object System.Collections.Generic.List[string]
-    $name = [WildcardPattern]::Escape("$($pkg.Name)")
+    # The exact name, optionally with a version and an (x64)-style suffix: 'Microsoft Edge' must not match
+    # 'Microsoft Edge WebView2 Runtime', nor an app match its Office or Teams add-in
+    $rx = '^' + [regex]::Escape("$($pkg.Name)") + '( v?\d[\w.\-]*)?( \([^)]*\))?$'
     foreach ($e in @(Get-ItemProperty -Path $UninstallKeys -ErrorAction SilentlyContinue)) {
-        $dn = "$($e.DisplayName)"
+        $dn = "$($e.DisplayName)".Trim()
         if (-not $dn) { continue }
-        if ($dn -ieq "$($pkg.Name)" -or $dn -like "$name *" -or $dn -like "$name (*") {
+        if ($dn -match $rx) {
             foreach ($d in @("$($e.InstallLocation)", (Get-ExeDir "$($e.DisplayIcon)"), (Get-ExeDir "$($e.UninstallString)"))) {
                 if (-not $d) { continue }
                 $d = $d.Trim().Trim('"').TrimEnd('\')
@@ -329,7 +342,8 @@ function Get-AppDirs($pkg) {
 
 # Running processes of a package: exe inside one of its folders, or named like the last
 # part of its id (qBittorrent.qBittorrent -> qbittorrent.exe). Nothing from C:\Windows, and
-# no Windows services (session 0): their installers stop and restart those themselves.
+# no Windows services (session 0): their installers stop and restart those themselves. Never the
+# shared WebView2 helpers (msedgewebview2) that run inside other apps.
 function Get-AppProcesses($pkg, $dirs) {
     $short  = ("$($pkg.Id)" -split '\.')[-1]
     $winDir = $env:windir.TrimEnd('\') + '\'
@@ -337,7 +351,7 @@ function Get-AppProcesses($pkg, $dirs) {
         $path = $null
         try { $path = $_.Path } catch {}
         if (-not $path -or $_.Id -eq $PID -or $_.SessionId -eq 0) { return $false }
-        if ($path.StartsWith($winDir, 'OrdinalIgnoreCase')) { return $false }
+        if ($path.StartsWith($winDir, 'OrdinalIgnoreCase') -or $_.ProcessName -ieq 'msedgewebview2') { return $false }
         foreach ($d in $dirs) { if ($path.StartsWith($d + '\', 'OrdinalIgnoreCase')) { return $true } }
         return ($_.ProcessName -ieq $short)
     })
@@ -360,6 +374,16 @@ function Get-ProtectedPids {
 function Test-Running($p) {
     try { return (-not $p.HasExited) } catch { return ($null -ne (Get-Process -Id $p.Id -ErrorAction SilentlyContinue)) }
 }
+
+# Open in a window (normal or minimized): closed only when Update now asked first, never by the weekly task
+function Test-HasWindow($p) {
+    try { $p.Refresh(); return ($p.MainWindowHandle -ne [IntPtr]::Zero) } catch { return $false }
+}
+# Browsers can run with no window (startup boost) and hold tabs: treated like an app in a window
+$Browsers = @('chrome', 'msedge', 'firefox', 'brave', 'opera', 'vivaldi', 'iexplore', 'arc')
+
+# Names of the apps in $procs, e.g. 'obs64, chrome'
+function Get-ProcNames($procs) { (@($procs | ForEach-Object { $_.ProcessName }) | Select-Object -Unique) -join ', ' }
 
 # Closes the processes (like clicking X, then forced after 20 s). Returns what to reopen
 # afterwards (exe path and window state): only each app's top process, not its helpers.
@@ -402,7 +426,7 @@ function Close-FileUsers($pkg, $dirs, $protect) {
     if (-not $dirs.Count) { return , @() }
     $winDir = $env:windir.TrimEnd('\') + '\'
     $users = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
-        if ($_.Id -le 4 -or $protect -contains $_.Id) { return $false }
+        if ($_.Id -le 4 -or $protect -contains $_.Id -or $_.ProcessName -ieq 'msedgewebview2') { return $false }
         $mods = $null; try { $mods = $_.Modules } catch {}
         foreach ($m in $mods) {
             $f = "$($m.FileName)"
@@ -433,7 +457,20 @@ function Close-FileUsers($pkg, $dirs, $protect) {
         $pp = $null; try { $pp = $_.Path } catch {}
         $pp -and ($apps -contains $pp) -and $_.SessionId -ne 0 -and ($protect -notcontains $_.Id) })
     if (-not $procs.Count) { return , @() }
-    Log "  Other apps using its files: $((@($procs | ForEach-Object { $_.ProcessName }) | Select-Object -Unique) -join ', ')" 'Yellow'
+    Log "  Other apps using its files: $(Get-ProcNames $procs)" 'Yellow'
+    # Apps in a window and browsers: Update now asks first, the weekly task leaves them open
+    $held = @($procs | Where-Object { (Test-HasWindow $_) -or ($Browsers -contains $_.ProcessName) } |
+        ForEach-Object { $_.Path } | Select-Object -Unique)
+    if ($held.Count) {
+        $heldProcs = @($procs | Where-Object { $held -contains $_.Path })
+        $ok = $false
+        if (-not $RunMode) { $ok = Read-Confirm "Close $(Get-ProcNames $heldProcs) to retry? Save your work first" }
+        if (-not $ok) {
+            Log "  Left open: $(Get-ProcNames $heldProcs)" 'Yellow'
+            $procs = @($procs | Where-Object { $held -notcontains $_.Path })
+        }
+    }
+    if (-not $procs.Count) { return , @() }
     Close-AppProcesses $procs
 }
 
@@ -604,11 +641,10 @@ function Invoke-WinGetUpdate($params) {
     }
 }
 
-# Returns 'ok', 'failed' or 'skipped'
-function Update-OnePackage($pkg, $protect) {
+# Returns 'ok', 'failed' or 'skipped'. $CanCloseWindows: Update now asked and the user agreed
+function Update-OnePackage($pkg, $protect, $dirs, [bool]$CanCloseWindows) {
     $to = @($pkg.AvailableVersions)[0]
     Log "$($pkg.Name)  $($pkg.InstalledVersion) -> $to" 'White'
-    $dirs   = Get-AppDirs $pkg
     $reopen = @()
     try {
         for ($try = 1; $try -le 3; $try++) {
@@ -616,6 +652,11 @@ function Update-OnePackage($pkg, $protect) {
             $procs = Get-AppProcesses $pkg $dirs
             if (@($procs | Where-Object { $protect -contains $_.Id }).Count) {
                 Log '  Skipped: this window runs inside it. The weekly task will update it.' 'Yellow'
+                return 'skipped'
+            }
+            $shown = @($procs | Where-Object { Test-HasWindow $_ })
+            if ($shown.Count -and -not $CanCloseWindows) {
+                Log "  Skipped: open in a window ($(Get-ProcNames $shown)). $(if ($RunMode) { 'The weekly task tries again next week.' } else { 'Close it and update again.' })" 'Yellow'
                 return 'skipped'
             }
             if ($procs.Count) { $reopen += Close-AppProcesses $procs }
@@ -723,13 +764,36 @@ function Invoke-Update {
         $protect = Get-ProtectedPids
         $pkgs = @(Get-WinGetPackage -ErrorAction Stop | Where-Object {
             $_.IsUpdateAvailable -and $_.Source -eq 'winget' -and $_.Id -ne 'Microsoft.AppInstaller' })
+        $dirsOf = @{}
+        foreach ($p in $pkgs) { $dirsOf[$p.Id] = Get-AppDirs $p }
+        # Apps open in a window: Update now lists them and asks once; the weekly task skips them
+        $closeOk = @{}
+        if (-not $RunMode) {
+            $open = @()
+            foreach ($p in $pkgs) {
+                if (Test-Pinned $p.Id $pins) { continue }
+                $procs = @(Get-AppProcesses $p $dirsOf[$p.Id])
+                if (@($procs | Where-Object { $protect -contains $_.Id }).Count) { continue }
+                $shown = @($procs | Where-Object { Test-HasWindow $_ })
+                if ($shown.Count) { $open += [pscustomobject]@{ Id = $p.Id; Name = "$($p.Name)"; Procs = Get-ProcNames $shown } }
+            }
+            if ($open.Count) {
+                Say '  Open apps to close and reopen:' 'Yellow'
+                foreach ($o in $open) { Say "    $($o.Name)  ($($o.Procs))" 'White' }
+                if (Read-Confirm 'Close them to update? Save your work first') {
+                    foreach ($o in $open) { $closeOk[$o.Id] = $true }
+                } else {
+                    Say '  Those apps stay open and are skipped.' 'Gray'
+                }
+            }
+        }
         $n = @{ ok = 0; failed = 0; skipped = 0 }
         $i = 0
         foreach ($p in $pkgs) {
             $i++
             $script:Progress = @{ Index = $i; Total = $pkgs.Count }
             if (Test-Pinned $p.Id $pins) { Log "$($p.Name): pinned, skipped" 'DarkGray'; $n.skipped++; continue }
-            $n[(Update-OnePackage $p $protect)]++
+            $n[(Update-OnePackage $p $protect $dirsOf[$p.Id] ([bool]$closeOk[$p.Id]))]++
         }
         $script:Progress = $null
         $summary = if ($pkgs.Count) { "$($n.ok) updated, $($n.failed) failed, $($n.skipped) skipped" } else { 'all up to date' }
@@ -753,13 +817,18 @@ function Get-TaskState {
 
 function Enable-WeeklyTask {
     New-Item -ItemType Directory -Path $ToolDir -Force | Out-Null
-    # Save the copy the task runs (from GitHub when started with irm | iex)
-    if ($PSCommandPath -and $PSCommandPath -ine $LocalCopy) {
+    # The copy the task runs: the latest from GitHub; if that fails, this script or the copy already saved
+    if (Save-ShortcutCopy $LocalCopy) {
+        Say '  Downloaded the latest copy from GitHub.' 'Gray'
+    } elseif ($PSCommandPath -and $PSCommandPath -ine $LocalCopy -and (Test-Path -LiteralPath $PSCommandPath)) {
         Copy-Item -LiteralPath $PSCommandPath -Destination $LocalCopy -Force
-    } elseif (-not $PSCommandPath) {
-        $code = Invoke-RestMethod -Uri "${ScriptUrl}?$(Get-Random)" -UseBasicParsing
-        Set-Content -LiteralPath $LocalCopy -Value $code -Encoding UTF8
+        Say '  Could not download the latest version; saved this copy.' 'Yellow'
+    } elseif (Test-Path -LiteralPath $LocalCopy) {
+        Say '  Could not download the latest version; kept the saved copy.' 'Yellow'
+    } else {
+        throw 'the download failed. Check the connection and try again.'
     }
+    Unblock-File -LiteralPath $LocalCopy -ErrorAction SilentlyContinue
     Initialize-WinGet
     $user      = [Security.Principal.WindowsIdentity]::GetCurrent().Name
     $action    = New-ScheduledTaskAction -Execute 'powershell.exe' `
@@ -770,7 +839,7 @@ function Enable-WeeklyTask {
     $settings  = New-ScheduledTaskSettingsSet -StartWhenAvailable -WakeToRun -AllowStartIfOnBatteries `
                     -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 3) -MultipleInstances IgnoreNew
     Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $principal `
-        -Settings $settings -Description 'Updates all apps with winget (therepos/windows appupdate.ps1)' -Force | Out-Null
+        -Settings $settings -Description 'Updates all apps with winget (therepos/windows appupdate.ps1)' -Force -ErrorAction Stop | Out-Null
     $next = (Get-ScheduledTaskInfo -TaskName $TaskName -ErrorAction SilentlyContinue).NextRunTime
     Say "  Weekly update on. Next run: $(if ($next) { $next.ToString('ddd d MMM yyyy HH:mm') } else { "$RunDay $RunAt" })" 'Green'
 }
@@ -787,9 +856,51 @@ function Disable-WeeklyTask {
 function Get-ShortcutName { [IO.Path]::GetFileNameWithoutExtension(([uri]$ScriptUrl).AbsolutePath) }
 function Get-ShortcutCopy { $n = Get-ShortcutName; Join-Path (Join-Path $env:LOCALAPPDATA $n) "$n.ps1" }
 function Get-ShortcutLine { 'function {0} {{ & "$env:LOCALAPPDATA\{0}\{0}.ps1" }}' -f (Get-ShortcutName) }
+# The profile every PowerShell host reads (console, ISE, Terminal, pwsh); older versions wrote the per-host one
+function Get-ShortcutProfiles { @($PROFILE.CurrentUserAllHosts, $PROFILE.CurrentUserCurrentHost) | Select-Object -Unique }
+# Reads a profile keeping its encoding (BOM detected, no BOM read as ANSI as Windows PowerShell does)
+function Read-ProfileText([string]$Path) {
+    $r = New-Object IO.StreamReader($Path, [Text.Encoding]::Default, $true)
+    try { $t = $r.ReadToEnd(); return @{ Text = $t; Encoding = $r.CurrentEncoding } } finally { $r.Close() }
+}
+# Removes lines matching $Pattern from both profiles, with the blank line older versions put before them
+function Remove-ProfileLine([string]$Pattern) {
+    foreach ($p in Get-ShortcutProfiles) {
+        if (-not (Test-Path -LiteralPath $p)) { continue }
+        $f = Read-ProfileText $p
+        $nl = if ($f.Text -match "`r`n") { "`r`n" } else { "`n" }
+        $lines = New-Object 'Collections.Generic.List[string]'
+        foreach ($l in ($f.Text -split '\r?\n')) { $lines.Add($l) }
+        $changed = $false
+        for ($i = $lines.Count - 1; $i -ge 0; $i--) {
+            if ($lines[$i] -match $Pattern) {
+                $lines.RemoveAt($i); $changed = $true
+                if ($i -gt 0 -and $lines[$i - 1] -eq '') { $lines.RemoveAt($i - 1); $i-- }
+            }
+        }
+        if ($changed) { [IO.File]::WriteAllText($p, ($lines -join $nl), $f.Encoding) }
+    }
+}
+# Appends a line to the all-hosts profile, keeping its encoding and line endings
+function Add-ProfileLine([string]$Line) {
+    $p = $PROFILE.CurrentUserAllHosts
+    if (-not (Test-Path -LiteralPath $p)) {
+        New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($p)) -Force | Out-Null
+        [IO.File]::WriteAllText($p, "$Line`r`n", (New-Object Text.UTF8Encoding $true))
+        return
+    }
+    $f = Read-ProfileText $p
+    $t = $f.Text
+    $nl = if ($t -match "`r`n" -or $t -notmatch "`n") { "`r`n" } else { "`n" }
+    if ($t.Length -and -not $t.EndsWith("`n")) { $t += $nl }
+    [IO.File]::WriteAllText($p, "$t$Line$nl", $f.Encoding)
+}
 function Test-Shortcut {
-    (Test-Path -LiteralPath $PROFILE) -and (Test-Path -LiteralPath (Get-ShortcutCopy)) -and
-        (@(Get-Content -LiteralPath $PROFILE -ErrorAction SilentlyContinue) -contains (Get-ShortcutLine))
+    if (-not (Test-Path -LiteralPath (Get-ShortcutCopy))) { return $false }
+    foreach ($p in Get-ShortcutProfiles) {
+        if ((Test-Path -LiteralPath $p) -and (@(Get-Content -LiteralPath $p -ErrorAction SilentlyContinue) -contains (Get-ShortcutLine))) { return $true }
+    }
+    return $false
 }
 # Downloads the latest script over the local copy; the copy is only replaced by a complete download
 function Save-ShortcutCopy($copy) {
@@ -815,9 +926,7 @@ function Switch-Shortcut([switch]$KeepCopy) {
     try {
         $on = Test-Shortcut
         # Remove any shortcut of this name, including older ones that downloaded the script each time
-        if (Test-Path -LiteralPath $PROFILE) {
-            @(Get-Content -LiteralPath $PROFILE) | Where-Object { $_ -notmatch "^function $name " } | Set-Content -LiteralPath $PROFILE
-        }
+        Remove-ProfileLine "^function $name "
         if ($on) {
             if (-not $KeepCopy) {
                 # Kept in memory so a failed download on the next "on" can restore it
@@ -840,10 +949,10 @@ function Switch-Shortcut([switch]$KeepCopy) {
         }
         Unblock-File -LiteralPath $copy -ErrorAction SilentlyContinue
         if ((Get-ExecutionPolicy -Scope CurrentUser) -in 'Undefined', 'Restricted', 'AllSigned') {
-            Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force
+            # A group policy can override this; the check below then tells the user
+            try { Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force -ErrorAction Stop } catch {}
         }
-        if (-not (Test-Path -LiteralPath $PROFILE)) { New-Item -ItemType File -Path $PROFILE -Force | Out-Null }
-        Add-Content -LiteralPath $PROFILE "`n$(Get-ShortcutLine)"
+        Add-ProfileLine (Get-ShortcutLine)
         $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
         $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
         if ($fetched)    { Say "  Downloaded the latest copy from GitHub$v." 'Green' }
@@ -851,6 +960,9 @@ function Switch-Shortcut([switch]$KeepCopy) {
         else             { Say "  Saved this script as the shortcut copy$v." 'Green' }
         Say "  Shortcut added. In a new PowerShell window, just type: $name" 'Green'
         Say "  It runs this saved copy, without downloading; turn the shortcut off and on to update it." 'Gray'
+        if ((Get-ExecutionPolicy) -in 'Restricted', 'AllSigned') {
+            Say "  Windows policy on this PC blocks scripts, so the shortcut may not run. Ask IT to allow RemoteSigned." 'Yellow'
+        }
     } catch {
         Say "  Could not change the shortcut: $($_.Exception.Message)" 'Red'
     }
@@ -953,12 +1065,14 @@ function Move-FromOldName {
             }
         }
         if ($oldTask) {
-            Unregister-ScheduledTask -TaskName 'AutoUpdate Apps' -Confirm:$false
+            # The new task first; the old one goes only once the new one is in place
             Enable-WeeklyTask
+            if (-not (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue)) { throw 'the new weekly task was not created' }
+            Unregister-ScheduledTask -TaskName 'AutoUpdate Apps' -Confirm:$false
         }
         if ($oldShortcut) {
-            @(Get-Content -LiteralPath $PROFILE) | Where-Object { $_ -notmatch '^function autoupdate ' } | Set-Content -LiteralPath $PROFILE
             if (-not (Test-Shortcut)) { Switch-Shortcut }
+            if (Test-Shortcut) { Remove-ProfileLine '^function autoupdate ' }
         }
         Remove-Item -LiteralPath $oldDir -Recurse -Force -ErrorAction SilentlyContinue
     } catch {
@@ -1132,6 +1246,8 @@ $labels = @{ '1' = 'Weekly update'; '2' = 'Update now'; '3' = 'Open log' }
 while ($true) {
     $lastRun = if (Test-Path -LiteralPath $LastFile) { (Get-Content -LiteralPath $LastFile -TotalCount 1) } else { 'never' }
     Write-Banner 'APP UPDATE'
+    Say "  Version $Version" 'Gray'
+    Write-Host ''
     Write-Option '1' "Weekly update   [$(Get-TaskState)]"
     Write-Option '2' 'Update now'
     Write-Option '3' "Open log        [last: $lastRun]"

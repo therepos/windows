@@ -2,18 +2,19 @@
 # Purpose: Find what makes a Windows PC laggy: samples CPU, memory, kernel pool, disk and processes, times real actions
 # =============================================================================
 # Usage:
-#   1 = Lag check   3-5 minutes; opens a few windows, leave the PC alone until it finishes
-#                   Screen: what slows the PC in plain words and the fix for each; details go to the report
+#   1 = Lag check   3-5 minutes, opens a few windows; leave the PC alone until it finishes
 #   2 = Settings    'lagcheck' shortcut (runs a local copy in %LOCALAPPDATA%\lagcheck)
 #   0 = Exit
 #
+# Output:
+#   Diag Lag <model> yyyyMMdd-HHmm.txt (folder asked, default Downloads)
+#
 # Note:
 #   Needs admin (asks once)
-#   Output: Diag Lag <model> yyyyMMdd-HHmm.txt (folder asked, default Downloads)
 # =============================================================================
 
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/lagcheck.ps1'
-$Version   = '2026.12.19.2'
+$Version   = '2026.12.19.3'
 
 # >>> elevate
 function Test-Admin {
@@ -322,6 +323,8 @@ function Select-OutputFolder {
         Say "  Where should the report be saved?" 'Cyan'
         $answer = Read-Host "  Folder [$default]"
         $path = if ([string]::IsNullOrWhiteSpace($answer)) { $default } else { [Environment]::ExpandEnvironmentVariables($answer.Trim().Trim('"')) }
+        # A bare name is a folder in Downloads, not in the admin window's start folder (System32)
+        try { if (-not [IO.Path]::IsPathRooted($path)) { $path = Join-Path $default $path } } catch {}
         New-Item -ItemType Directory -Path $path -Force -ErrorAction SilentlyContinue | Out-Null
         if (Test-Path -LiteralPath $path -PathType Container) {
             return (Resolve-Path -LiteralPath $path).ProviderPath
@@ -643,6 +646,23 @@ function ConvertTo-LocalCounter([string]$path) {
     }
     return $path
 }
+# The PROCESSES sample; taken again (2 s, no company names) when that section timed out and its runspace was replaced
+function Get-ProcRows {
+    if ($null -ne $global:ProcRows) { return $global:ProcRows }
+    $s1 = @{}
+    Get-Process | ForEach-Object { try { $s1[$_.Id] = $_.TotalProcessorTime.TotalMilliseconds } catch {} }
+    $sw = [Diagnostics.Stopwatch]::StartNew(); Start-Sleep -Seconds 2
+    $procs = @(Get-Process); $elapsed = $sw.Elapsed.TotalMilliseconds
+    if (-not $procs.Count) { return $null }
+    $n = [Math]::Max(1, [int]$env:NUMBER_OF_PROCESSORS)
+    $rows = foreach ($p in $procs) {
+        $pct = $null
+        try { if ($s1.ContainsKey($p.Id)) { $pct = [math]::Round(($p.TotalProcessorTime.TotalMilliseconds - $s1[$p.Id]) / $elapsed / $n * 100, 1) } } catch {}
+        [pscustomobject]@{ Name = $p.ProcessName; PID = $p.Id; 'CPU%' = $pct; WS_MB = [math]::Round($p.WorkingSet64 / 1MB); Handles = $p.HandleCount }
+    }
+    $global:ProcRows = @($rows)
+    return $global:ProcRows
+}
 function Measure-Ms([scriptblock]$sb) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     try { [void](& $sb) } catch {}
@@ -745,7 +765,8 @@ $LagSections = @(
         $hot = $tz | Where-Object { ($_.CurrentTemperature / 10 - 273.15) -ge 90 }
         if ($hot) { Add-Flag "A thermal zone reports $([math]::Round($hot[0].CurrentTemperature / 10 - 273.15)) C. Possible overheating / throttling." 'slowcpu' "$([math]::Round($hot[0].CurrentTemperature / 10 - 273.15)) C inside" }
     } else { '(not exposed by this firmware)' }
-    if ($cpu.CurrentClockSpeed -and $cpu.MaxClockSpeed -and $cpu.CurrentClockSpeed -lt ($cpu.MaxClockSpeed * 0.5)) {
+    # Idle CPUs clock down on purpose: a low clock only means throttling while the CPU is busy
+    if ($cpu.CurrentClockSpeed -and $cpu.MaxClockSpeed -and $cpu.CurrentClockSpeed -lt ($cpu.MaxClockSpeed * 0.5) -and $cpu.LoadPercentage -ge 30) {
         Add-Flag "CPU reports $($cpu.CurrentClockSpeed) MHz of $($cpu.MaxClockSpeed) MHz max right now (possible throttling or power saving)."
     }
     if ($onBattery) { 'NOTE: on battery; Windows limits performance and WinSAT will refuse to run.' }
@@ -781,7 +802,9 @@ $LagSections = @(
     $v = & $avg '\Processor(_Total)\% Processor Time';           if ($v -ge 50) { Add-Flag "CPU averaged $([math]::Round($v)) % while idle. Something is burning CPU (see top processes)." 'cpu' }
     $i = & $avg '\Processor(_Total)\% Interrupt Time'; $d = & $avg '\Processor(_Total)\% DPC Time'
     if (($i + $d) -ge 8) { Add-Flag "Interrupt + DPC time is $([math]::Round($i + $d, 1)) %. A driver (GPU, network, storage, audio) is misbehaving." 'driver' }
-    $v = & $avg '\Processor Information(_Total)\% Processor Performance'; if ($null -ne $v -and $v -lt 60) { Add-Flag "CPU running at $([math]::Round($v)) % of its base speed (power saving or thermal throttling)." 'slowcpu' }
+    # Idle CPUs clock down on purpose: a low speed only means throttling while the CPU is busy
+    $busy = & $avg '\Processor(_Total)\% Processor Time'
+    $v = & $avg '\Processor Information(_Total)\% Processor Performance'; if ($null -ne $v -and $v -lt 60 -and $busy -ge 30) { Add-Flag "CPU running at $([math]::Round($v)) % of its base speed while $([math]::Round($busy)) % busy (power saving or thermal throttling)." 'slowcpu' }
     $v = & $avg '\Memory\Available MBytes';                      if ($null -ne $v -and $v -lt 1024) { Add-Flag "Only $([math]::Round($v)) MB of RAM available." 'memory' "only $([math]::Round($v)) MB free" }
     $v = & $avg '\Memory\Pages Input/sec';                       if ($v -ge 50) { Add-Flag "Hard page faults $([math]::Round($v))/s while idle: Windows is swapping to disk (RAM shortage)." 'memory' }
     $v = & $avg '\PhysicalDisk(_Total)\Avg. Disk sec/Read';      if ($v -ge 0.02) { Add-Flag "Disk read latency averages $([math]::Round($v * 1000)) ms (healthy SSD: under 1 ms, HDD: under 15 ms)." 'disk' }
@@ -859,6 +882,8 @@ $LagSections = @(
 },
 
 'PROCESSES (5 S SAMPLE)', {
+    # The runspace lives on for a second check in the same window: drop the last sample
+    $global:ProcRows = $null
     $s1 = @{}
     Get-Process | ForEach-Object { try { $s1[$_.Id] = $_.TotalProcessorTime.TotalMilliseconds } catch {} }
     $sw = [Diagnostics.Stopwatch]::StartNew(); Start-Sleep -Seconds 5
@@ -1125,7 +1150,7 @@ $a = 0; $b = 0; $d = 0; $c.NumberOfItemsToIndex([ref]$a, [ref]$b, [ref]$d)
     foreach ($r in $rel) {
         if ($r.Wear -ge 80) { Add-Flag "SSD wear on disk $($r.DeviceId) is $($r.Wear) %." 'diskbad' "$($r.Wear) % worn" }
         if ($r.ReadErrorsUncorrected -gt 0 -or $r.WriteErrorsUncorrected -gt 0) { Add-Flag "Disk $($r.DeviceId) reports uncorrected read/write errors (failing drive)." 'diskbad' }
-        if ($r.Temperature -ge 65) { Add-Flag "Disk $($r.DeviceId) is at $($r.Temperature) C." 'disk' 'running hot' }
+        if ($r.Temperature -ge 65) { Add-Flag "Disk $($r.DeviceId) is at $($r.Temperature) C." 'diskhot' "$($r.Temperature) C" }
     }
     Sub "Volumes"
     $vols = Get-Volume | Where-Object DriveLetter
@@ -1163,7 +1188,7 @@ $a = 0; $b = 0; $d = 0; $c.NumberOfItemsToIndex([ref]$a, [ref]$b, [ref]$d)
         if ("$($g.Status)" -ne 'OK') { Add-Flag "Graphics adapter '$($g.Name)' status is $($g.Status)." 'graphics' }
         if ($g.DriverDate -and $g.DriverDate -lt (Get-Date).AddYears(-4)) { "NOTE: driver for $($g.Name) dates from $($g.DriverDate.ToString('yyyy-MM-dd'))." }
     }
-    $dwm = $global:ProcRows | Where-Object Name -eq 'dwm'
+    $dwm = Get-ProcRows | Where-Object Name -eq 'dwm' | Sort-Object WS_MB -Descending | Select-Object -First 1
     if ($dwm) { "Desktop Window Manager: CPU $($dwm.'CPU%') %, $($dwm.WS_MB) MB, $($dwm.Handles) handles" }
     if ($dwm -and $dwm.WS_MB -ge 800) { Add-Flag "dwm.exe (Desktop Window Manager) uses $($dwm.WS_MB) MB: graphics driver memory leak, restart or update the driver." 'leak' 'graphics driver' }
     Sub "Settings"
@@ -1188,9 +1213,14 @@ $a = 0; $b = 0; $d = 0; $c.NumberOfItemsToIndex([ref]$a, [ref]$b, [ref]$d)
     OrNone ($av | Select-Object displayName, @{n = 'state'; e = { '0x{0:X6}' -f $_.productState }}, timestamp, pathToSignedProductExe | Format-Table -AutoSize)
     $third = @($av | Where-Object { $_.displayName -notmatch 'Windows Defender|Microsoft Defender' })
     if ($third.Count -ge 1) { "Third-party antivirus: $(($third | ForEach-Object { $_.displayName }) -join ', ')" }
-    if ($third.Count -ge 2 -or ($third.Count -ge 1 -and $mp -and $mp.RealTimeProtectionEnabled)) { Add-Flag "More than one real-time antivirus appears active ($(($av | ForEach-Object { $_.displayName }) -join ', ')). Two scanners double every file access." 'security' 'two antivirus programs at once' }
+    # Defender in Passive or EDR Block mode leaves real-time scanning to the other product
+    $defActive = $mp -and $mp.RealTimeProtectionEnabled -and ("$($mp.AMRunningMode)" -eq '' -or "$($mp.AMRunningMode)" -eq 'Normal')
+    if ($third.Count -ge 2 -or ($third.Count -ge 1 -and $defActive)) {
+        $names = @($third | ForEach-Object { $_.displayName }); if ($defActive) { $names = @('Microsoft Defender') + $names }
+        Add-Flag "More than one real-time antivirus appears active ($($names -join ', ')). Two scanners double every file access." 'twoav' ($names -join ', ')
+    }
     OrNone (Get-CimInstance -Namespace root/SecurityCenter2 -ClassName FirewallProduct -ErrorAction SilentlyContinue | Select-Object displayName | Format-Table -AutoSize)
-    $msmp = $global:ProcRows | Where-Object Name -eq 'MsMpEng'
+    $msmp = Get-ProcRows | Where-Object Name -eq 'MsMpEng' | Select-Object -First 1
     if ($msmp -and $msmp.'CPU%' -ge 15) { Add-Flag "Defender (MsMpEng) was using $($msmp.'CPU%') % CPU: a scan is running or something keeps triggering scans." 'cpu' 'virus scan (Defender)' }
     Sub "Minifilter drivers (every file access passes through these; AV, backup, cloud sync)"
     OrNone (& fltmc.exe filters 2>&1)
@@ -1275,8 +1305,10 @@ $a = 0; $b = 0; $d = 0; $c.NumberOfItemsToIndex([ref]$a, [ref]$b, [ref]$d)
     if (Get-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' 'PendingFileRenameOperations') { $pending += 'PendingFileRenameOperations' }
     "Pending reboot: $(if ($pending) { $pending -join ', ' } else { 'no' })"
     if ($pending) { Add-Flag "A reboot is pending ($($pending -join ', ')). Restart before judging anything else." 'restart' 'updates are waiting for it' }
-    $serv = $global:ProcRows | Where-Object { $_.Name -in 'TiWorker', 'TrustedInstaller', 'MoUsoCoreWorker', 'CompatTelRunner', 'wuauclt', 'UsoClient', 'MicrosoftEdgeUpdate', 'OneDriveSetup', 'DismHost' }
-    if ($serv) { OrNone ($serv | Select-Object Name, PID, 'CPU%', WS_MB | Format-Table -AutoSize); if ($serv | Where-Object { $_.'CPU%' -ge 5 }) { Add-Flag "Windows servicing/telemetry ($(($serv | ForEach-Object { $_.Name }) -join ', ')) is busy right now. Updates are installing in the background." 'update' } }
+    $pr = Get-ProcRows
+    $serv = $pr | Where-Object { $_.Name -in 'TiWorker', 'TrustedInstaller', 'MoUsoCoreWorker', 'CompatTelRunner', 'wuauclt', 'UsoClient', 'MicrosoftEdgeUpdate', 'OneDriveSetup', 'DismHost' }
+    if ($null -eq $pr) { '(process list not available)' }
+    elseif ($serv) { OrNone ($serv | Select-Object Name, PID, 'CPU%', WS_MB | Format-Table -AutoSize); if ($serv | Where-Object { $_.'CPU%' -ge 5 }) { Add-Flag "Windows servicing/telemetry ($(($serv | ForEach-Object { $_.Name }) -join ', ')) is busy right now. Updates are installing in the background." 'update' } }
     else { 'No servicing processes running.' }
     Sub "Update services"
     OrNone (Get-CimInstance Win32_Service | Where-Object { $_.Name -in 'wuauserv', 'UsoSvc', 'DoSvc', 'BITS', 'TrustedInstaller', 'WaaSMedicSvc' } | Select-Object Name, State, StartMode | Format-Table -AutoSize)
@@ -1308,8 +1340,9 @@ $a = 0; $b = 0; $d = 0; $c.NumberOfItemsToIndex([ref]$a, [ref]$b, [ref]$d)
     OrNone ($maps | Select-Object LocalPath, RemotePath, Status | Format-Table -AutoSize)
     OrNone (Get-CimInstance Win32_NetworkConnection -ErrorAction SilentlyContinue | Select-Object LocalName, RemoteName, Status, ConnectionState | Format-Table -AutoSize)
     foreach ($m in $maps) { if ("$($m.Status)" -ne 'OK') { Add-Flag "Mapped drive $($m.LocalPath) -> $($m.RemotePath) is $($m.Status). Explorer stalls on unreachable network drives." 'network' "drive $($m.LocalPath) cannot be reached" } }
-    $od = $global:ProcRows | Where-Object Name -eq 'OneDrive'
-    "OneDrive running: $(if ($od) { "yes (CPU $($od.'CPU%') %, $($od.WS_MB) MB)" } else { 'no' })"
+    $pr = Get-ProcRows
+    $od = $pr | Where-Object Name -eq 'OneDrive' | Select-Object -First 1
+    "OneDrive running: $(if ($od) { "yes (CPU $($od.'CPU%') %, $($od.WS_MB) MB)" } elseif ($null -eq $pr) { '(process list not available)' } else { 'no' })"
 },
 
 'SHELL EXTENSIONS', {
@@ -1433,13 +1466,15 @@ $LagAdvice = @{
     graphics = @{ Rank = 1; Say = 'The graphics driver is missing or faulty'; Do = 'Install the graphics driver from the PC maker.' }
     update   = @{ Rank = 1; Say = 'Windows is installing updates in the background'; Do = 'Let it finish, then Restart.' }
     lowram   = @{ Rank = 2; Say = 'This PC has little memory'; Do = 'Keep fewer apps open, or add memory.' }
-    security = @{ Rank = 2; Say = 'Security software slows every program start and file open'; Do = 'Normal on a company PC. Only IT can change it.' }
+    security = @{ Rank = 2; Say = 'Security software slows every program start and file open'; Do = 'On a work PC this is normal (ask IT). On your own PC, keep one antivirus and remove the rest.' }
+    twoav    = @{ Rank = 2; Say = 'Two antivirus programs run at once'; Do = 'Keep one antivirus: uninstall the extra one, or ask IT on a work PC.' }
     startup  = @{ Rank = 2; Say = 'Many programs start with Windows'; Do = 'Turn off those you do not need: Task Manager > Startup apps.' }
     boot     = @{ Rank = 2; Say = 'Starting Windows takes long'; Do = 'Turn off startup apps you do not need: Task Manager > Startup apps.' }
     search   = @{ Rank = 2; Say = 'Windows search is not working properly'; Do = 'Restart. If it stays, rebuild the index: Settings > Search > Searching Windows.' }
     desktop  = @{ Rank = 2; Say = 'The desktop (Explorer, Start menu) is struggling'; Do = 'Restart. If it stays, show the report to whoever helps you.' }
     network  = @{ Rank = 2; Say = 'Slow network lookups make search and file windows wait'; Do = 'Check Wi-Fi or VPN; disconnect network drives you no longer use.' }
     driver   = @{ Rank = 2; Say = 'A hardware driver is misbehaving'; Do = 'Install driver and BIOS updates from the PC maker.' }
+    diskhot  = @{ Rank = 2; Say = 'The disk is running hot'; Do = 'Make sure the vents are clear and the laptop is on a hard surface.' }
 }
 
 function Get-LagReport {
@@ -1458,7 +1493,7 @@ function Get-LagReport {
     Write-Report $path 'LAG' "Computer: $env:COMPUTERNAME" '' '' $vars $LagSections 240 -Quiet
     Show-ReportResult $path $LagAdvice '1 thing slows this PC' '{0} things slow this PC' @(
         'Nothing found that slows this PC right now.', 'Run it again while the PC is lagging.')
-    Say '  Holds the computer and user name, no serials or addresses.' 'Gray'
+    Say '  Holds the computer and user name, IP addresses and network paths; no serials.' 'Gray'
 }
 
 # >>> layout
@@ -1614,9 +1649,51 @@ function Show-FolderLeft($folder) {
 function Get-ShortcutName { [IO.Path]::GetFileNameWithoutExtension(([uri]$ScriptUrl).AbsolutePath) }
 function Get-ShortcutCopy { $n = Get-ShortcutName; Join-Path (Join-Path $env:LOCALAPPDATA $n) "$n.ps1" }
 function Get-ShortcutLine { 'function {0} {{ & "$env:LOCALAPPDATA\{0}\{0}.ps1" }}' -f (Get-ShortcutName) }
+# The profile every PowerShell host reads (console, ISE, Terminal, pwsh); older versions wrote the per-host one
+function Get-ShortcutProfiles { @($PROFILE.CurrentUserAllHosts, $PROFILE.CurrentUserCurrentHost) | Select-Object -Unique }
+# Reads a profile keeping its encoding (BOM detected, no BOM read as ANSI as Windows PowerShell does)
+function Read-ProfileText([string]$Path) {
+    $r = New-Object IO.StreamReader($Path, [Text.Encoding]::Default, $true)
+    try { $t = $r.ReadToEnd(); return @{ Text = $t; Encoding = $r.CurrentEncoding } } finally { $r.Close() }
+}
+# Removes lines matching $Pattern from both profiles, with the blank line older versions put before them
+function Remove-ProfileLine([string]$Pattern) {
+    foreach ($p in Get-ShortcutProfiles) {
+        if (-not (Test-Path -LiteralPath $p)) { continue }
+        $f = Read-ProfileText $p
+        $nl = if ($f.Text -match "`r`n") { "`r`n" } else { "`n" }
+        $lines = New-Object 'Collections.Generic.List[string]'
+        foreach ($l in ($f.Text -split '\r?\n')) { $lines.Add($l) }
+        $changed = $false
+        for ($i = $lines.Count - 1; $i -ge 0; $i--) {
+            if ($lines[$i] -match $Pattern) {
+                $lines.RemoveAt($i); $changed = $true
+                if ($i -gt 0 -and $lines[$i - 1] -eq '') { $lines.RemoveAt($i - 1); $i-- }
+            }
+        }
+        if ($changed) { [IO.File]::WriteAllText($p, ($lines -join $nl), $f.Encoding) }
+    }
+}
+# Appends a line to the all-hosts profile, keeping its encoding and line endings
+function Add-ProfileLine([string]$Line) {
+    $p = $PROFILE.CurrentUserAllHosts
+    if (-not (Test-Path -LiteralPath $p)) {
+        New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($p)) -Force | Out-Null
+        [IO.File]::WriteAllText($p, "$Line`r`n", (New-Object Text.UTF8Encoding $true))
+        return
+    }
+    $f = Read-ProfileText $p
+    $t = $f.Text
+    $nl = if ($t -match "`r`n" -or $t -notmatch "`n") { "`r`n" } else { "`n" }
+    if ($t.Length -and -not $t.EndsWith("`n")) { $t += $nl }
+    [IO.File]::WriteAllText($p, "$t$Line$nl", $f.Encoding)
+}
 function Test-Shortcut {
-    (Test-Path -LiteralPath $PROFILE) -and (Test-Path -LiteralPath (Get-ShortcutCopy)) -and
-        (@(Get-Content -LiteralPath $PROFILE -ErrorAction SilentlyContinue) -contains (Get-ShortcutLine))
+    if (-not (Test-Path -LiteralPath (Get-ShortcutCopy))) { return $false }
+    foreach ($p in Get-ShortcutProfiles) {
+        if ((Test-Path -LiteralPath $p) -and (@(Get-Content -LiteralPath $p -ErrorAction SilentlyContinue) -contains (Get-ShortcutLine))) { return $true }
+    }
+    return $false
 }
 # Downloads the latest script over the local copy; the copy is only replaced by a complete download
 function Save-ShortcutCopy($copy) {
@@ -1642,9 +1719,7 @@ function Switch-Shortcut([switch]$KeepCopy) {
     try {
         $on = Test-Shortcut
         # Remove any shortcut of this name, including older ones that downloaded the script each time
-        if (Test-Path -LiteralPath $PROFILE) {
-            @(Get-Content -LiteralPath $PROFILE) | Where-Object { $_ -notmatch "^function $name " } | Set-Content -LiteralPath $PROFILE
-        }
+        Remove-ProfileLine "^function $name "
         if ($on) {
             if (-not $KeepCopy) {
                 # Kept in memory so a failed download on the next "on" can restore it
@@ -1667,10 +1742,10 @@ function Switch-Shortcut([switch]$KeepCopy) {
         }
         Unblock-File -LiteralPath $copy -ErrorAction SilentlyContinue
         if ((Get-ExecutionPolicy -Scope CurrentUser) -in 'Undefined', 'Restricted', 'AllSigned') {
-            Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force
+            # A group policy can override this; the check below then tells the user
+            try { Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force -ErrorAction Stop } catch {}
         }
-        if (-not (Test-Path -LiteralPath $PROFILE)) { New-Item -ItemType File -Path $PROFILE -Force | Out-Null }
-        Add-Content -LiteralPath $PROFILE "`n$(Get-ShortcutLine)"
+        Add-ProfileLine (Get-ShortcutLine)
         $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
         $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
         if ($fetched)    { Say "  Downloaded the latest copy from GitHub$v." 'Green' }
@@ -1678,6 +1753,9 @@ function Switch-Shortcut([switch]$KeepCopy) {
         else             { Say "  Saved this script as the shortcut copy$v." 'Green' }
         Say "  Shortcut added. In a new PowerShell window, just type: $name" 'Green'
         Say "  It runs this saved copy, without downloading; turn the shortcut off and on to update it." 'Gray'
+        if ((Get-ExecutionPolicy) -in 'Restricted', 'AllSigned') {
+            Say "  Windows policy on this PC blocks scripts, so the shortcut may not run. Ask IT to allow RemoteSigned." 'Yellow'
+        }
     } catch {
         Say "  Could not change the shortcut: $($_.Exception.Message)" 'Red'
     }

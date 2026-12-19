@@ -2,20 +2,22 @@
 # Purpose: Write a health report of a Windows laptop or Android phone, or list its monitoring agents
 # =============================================================================
 # Usage:
-#   1 = Windows laptop  Screen: what needs attention in plain words and the fix for each; details go to the report
-#   2 = Android phone   USB cable, USB debugging on
+#   1 = This Windows laptop
+#   2 = Android phone (USB cable needed)
 #   3 = Both
-#   4 = Agents          monitoring agents found by process, service and driver, and what each typically sees
-#   5 = Settings        'sysinfo' shortcut (runs a local copy in %LOCALAPPDATA%\sysinfo)
+#   4 = Agents (monitoring software)
+#   5 = Settings
 #   0 = Exit
 #
+# Output:
+#   Data System|Phone <model>, Scan Agents <pc> yyyyMMdd-HHmm.txt (folder asked, default Downloads)
+#
 # Note:
-#   Needs admin (asks once)
-#   Output: Data System|Phone <model>, Scan Agents <pc> yyyyMMdd-HHmm.txt (folder asked, default Downloads)
+#   1 and 3 need admin (asks once)
 # =============================================================================
 
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/sysinfo.ps1'
-$Version   = '2026.12.19.2'
+$Version   = '2026.12.19.3'
 
 # >>> elevate
 function Test-Admin {
@@ -57,8 +59,9 @@ function Start-Elevated([string]$ScriptUrl) {
     [Environment]::Exit(0)
 }
 # <<< elevate
-$IsAdmin = Test-Admin
-if (-not $IsAdmin) { Start-Elevated $ScriptUrl; return }
+# Options 1 and 3 elevate when picked; the choice goes to the admin window in a marker in ProgramData,
+# which an admin window of another account can read too
+$MarkerFile = Join-Path $env:ProgramData 'sysinfo\run-choice.flag'
 
 $ErrorActionPreference = 'SilentlyContinue'
 $ProgressPreference    = 'SilentlyContinue'
@@ -326,6 +329,8 @@ function Select-OutputFolder {
         Say "  Where should the report be saved?" 'Cyan'
         $answer = Read-Host "  Folder [$default]"
         $path = if ([string]::IsNullOrWhiteSpace($answer)) { $default } else { [Environment]::ExpandEnvironmentVariables($answer.Trim().Trim('"')) }
+        # A bare name is a folder in Downloads, not in the admin window's start folder (System32)
+        try { if (-not [IO.Path]::IsPathRooted($path)) { $path = Join-Path $default $path } } catch {}
         New-Item -ItemType Directory -Path $path -Force -ErrorAction SilentlyContinue | Out-Null
         if (Test-Path -LiteralPath $path -PathType Container) {
             return (Resolve-Path -LiteralPath $path).ProviderPath
@@ -662,7 +667,8 @@ $LaptopSections = @(
     if ($bad.Count) { Add-Flag "$($bad.Count) device(s) with a driver problem - see DEVICES" 'driver' "$(($bad | Select-Object -First 2 | ForEach-Object { $_.Name }) -join ', ')" }
     foreach ($v in Get-FixedVolumes) {
         $p = [math]::Round(($v.Size - $v.SizeRemaining) / $v.Size * 100)
-        if ($p -ge 85) { Add-Flag "Drive $($v.DriveLetter): at $p% - see DISKS" 'diskfull' "$($v.DriveLetter): is $p % full" }
+        $free = [math]::Round($v.SizeRemaining / 1GB, 1)
+        if ($v.SizeRemaining -lt 15GB -or ($v.SizeRemaining / $v.Size) -lt 0.10) { Add-Flag "Drive $($v.DriveLetter): at $p%, $free GB free - see DISKS" 'diskfull' "$($v.DriveLetter): has $free GB free" }
     }
     foreach ($d in @(Get-PhysicalDisk)) {
         if ($d.HealthStatus -and "$($d.HealthStatus)" -ne 'Healthy') { Add-Flag "Disk $($d.FriendlyName): $($d.HealthStatus) - see DISKS" 'diskbad' }
@@ -938,13 +944,13 @@ function Ensure-Adb {
 # Returns the serial of the first authorised phone, or nothing on timeout
 function Wait-ForPhone {
     Say ""
-    Say "  ON YOUR PHONE, do this first:" 'Cyan'
-    Say "   1. Settings > About phone > Software information" 'White'
-    Say "      Tap 'Build number' 7 times to unlock Developer options." 'White'
-    Say "   2. Settings > Developer options > turn ON 'USB debugging'." 'White'
-    Say "   3. Plug the phone into this laptop with a USB cable." 'White'
-    Say "   4. Set the USB mode to 'File transfer' (swipe down to change it)." 'White'
-    Say "   5. UNLOCK the screen and tap ALLOW on the debugging pop-up." 'White'
+    Say "  On your phone, do this first:" 'Cyan'
+    Say "   1. Settings > About phone > Software information" 'Gray'
+    Say "      Tap 'Build number' 7 times to unlock Developer options." 'Gray'
+    Say "   2. Settings > Developer options > turn on 'USB debugging'." 'Gray'
+    Say "   3. Plug the phone into this laptop with a USB cable." 'Gray'
+    Say "   4. Set the USB mode to 'File transfer' (swipe down to change it)." 'Gray'
+    Say "   5. Unlock the screen and tap Allow on the debugging pop-up." 'Gray'
     Say ""
     Say "  Waiting for the phone..." 'Yellow'
 
@@ -1008,7 +1014,12 @@ $PhoneSections = @(
         $age = ((Get-Date) - $patch).Days
         if ($age -gt 90) { Add-Flag "Security patch is $age days old - check for a system update" 'patch' "$age days old" }
     }
-    if ($b['health'] -and $b['health'] -ne '2') { Add-Flag "Battery health: $($BatHealth[$b['health']]) - see BATTERY" 'battery' }
+    # Android health codes: 3 overheat, 7 cold (report note), 4 dead, 5 over voltage, 6 failure; 1 unknown, 2 good
+    switch ("$($b['health'])") {
+        '3' { Add-Flag "Battery health: $($BatHealth['3']) - see BATTERY" 'hot' 'overheating' }
+        '7' { Add-Flag "Battery health: $($BatHealth['7']) - see BATTERY" }
+        { $_ -in '4', '5', '6' } { Add-Flag "Battery health: $($BatHealth[$_]) - see BATTERY" 'battery' $BatHealth[$_] }
+    }
     if ($cap['pct'] -and $cap['pct'] -lt 80) { Add-Flag "Battery at $($cap['pct'])% of design capacity - see BATTERY" 'battery' "$($cap['pct']) % of its capacity when new" }
     if ([double]$b['temperature'] -ge 450) { Add-Flag ('Battery at {0:n1}C - see BATTERY' -f ([double]$b['temperature'] / 10)) 'hot' ('{0:n0} C' -f ([double]$b['temperature'] / 10)) }
     if ($d -and $d.Pct -ge 85) { Add-Flag "Storage at $($d.Pct)% - see STORAGE" 'storage' "$($d.Pct) % used" }
@@ -1260,9 +1271,51 @@ function Show-FolderLeft($folder) {
 function Get-ShortcutName { [IO.Path]::GetFileNameWithoutExtension(([uri]$ScriptUrl).AbsolutePath) }
 function Get-ShortcutCopy { $n = Get-ShortcutName; Join-Path (Join-Path $env:LOCALAPPDATA $n) "$n.ps1" }
 function Get-ShortcutLine { 'function {0} {{ & "$env:LOCALAPPDATA\{0}\{0}.ps1" }}' -f (Get-ShortcutName) }
+# The profile every PowerShell host reads (console, ISE, Terminal, pwsh); older versions wrote the per-host one
+function Get-ShortcutProfiles { @($PROFILE.CurrentUserAllHosts, $PROFILE.CurrentUserCurrentHost) | Select-Object -Unique }
+# Reads a profile keeping its encoding (BOM detected, no BOM read as ANSI as Windows PowerShell does)
+function Read-ProfileText([string]$Path) {
+    $r = New-Object IO.StreamReader($Path, [Text.Encoding]::Default, $true)
+    try { $t = $r.ReadToEnd(); return @{ Text = $t; Encoding = $r.CurrentEncoding } } finally { $r.Close() }
+}
+# Removes lines matching $Pattern from both profiles, with the blank line older versions put before them
+function Remove-ProfileLine([string]$Pattern) {
+    foreach ($p in Get-ShortcutProfiles) {
+        if (-not (Test-Path -LiteralPath $p)) { continue }
+        $f = Read-ProfileText $p
+        $nl = if ($f.Text -match "`r`n") { "`r`n" } else { "`n" }
+        $lines = New-Object 'Collections.Generic.List[string]'
+        foreach ($l in ($f.Text -split '\r?\n')) { $lines.Add($l) }
+        $changed = $false
+        for ($i = $lines.Count - 1; $i -ge 0; $i--) {
+            if ($lines[$i] -match $Pattern) {
+                $lines.RemoveAt($i); $changed = $true
+                if ($i -gt 0 -and $lines[$i - 1] -eq '') { $lines.RemoveAt($i - 1); $i-- }
+            }
+        }
+        if ($changed) { [IO.File]::WriteAllText($p, ($lines -join $nl), $f.Encoding) }
+    }
+}
+# Appends a line to the all-hosts profile, keeping its encoding and line endings
+function Add-ProfileLine([string]$Line) {
+    $p = $PROFILE.CurrentUserAllHosts
+    if (-not (Test-Path -LiteralPath $p)) {
+        New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($p)) -Force | Out-Null
+        [IO.File]::WriteAllText($p, "$Line`r`n", (New-Object Text.UTF8Encoding $true))
+        return
+    }
+    $f = Read-ProfileText $p
+    $t = $f.Text
+    $nl = if ($t -match "`r`n" -or $t -notmatch "`n") { "`r`n" } else { "`n" }
+    if ($t.Length -and -not $t.EndsWith("`n")) { $t += $nl }
+    [IO.File]::WriteAllText($p, "$t$Line$nl", $f.Encoding)
+}
 function Test-Shortcut {
-    (Test-Path -LiteralPath $PROFILE) -and (Test-Path -LiteralPath (Get-ShortcutCopy)) -and
-        (@(Get-Content -LiteralPath $PROFILE -ErrorAction SilentlyContinue) -contains (Get-ShortcutLine))
+    if (-not (Test-Path -LiteralPath (Get-ShortcutCopy))) { return $false }
+    foreach ($p in Get-ShortcutProfiles) {
+        if ((Test-Path -LiteralPath $p) -and (@(Get-Content -LiteralPath $p -ErrorAction SilentlyContinue) -contains (Get-ShortcutLine))) { return $true }
+    }
+    return $false
 }
 # Downloads the latest script over the local copy; the copy is only replaced by a complete download
 function Save-ShortcutCopy($copy) {
@@ -1288,9 +1341,7 @@ function Switch-Shortcut([switch]$KeepCopy) {
     try {
         $on = Test-Shortcut
         # Remove any shortcut of this name, including older ones that downloaded the script each time
-        if (Test-Path -LiteralPath $PROFILE) {
-            @(Get-Content -LiteralPath $PROFILE) | Where-Object { $_ -notmatch "^function $name " } | Set-Content -LiteralPath $PROFILE
-        }
+        Remove-ProfileLine "^function $name "
         if ($on) {
             if (-not $KeepCopy) {
                 # Kept in memory so a failed download on the next "on" can restore it
@@ -1313,10 +1364,10 @@ function Switch-Shortcut([switch]$KeepCopy) {
         }
         Unblock-File -LiteralPath $copy -ErrorAction SilentlyContinue
         if ((Get-ExecutionPolicy -Scope CurrentUser) -in 'Undefined', 'Restricted', 'AllSigned') {
-            Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force
+            # A group policy can override this; the check below then tells the user
+            try { Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force -ErrorAction Stop } catch {}
         }
-        if (-not (Test-Path -LiteralPath $PROFILE)) { New-Item -ItemType File -Path $PROFILE -Force | Out-Null }
-        Add-Content -LiteralPath $PROFILE "`n$(Get-ShortcutLine)"
+        Add-ProfileLine (Get-ShortcutLine)
         $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
         $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
         if ($fetched)    { Say "  Downloaded the latest copy from GitHub$v." 'Green' }
@@ -1324,6 +1375,9 @@ function Switch-Shortcut([switch]$KeepCopy) {
         else             { Say "  Saved this script as the shortcut copy$v." 'Green' }
         Say "  Shortcut added. In a new PowerShell window, just type: $name" 'Green'
         Say "  It runs this saved copy, without downloading; turn the shortcut off and on to update it." 'Gray'
+        if ((Get-ExecutionPolicy) -in 'Restricted', 'AllSigned') {
+            Say "  Windows policy on this PC blocks scripts, so the shortcut may not run. Ask IT to allow RemoteSigned." 'Yellow'
+        }
     } catch {
         Say "  Could not change the shortcut: $($_.Exception.Message)" 'Red'
     }
@@ -1621,6 +1675,12 @@ function Find-Agents($inv) {
     foreach ($a in $Agents) {
         $found = @(); $running = $false
         $hits = @($inv.Procs | Where-Object { $a.Proc -contains (("$($_.Name)".ToLower()) -replace '\.exe$', '') })
+        # Short names (cb, rio) are common: count them only when the program's folder names the product
+        $vendor = ($a.Label -split ' ')[0]
+        $hits = @($hits | Where-Object {
+            ("$($_.Name)" -replace '\.exe$', '').Length -gt 3 -or -not $_.ExecutablePath -or $_.ExecutablePath -match [regex]::Escape($vendor) -or
+                ($vendor -eq 'Carbon' -and $_.ExecutablePath -match 'Confer|CarbonBlack')
+        })
         foreach ($g in @($hits | Group-Object Name)) {
             $running = $true
             $found += 'process {0} (PID {1})' -f $g.Name, ((@($g.Group | ForEach-Object { $_.ProcessId }) | Select-Object -First 4) -join ', ')
@@ -1686,12 +1746,22 @@ function Save-AgentReport([string]$Kind, [string]$NoIssues) {
         if (-not $lines.Count) { $lines = @($NoIssues) }
         $script:AgentOut.InsertRange($at, [string[]]$lines)
     }
-    $name = '{0} Agents {1} {2}.txt' -f $Kind, ($env:COMPUTERNAME -replace '[^\w\-]', '-'), (Get-Date -Format 'yyyyMMdd-HHmm')
+    # Subject: the device model as one word (Lenovo keeps the readable name in Version), else the PC name
+    $model = ''
+    try {
+        $cs = Get-CimInstance Win32_ComputerSystem -ErrorAction Stop
+        $model = "$($cs.Model)".Trim()
+        if ($cs.Manufacturer -match 'LENOVO') { $v = "$((Get-CimInstance Win32_ComputerSystemProduct -ErrorAction Stop).Version)".Trim(); if ($v) { $model = $v } }
+    } catch {}
+    if (-not $model) { $model = $env:COMPUTERNAME }
+    $subject = ($model -replace '[\\/:*?"<>|]', '').Trim() -replace '\s+', '-'
+    $name = '{0} Agents {1} {2}.txt' -f $Kind, $subject, (Get-Date -Format 'yyyyMMdd-HHmm')
     foreach ($dir in @($script:AgentOutDir, (Get-DownloadsFolder), $env:USERPROFILE, [IO.Path]::GetTempPath())) {
         try {
             if (-not $dir -or -not (Test-Path -LiteralPath $dir -ErrorAction SilentlyContinue)) { continue }
             $file = Join-Path $dir $name
             [IO.File]::WriteAllText($file, ($script:AgentOut -join "`r`n") + "`r`n")
+            if ($script:AgentOutDir -and $dir -ne $script:AgentOutDir) { Say "  Could not save in $($script:AgentOutDir); saved in $dir instead." 'Yellow' }
             return $file
         } catch {}
     }
@@ -1816,8 +1886,23 @@ function Invoke-AgentScan {
 # Renamed from systeminfo: move its shortcut here and remove its local copy
 function Move-OldName {
     try {
-        if ((Test-Path -LiteralPath $PROFILE) -and @(@(Get-Content -LiteralPath $PROFILE) -match '^function systeminfo ').Count) {
-            @(Get-Content -LiteralPath $PROFILE) | Where-Object { $_ -notmatch '^function systeminfo ' } | Set-Content -LiteralPath $PROFILE
+        $moved = $false
+        foreach ($prof in @($PROFILE.CurrentUserAllHosts, $PROFILE.CurrentUserCurrentHost) | Select-Object -Unique) {
+            if (-not $prof -or -not (Test-Path -LiteralPath $prof)) { continue }
+            $text = [IO.File]::ReadAllText($prof)
+            if ($text -notmatch '(?m)^function systeminfo ') { continue }
+            # Keep the file's encoding (its BOM); a file without one is written in the ANSI code page, as 5.1 does
+            $bytes = [IO.File]::ReadAllBytes($prof)
+            $enc = [Text.Encoding]::Default
+            if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) { $enc = New-Object Text.UTF8Encoding $true }
+            elseif ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) { $enc = [Text.Encoding]::Unicode }
+            elseif ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFE -and $bytes[1] -eq 0xFF) { $enc = [Text.Encoding]::BigEndianUnicode }
+            $text = [IO.File]::ReadAllText($prof, $enc)
+            $text = [regex]::Replace($text, '(?m)^function systeminfo .*(\r?\n)?', '')
+            [IO.File]::WriteAllText($prof, $text, $enc)
+            $moved = $true
+        }
+        if ($moved) {
             if (-not (Test-Shortcut)) { Switch-Shortcut }
             Say "  Shortcut renamed: type sysinfo from now on." 'Yellow'
         }
@@ -1829,8 +1914,19 @@ function Move-OldName {
 Set-WindowRight
 Clear-Host
 Move-OldName
+# A fresh marker in an admin window: option 1 or 3 was picked in the window that opened this one
+$pending = ''
+if (Test-Path -LiteralPath $MarkerFile -ErrorAction SilentlyContinue) {
+    try {
+        $age = ((Get-Date) - (Get-Item -LiteralPath $MarkerFile -ErrorAction Stop).LastWriteTime).TotalMinutes
+        $want = "$(Get-Content -LiteralPath $MarkerFile -TotalCount 1 -ErrorAction Stop)".Trim()
+        if ((Test-Admin) -and $age -ge 0 -and $age -lt 5 -and ($want -in '1', '3')) { $pending = $want }
+    } catch {}
+    Remove-Item -LiteralPath $MarkerFile -Force -ErrorAction SilentlyContinue
+}
 $labels = @{ '1' = 'This Windows laptop'; '2' = 'Android phone'; '3' = 'Both'; '4' = 'Agents' }
 while ($true) {
+    if ($pending) { $choice = $pending; break }
     Write-Banner 'SYSTEM INFO COLLECTOR'
     Say "  Version $Version" 'Gray'
     Write-Host ''
@@ -1841,8 +1937,18 @@ while ($true) {
     Write-Option '5' 'Settings'
     Write-Option '0' 'Exit'
     Write-Host ''
-    $choice = Read-MenuKey 'Choose 0-5' '012345'
+    $choice = Read-MenuKey 'Choose 0-5' '012345' '1'
     if ($choice -eq '0') { return }
+    if (($choice -in '1', '3') -and -not (Test-Admin)) {
+        try {
+            New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($MarkerFile)) -Force -ErrorAction Stop | Out-Null
+            Set-Content -LiteralPath $MarkerFile -Value $choice -Encoding ASCII -ErrorAction Stop
+        } catch {}
+        Start-Elevated $ScriptUrl
+        # Only reached when the admin window did not open
+        Remove-Item -LiteralPath $MarkerFile -Force -ErrorAction SilentlyContinue
+        return
+    }
     if ($choice -ne '5') { break }
     if (@(Show-ShortcutSettings 'SYSTEM INFO COLLECTOR') -contains 'quit') { return }
     Clear-Host
@@ -1858,7 +1964,3 @@ switch ($choice) {
     '4' { $script:AgentOutDir = $OutDir; Invoke-AgentScan }
 }
 
-if ($choice -eq '4') {
-    Say ""
-    Say "  Reports are in: $OutDir" 'Green'
-}

@@ -4,19 +4,21 @@
 # Note:
 #   Needs admin (asks once). Lists what it removes and installs, then asks before starting
 #   Removes: Snipping Tool, LinkedIn, Solitaire, News, Clipchamp. Installs: Python Manager, Snipaste, Microsoft 365
-#   Log: %LOCALAPPDATA%\win11setup\win11setup.log. apps/win11setup.json is the matching WinUtil preset
+#   Removes by exact package name, for this user and from the image (new users)
+#   Log: %LOCALAPPDATA%\win11setup\win11setup.log. apps/win11setup.json: an optional WinUtil preset, separate from this script
 # =============================================================================
 
-$Version   = '2026.12.19.2'
+$Version   = '2026.12.19.3'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/win11setup.ps1'
 $LogFile   = Join-Path (Join-Path $env:LOCALAPPDATA 'win11setup') 'win11setup.log'
 
+# Exact package names (Get-AppxPackage Name, provisioned DisplayName): a wildcard could remove other apps
 $RemoveList = [ordered]@{
-    'Snipping Tool' = @('*ScreenSketch*')
-    'LinkedIn'      = @('*LinkedIn*')
-    'Solitaire'     = @('*MicrosoftSolitaireCollection*', '*Solitaire*')
-    'News'          = @('*BingNews*', '*News*')
-    'Clipchamp'     = @('*Clipchamp*')
+    'Snipping Tool' = @('Microsoft.ScreenSketch')
+    'LinkedIn'      = @('7EE7776C.LinkedInforWindows')
+    'Solitaire'     = @('Microsoft.MicrosoftSolitaireCollection')
+    'News'          = @('Microsoft.BingNews')
+    'Clipchamp'     = @('Clipchamp.Clipchamp')
 }
 $InstallList = [ordered]@{
     'Python Manager' = @{ Id = '9NQ7512CXL7T';     Source = 'msstore' }
@@ -296,18 +298,18 @@ function Write-LogLine([string]$Text) {
 }
 
 # Removes the app for this user and from the image, so new users do not get it either
-function Remove-App([string]$Name, [string[]]$Patterns) {
+function Remove-App([string]$Name, [string[]]$Packages) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $ok = $true
-    foreach ($pattern in $Patterns) {
+    foreach ($package in $Packages) {
         try {
-            $pkg = @(Get-AppxPackage $pattern -ErrorAction SilentlyContinue)
+            $pkg = @(Get-AppxPackage | Where-Object { $_.Name -eq $package })
             if ($pkg.Count) { $pkg | Remove-AppxPackage -ErrorAction Stop }
-            $prov = @(Get-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue | Where-Object { $_.PackageName -like $pattern })
+            $prov = @(Get-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq $package })
             if ($prov.Count) { $prov | Remove-AppxProvisionedPackage -Online -ErrorAction Stop | Out-Null }
         } catch {
             $ok = $false
-            Write-LogLine "Remove $Name ($pattern): $($_.Exception.Message)"
+            Write-LogLine "Remove $Name ($package): $($_.Exception.Message)"
         }
     }
     Write-StepResult $ok "Remove $Name" $sw.Elapsed
@@ -472,7 +474,7 @@ Say ''
 Say "  Remove:  $(@($RemoveList.Keys) -join ', ')" 'White'
 Say "  Install: $(@($InstallList.Keys) -join ', ')" 'White'
 Say ''
-if ((Read-MenuKey 'Start? y/n' 'ynYN') -notin 'y', 'Y') { Say '  Nothing changed.' 'Gray'; return }
+if (-not (Read-Confirm 'Remove and install these apps?')) { Say '  Nothing changed.' 'Gray'; return }
 Say ''
 Write-LogLine "Started (version $Version)"
 $failed = 0

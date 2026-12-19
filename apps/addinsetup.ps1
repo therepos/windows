@@ -8,11 +8,12 @@
 #   0 = Exit
 #
 # Note:
-#   No admin. Excel and PowerPoint add-ins are copied to the AddIns folder and set to load at start;
-#   Word templates go to Word's STARTUP folder. Restart the Office app afterwards
+#   No admin. Excel and PowerPoint add-ins are copied to the AddIns folder and set to load at start
+#   (Excel: Options OPEN values; PowerPoint: its AddIns key); Word templates go to Word's STARTUP folder.
+#   The Office app must be closed: Excel rewrites its add-in list on closing. Restart it afterwards
 # =============================================================================
 
-$Version   = '2026.12.19.2'
+$Version   = '2026.12.19.3'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/addinsetup.ps1'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'addinsetup'
 $SettingsFile = Join-Path $ToolDir 'settings.json'
@@ -177,9 +178,51 @@ function Read-Confirm([string]$Prompt) {
 function Get-ShortcutName { [IO.Path]::GetFileNameWithoutExtension(([uri]$ScriptUrl).AbsolutePath) }
 function Get-ShortcutCopy { $n = Get-ShortcutName; Join-Path (Join-Path $env:LOCALAPPDATA $n) "$n.ps1" }
 function Get-ShortcutLine { 'function {0} {{ & "$env:LOCALAPPDATA\{0}\{0}.ps1" }}' -f (Get-ShortcutName) }
+# The profile every PowerShell host reads (console, ISE, Terminal, pwsh); older versions wrote the per-host one
+function Get-ShortcutProfiles { @($PROFILE.CurrentUserAllHosts, $PROFILE.CurrentUserCurrentHost) | Select-Object -Unique }
+# Reads a profile keeping its encoding (BOM detected, no BOM read as ANSI as Windows PowerShell does)
+function Read-ProfileText([string]$Path) {
+    $r = New-Object IO.StreamReader($Path, [Text.Encoding]::Default, $true)
+    try { $t = $r.ReadToEnd(); return @{ Text = $t; Encoding = $r.CurrentEncoding } } finally { $r.Close() }
+}
+# Removes lines matching $Pattern from both profiles, with the blank line older versions put before them
+function Remove-ProfileLine([string]$Pattern) {
+    foreach ($p in Get-ShortcutProfiles) {
+        if (-not (Test-Path -LiteralPath $p)) { continue }
+        $f = Read-ProfileText $p
+        $nl = if ($f.Text -match "`r`n") { "`r`n" } else { "`n" }
+        $lines = New-Object 'Collections.Generic.List[string]'
+        foreach ($l in ($f.Text -split '\r?\n')) { $lines.Add($l) }
+        $changed = $false
+        for ($i = $lines.Count - 1; $i -ge 0; $i--) {
+            if ($lines[$i] -match $Pattern) {
+                $lines.RemoveAt($i); $changed = $true
+                if ($i -gt 0 -and $lines[$i - 1] -eq '') { $lines.RemoveAt($i - 1); $i-- }
+            }
+        }
+        if ($changed) { [IO.File]::WriteAllText($p, ($lines -join $nl), $f.Encoding) }
+    }
+}
+# Appends a line to the all-hosts profile, keeping its encoding and line endings
+function Add-ProfileLine([string]$Line) {
+    $p = $PROFILE.CurrentUserAllHosts
+    if (-not (Test-Path -LiteralPath $p)) {
+        New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($p)) -Force | Out-Null
+        [IO.File]::WriteAllText($p, "$Line`r`n", (New-Object Text.UTF8Encoding $true))
+        return
+    }
+    $f = Read-ProfileText $p
+    $t = $f.Text
+    $nl = if ($t -match "`r`n" -or $t -notmatch "`n") { "`r`n" } else { "`n" }
+    if ($t.Length -and -not $t.EndsWith("`n")) { $t += $nl }
+    [IO.File]::WriteAllText($p, "$t$Line$nl", $f.Encoding)
+}
 function Test-Shortcut {
-    (Test-Path -LiteralPath $PROFILE) -and (Test-Path -LiteralPath (Get-ShortcutCopy)) -and
-        (@(Get-Content -LiteralPath $PROFILE -ErrorAction SilentlyContinue) -contains (Get-ShortcutLine))
+    if (-not (Test-Path -LiteralPath (Get-ShortcutCopy))) { return $false }
+    foreach ($p in Get-ShortcutProfiles) {
+        if ((Test-Path -LiteralPath $p) -and (@(Get-Content -LiteralPath $p -ErrorAction SilentlyContinue) -contains (Get-ShortcutLine))) { return $true }
+    }
+    return $false
 }
 # Downloads the latest script over the local copy; the copy is only replaced by a complete download
 function Save-ShortcutCopy($copy) {
@@ -205,9 +248,7 @@ function Switch-Shortcut([switch]$KeepCopy) {
     try {
         $on = Test-Shortcut
         # Remove any shortcut of this name, including older ones that downloaded the script each time
-        if (Test-Path -LiteralPath $PROFILE) {
-            @(Get-Content -LiteralPath $PROFILE) | Where-Object { $_ -notmatch "^function $name " } | Set-Content -LiteralPath $PROFILE
-        }
+        Remove-ProfileLine "^function $name "
         if ($on) {
             if (-not $KeepCopy) {
                 # Kept in memory so a failed download on the next "on" can restore it
@@ -230,10 +271,10 @@ function Switch-Shortcut([switch]$KeepCopy) {
         }
         Unblock-File -LiteralPath $copy -ErrorAction SilentlyContinue
         if ((Get-ExecutionPolicy -Scope CurrentUser) -in 'Undefined', 'Restricted', 'AllSigned') {
-            Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force
+            # A group policy can override this; the check below then tells the user
+            try { Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force -ErrorAction Stop } catch {}
         }
-        if (-not (Test-Path -LiteralPath $PROFILE)) { New-Item -ItemType File -Path $PROFILE -Force | Out-Null }
-        Add-Content -LiteralPath $PROFILE "`n$(Get-ShortcutLine)"
+        Add-ProfileLine (Get-ShortcutLine)
         $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
         $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
         if ($fetched)    { Say "  Downloaded the latest copy from GitHub$v." 'Green' }
@@ -241,6 +282,9 @@ function Switch-Shortcut([switch]$KeepCopy) {
         else             { Say "  Saved this script as the shortcut copy$v." 'Green' }
         Say "  Shortcut added. In a new PowerShell window, just type: $name" 'Green'
         Say "  It runs this saved copy, without downloading; turn the shortcut off and on to update it." 'Gray'
+        if ((Get-ExecutionPolicy) -in 'Restricted', 'AllSigned') {
+            Say "  Windows policy on this PC blocks scripts, so the shortcut may not run. Ask IT to allow RemoteSigned." 'Yellow'
+        }
     } catch {
         Say "  Could not change the shortcut: $($_.Exception.Message)" 'Red'
     }
@@ -273,14 +317,15 @@ function Show-ShortcutSettings([string]$Title, [switch]$KeepCopy) {
 $InstallTargets = @{
     '.xlam' = "$env:APPDATA\Microsoft\AddIns"
     '.xla'  = "$env:APPDATA\Microsoft\AddIns"
-    '.ppam' = "$env:APPDATA\Microsoft\PowerPoint\AddIns"
-    '.ppa'  = "$env:APPDATA\Microsoft\PowerPoint\AddIns"
+    '.ppam' = "$env:APPDATA\Microsoft\AddIns"
+    '.ppa'  = "$env:APPDATA\Microsoft\AddIns"
     '.dotm' = "$env:APPDATA\Microsoft\Word\STARTUP"
     '.dot'  = "$env:APPDATA\Microsoft\Word\STARTUP"
 }
 $ScanPaths = @(
     @{ Folder = "$env:APPDATA\Microsoft\AddIns";            Exts = @('.xlam', '.xla', '.ppam', '.ppa') }
     @{ Folder = "$env:APPDATA\Microsoft\Word\STARTUP";      Exts = @('.dotm', '.dot') }
+    # Earlier versions of this script copied PowerPoint add-ins here
     @{ Folder = "$env:APPDATA\Microsoft\PowerPoint\AddIns"; Exts = @('.ppam', '.ppa') }
     @{ Folder = "$env:APPDATA\Microsoft\Excel\XLSTART";     Exts = @('.xlam', '.xla', '.xls', '.xlsx') }
 )
@@ -289,7 +334,8 @@ $AppLabels = @{
     '.dotm' = 'Word'; '.dot' = 'Word'
     '.ppam' = 'PowerPoint'; '.ppa' = 'PowerPoint'
 }
-# COM add-in subkeys, and the Options keys whose OPEN, OPEN1, ... values load an add-in at start
+# COM add-in subkeys; the Options keys whose OPEN, OPEN1, ... values load an Excel add-in at start; and
+# PowerPoint's AddIns keys, one subkey per add-in with Path and AutoLoad = 1
 $RegKeys = @(
     @{ Path = 'HKCU:\Software\Microsoft\Office\Excel\Addins';            App = 'Excel';      Type = 'subkey' }
     @{ Path = 'HKCU:\Software\Microsoft\Office\Word\Addins';             App = 'Word';       Type = 'subkey' }
@@ -299,9 +345,14 @@ $RegKeys = @(
     @{ Path = 'HKCU:\Software\Microsoft\Office\14.0\Excel\Options';      App = 'Excel';      Type = 'open' }
     @{ Path = 'HKCU:\Software\Microsoft\Office\16.0\Word\Options';       App = 'Word';       Type = 'open' }
     @{ Path = 'HKCU:\Software\Microsoft\Office\15.0\Word\Options';       App = 'Word';       Type = 'open' }
+    @{ Path = 'HKCU:\Software\Microsoft\Office\16.0\PowerPoint\AddIns';  App = 'PowerPoint'; Type = 'ppt' }
+    @{ Path = 'HKCU:\Software\Microsoft\Office\15.0\PowerPoint\AddIns';  App = 'PowerPoint'; Type = 'ppt' }
+    # Written by earlier versions of this script (PowerPoint ignores them): listed so Remove can clear them
     @{ Path = 'HKCU:\Software\Microsoft\Office\16.0\PowerPoint\Options'; App = 'PowerPoint'; Type = 'open' }
     @{ Path = 'HKCU:\Software\Microsoft\Office\15.0\PowerPoint\Options'; App = 'PowerPoint'; Type = 'open' }
 )
+# Process of each Office app: Excel rewrites its add-in list when it closes, and a running app locks its add-ins
+$AppProcess = @{ Excel = 'EXCEL'; PowerPoint = 'POWERPNT'; Word = 'WINWORD' }
 
 # =====================================================================
 #  SETTINGS  (%LOCALAPPDATA%\addinsetup\settings.json)
@@ -328,8 +379,9 @@ function Test-Folder([string]$path) {
 function Set-FolderSetting {
     Say ''
     while ($true) {
-        $answer = "$(Read-Host '  Add-in folder (blank = Downloads)')".Trim().Trim('"').Trim("'")
-        if (-not $answer) { $Settings.Folder = $null; break }
+        $answer = "$(Read-Host '  Add-in folder (blank = keep, d = Downloads)')".Trim().Trim('"').Trim("'")
+        if (-not $answer) { Say "  Add-in folder: $(Get-AddinFolder)" 'Gray'; return }
+        if ($answer -eq 'd') { $Settings.Folder = $null; break }
         if (Test-Folder $answer) { $Settings.Folder = $answer; break }
         Say "  Cannot open '$answer'. Try again." 'Red'
     }
@@ -398,22 +450,36 @@ function Get-OpenValues([string]$RegPath) {
         if ($pn -match '^OPEN\d*$') { [pscustomobject]@{ Name = $pn; Data = "$($props.$pn)" } }
     }
 }
-function Test-Registered([string]$FileName, [string]$App) {
-    foreach ($rk in $RegKeys) {
-        if ($rk.App -ne $App -or $rk.Type -ne 'open') { continue }
-        foreach ($v in @(Get-OpenValues $rk.Path)) {
-            if ($v.Data.ToLower().Contains($FileName.ToLower())) { return $true }
-        }
+# File name in a registry value: OPEN's '/R "C:\...\x.xlam"', a quoted or bare path, a manifest with '|vstolocal'
+function Get-FileLeaf([string]$Data) {
+    $file = (($Data.Trim() -replace '^(/[A-Za-z]+\s*)+', '') -replace '\|.*$', '').Trim().Trim('"').Trim()
+    if (-not $file) { return '' }
+    try { return [IO.Path]::GetFileName($file) } catch { return '' }
+}
+# True when the add-in is set to load at start: an OPEN value (Excel) or an AutoLoad key (PowerPoint) with this file name
+function Test-Registered([string]$FileName, [string]$App, $RegItems = @(Get-RegItems)) {
+    foreach ($ri in $RegItems) {
+        if ($ri.App -ne $App -or $ri.Leaf -ne $FileName) { continue }
+        if ($App -eq 'PowerPoint') { if ($ri.Kind -eq 'pptkey' -and $ri.AutoLoad) { return $true } }
+        elseif ($ri.Kind -eq 'value') { return $true }
     }
     return $false
 }
-# The Options key of the newest Office version on this PC (16.0 when none is found)
-function Get-OptionsKey([string]$App) {
-    $candidates = @($RegKeys | Where-Object { $_.App -eq $App -and $_.Type -eq 'open' } | ForEach-Object { $_.Path })
+# The key of the newest Office version on this PC where the app loads add-ins at start (16.0 when none is found):
+# Excel's Options key, PowerPoint's AddIns key
+function Get-LoadKey([string]$App) {
+    $type = if ($App -eq 'PowerPoint') { 'ppt' } else { 'open' }
+    $candidates = @($RegKeys | Where-Object { $_.App -eq $App -and $_.Type -eq $type } | ForEach-Object { $_.Path })
     foreach ($c in $candidates) {
-        if (Test-Path -Path ($c -replace '\\Options$', '')) { return $c }
+        if (Test-Path -Path ($c -replace '\\[^\\]+$', '')) { return $c }
     }
     return $candidates[0]
+}
+# Creates a registry key and any missing parent keys
+function New-RegKey([string]$Path) {
+    if (Test-Path -LiteralPath $Path) { return }
+    New-RegKey ($Path -replace '\\[^\\]+$', '')
+    New-Item -Path $Path -ErrorAction Stop | Out-Null
 }
 # First free name of OPEN, OPEN1, OPEN2, ...
 function Get-NextOpenName([string]$RegPath) {
@@ -423,9 +489,51 @@ function Get-NextOpenName([string]$RegPath) {
     while ($used -contains "OPEN$n") { $n++ }
     return "OPEN$n"
 }
+# Renames the OPEN values in order to OPEN, OPEN1, OPEN2, ... with no gap: Excel stops reading at the first gap
+function Update-OpenNumbers([string]$RegPath) {
+    $vals = @(Get-OpenValues $RegPath | Sort-Object { if ($_.Name -eq 'OPEN') { 0 } else { [int]$_.Name.Substring(4) } })
+    for ($i = 0; $i -lt $vals.Count; $i++) {
+        $want = if ($i -eq 0) { 'OPEN' } else { "OPEN$i" }
+        if ($vals[$i].Name -eq $want) { continue }
+        Set-ItemProperty -LiteralPath $RegPath -Name $want -Value $vals[$i].Data -ErrorAction Stop
+        Remove-ItemProperty -LiteralPath $RegPath -Name $vals[$i].Name -Force -ErrorAction Stop
+    }
+}
+# PowerPoint loads an add-in at start from AddIns\<name>: Path (full path) and AutoLoad = 1
+function Register-PptAddin([string]$Path) {
+    $leaf = [IO.Path]::GetFileName($Path)
+    $root = Get-LoadKey 'PowerPoint'
+    $old = @(Get-RegItems | Where-Object { $_.Kind -eq 'pptkey' -and $_.RegPath -eq $root -and $_.Leaf -eq $leaf }) | Select-Object -First 1
+    $name = if ($old) { $old.RegName } else { [IO.Path]::GetFileNameWithoutExtension($Path) }
+    $key = Join-Path $root $name
+    New-RegKey $key
+    New-ItemProperty -LiteralPath $key -Name 'Path' -Value $Path -PropertyType String -Force -ErrorAction Stop | Out-Null
+    New-ItemProperty -LiteralPath $key -Name 'AutoLoad' -Value 1 -PropertyType DWord -Force -ErrorAction Stop | Out-Null
+}
+# Waits while an Office app that the change touches is running; returns 'ok', 'back' or 'quit'
+function Wait-AppsClosed([string]$Title, [string[]]$Apps) {
+    while ($true) {
+        $open = @($Apps | Where-Object { $_ } | Select-Object -Unique |
+            Where-Object { $AppProcess[$_] -and (Get-Process -Name $AppProcess[$_] -ErrorAction SilentlyContinue) })
+        if (-not $open.Count) { return 'ok' }
+        Clear-Host
+        Write-Banner $Title
+        Say "  Close $($open -join ' and ') first." 'Yellow'
+        Say '  A change made while it runs is undone when it closes, or fails.' 'Gray'
+        Write-Host ''
+        Write-Option '1' 'Retry'
+        Write-Option '2' 'Back'
+        Write-Option '0' 'Exit'
+        Write-Host ''
+        $k = Read-MenuKey 'Choose 0-2' '012' '1'
+        if ($k -eq '2') { return 'back' }
+        if ($k -eq '0') { return 'quit' }
+    }
+}
 function Get-LocalAddins {
     $folder = Get-AddinFolder
     if (-not (Test-Folder $folder)) { return }
+    $regItems = @(Get-RegItems)
     Get-ChildItem -LiteralPath $folder -File -ErrorAction SilentlyContinue |
         Where-Object { $InstallTargets.ContainsKey($_.Extension.ToLower()) } |
         ForEach-Object {
@@ -433,7 +541,7 @@ function Get-LocalAddins {
             $app = $AppLabels[$ext]
             $there = Test-Path -LiteralPath (Join-Path $InstallTargets[$ext] $_.Name)
             $state = if (-not $there) { 'not installed' }
-                     elseif ($app -eq 'Word' -or (Test-Registered $_.Name $app)) { 'installed' }
+                     elseif ($app -eq 'Word' -or (Test-Registered $_.Name $app $regItems)) { 'installed' }
                      else { 'copied, not loading' }
             [pscustomobject]@{ Name = $_.Name; Path = $_.FullName; App = $app; Target = $InstallTargets[$ext]; State = $state }
         } | Sort-Object App, Name
@@ -442,12 +550,14 @@ function Get-LocalAddins {
 function Install-Addin($Addin) {
     try {
         New-Item -ItemType Directory -Path $Addin.Target -Force -ErrorAction Stop | Out-Null
-        Copy-Item -LiteralPath $Addin.Path -Destination (Join-Path $Addin.Target $Addin.Name) -Force -ErrorAction Stop
-        if ($Addin.App -ne 'Word' -and -not (Test-Registered $Addin.Name $Addin.App)) {
-            $key = Get-OptionsKey $Addin.App
-            if (-not (Test-Path -Path $key)) { New-Item -Path $key -Force -ErrorAction Stop | Out-Null }
-            # The file name alone: Office looks for it in its AddIns folder
-            Set-ItemProperty -Path $key -Name (Get-NextOpenName $key) -Value $Addin.Name -ErrorAction Stop
+        $dest = Join-Path $Addin.Target $Addin.Name
+        Copy-Item -LiteralPath $Addin.Path -Destination $dest -Force -ErrorAction Stop
+        if ($Addin.App -eq 'PowerPoint') { Register-PptAddin $dest }
+        elseif ($Addin.App -eq 'Excel' -and -not (Test-Registered $Addin.Name 'Excel')) {
+            $key = Get-LoadKey 'Excel'
+            New-RegKey $key
+            # The full path in quotes, as Excel writes it
+            Set-ItemProperty -LiteralPath $key -Name (Get-NextOpenName $key) -Value "`"$dest`"" -ErrorAction Stop
         }
         Say "  [ OK ] $($Addin.Name)  ($($Addin.App))" 'Green'
         return $true
@@ -473,6 +583,9 @@ function Invoke-Install {
         if ("$pick" -eq 'quit') { return 'quit' }
         if ("$pick" -eq 'back') { return }
         $chosen = if ("$pick" -eq 'all') { $addins } else { @($addins[[int]$pick]) }
+        $wait = Wait-AppsClosed 'ADD-IN SETUP > Install' @($chosen | ForEach-Object { $_.App })
+        if ($wait -eq 'quit') { return 'quit' }
+        if ($wait -eq 'back') { continue }
         Clear-Host
         Write-Banner 'ADD-IN SETUP > Install'
         $ok = 0
@@ -489,31 +602,42 @@ function Invoke-Install {
 # =====================================================================
 #  REMOVE
 # =====================================================================
-# Registry entries that point at add-ins: COM subkeys and OPEN values
+# Registry entries that point at add-ins: COM subkeys, OPEN values and PowerPoint AddIns subkeys
 function Get-RegItems {
     foreach ($rk in $RegKeys) {
         if (-not (Test-Path -Path $rk.Path)) { continue }
-        if ($rk.Type -eq 'subkey') {
-            foreach ($sub in @(Get-ChildItem -Path $rk.Path -ErrorAction SilentlyContinue)) {
-                $p = Get-ItemProperty -Path $sub.PSPath -ErrorAction SilentlyContinue
+        if ($rk.Type -eq 'open') {
+            foreach ($v in @(Get-OpenValues $rk.Path)) {
+                $leaf = Get-FileLeaf $v.Data
+                [pscustomobject]@{ Name = $(if ($leaf) { $leaf } else { $v.Data }); App = $rk.App; Kind = 'value'; RegPath = $rk.Path
+                                   RegName = $v.Name; Data = $v.Data; Leaf = $leaf; AutoLoad = $true; Tag = "$($rk.App), registry only" }
+            }
+            continue
+        }
+        foreach ($sub in @(Get-ChildItem -Path $rk.Path -ErrorAction SilentlyContinue)) {
+            $p = Get-ItemProperty -LiteralPath $sub.PSPath -ErrorAction SilentlyContinue
+            if ($rk.Type -eq 'ppt') {
+                $target = "$($p.Path)"; $leaf = Get-FileLeaf $target
+                [pscustomobject]@{ Name = $(if ($leaf) { $leaf } else { $sub.PSChildName }); App = $rk.App; Kind = 'pptkey'; RegPath = $rk.Path
+                                   RegName = $sub.PSChildName; Data = $target; Leaf = $leaf; AutoLoad = ("$($p.AutoLoad)" -eq '1')
+                                   Tag = "$($rk.App), registry only" }
+            } else {
                 $target = if ($p.Manifest) { "$($p.Manifest)" } elseif ($p.Path) { "$($p.Path)" } else { '' }
                 [pscustomobject]@{ Name = $sub.PSChildName; App = $rk.App; Kind = 'subkey'; RegPath = $rk.Path
-                                   RegName = $sub.PSChildName; Data = $target; Tag = "$($rk.App), COM add-in" }
-            }
-        } else {
-            foreach ($v in @(Get-OpenValues $rk.Path)) {
-                $file = ($v.Data.Trim() -replace '^\s*/R\s*', '').Trim('"')
-                $leaf = try { [IO.Path]::GetFileName($file) } catch { '' }
-                if (-not $leaf) { $leaf = $v.Data }
-                [pscustomobject]@{ Name = $leaf; App = $rk.App; Kind = 'value'; RegPath = $rk.Path
-                                   RegName = $v.Name; Data = $v.Data; Tag = "$($rk.App), registry only" }
+                                   RegName = $sub.PSChildName; Data = $target; Leaf = (Get-FileLeaf $target); AutoLoad = $true
+                                   Tag = "$($rk.App), COM add-in" }
             }
         }
     }
 }
+# True when the registry entry points at this file name (the whole name, not part of it)
 function Test-RegMatch($RegItem, [string]$FileName) {
-    $fn = $FileName.ToLower()
-    return ($RegItem.Name.ToLower() -eq $fn -or ($RegItem.Data -and $RegItem.Data.ToLower().Contains($fn)))
+    if ($RegItem.Leaf) { return ($RegItem.Leaf -eq $FileName) }
+    if ($RegItem.Kind -eq 'pptkey') {
+        return ($AppLabels[[IO.Path]::GetExtension($FileName).ToLower()] -eq 'PowerPoint' -and
+                $RegItem.RegName -eq [IO.Path]::GetFileNameWithoutExtension($FileName))
+    }
+    return ($RegItem.Name -eq $FileName)
 }
 # Add-in files on disk, then registry entries with no file (one row per add-in, whatever the Office version)
 function Get-InstalledAddins($RegItems) {
@@ -538,22 +662,24 @@ function Get-InstalledAddins($RegItems) {
     return $items
 }
 function Remove-RegItem($RegItem) {
-    if ($RegItem.Kind -eq 'subkey') {
-        Remove-Item -Path (Join-Path $RegItem.RegPath $RegItem.RegName) -Recurse -Force -ErrorAction Stop
+    if ($RegItem.Kind -eq 'value') {
+        Remove-ItemProperty -LiteralPath $RegItem.RegPath -Name $RegItem.RegName -Force -ErrorAction Stop
     } else {
-        Remove-ItemProperty -Path $RegItem.RegPath -Name $RegItem.RegName -Force -ErrorAction Stop
+        Remove-Item -LiteralPath (Join-Path $RegItem.RegPath $RegItem.RegName) -Recurse -Force -ErrorAction Stop
     }
 }
 # Deletes the file and every registry entry for it, in every Office version
 function Remove-Addin($Item, $RegItems) {
     try {
         if ($Item.Kind -eq 'file') {
+            $hits = @($RegItems | Where-Object { Test-RegMatch $_ $Item.Name })
             Remove-Item -LiteralPath $Item.Path -Force -ErrorAction Stop
-            foreach ($ri in $RegItems) { if (Test-RegMatch $ri $Item.Name) { Remove-RegItem $ri } }
         } else {
-            foreach ($ri in $RegItems) {
-                if ($ri.Kind -eq $Item.Kind -and $ri.App -eq $Item.App -and $ri.Name -eq $Item.Name) { Remove-RegItem $ri }
-            }
+            $hits = @($RegItems | Where-Object { $_.Kind -eq $Item.Kind -and $_.App -eq $Item.App -and $_.Name -eq $Item.Name })
+        }
+        foreach ($ri in $hits) { Remove-RegItem $ri }
+        foreach ($rp in @($hits | Where-Object { $_.Kind -eq 'value' } | ForEach-Object { $_.RegPath } | Select-Object -Unique)) {
+            Update-OpenNumbers $rp
         }
         Say "  [ OK ] $($Item.Name) removed" 'Green'
     } catch {
@@ -577,6 +703,11 @@ function Invoke-Remove {
         if ("$pick" -eq 'quit') { return 'quit' }
         if ("$pick" -eq 'back') { return }
         $item = $items[[int]$pick]
+        $wait = Wait-AppsClosed 'ADD-IN SETUP > Remove' @($item.App)
+        if ($wait -eq 'quit') { return 'quit' }
+        if ($wait -eq 'back') { continue }
+        # Read again: an app closed while waiting may have rewritten its entries
+        $regItems = @(Get-RegItems)
         Clear-Host
         Write-Banner 'ADD-IN SETUP > Remove'
         Say "  $($item.Name)  ($($item.Tag))" 'White'

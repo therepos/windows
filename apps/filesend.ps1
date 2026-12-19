@@ -10,11 +10,12 @@
 #
 # Note:
 #   Same transfer code on both PCs: asked once, saved encrypted for this Windows user
-#   Only the PC on Receive needs the firewall rule 'filesend' (admin once, port 53318, local network only); the other
+#   Only the PC on Receive needs the firewall rule 'filesend' (admin once, port 53318, local subnet, Private and Domain
+#   networks only, so Receive does not work on a network set to Public); the other
 #   PC only connects out, so a locked-down PC can Send and Fetch even when it cannot open a port
 # =============================================================================
 
-$Version   = '2026.12.19.2'
+$Version   = '2026.12.19.3'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/filesend.ps1'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'filesend'
 $Port      = 53318
@@ -303,7 +304,7 @@ function Read-NewCode([string]$Prompt) {
     while ($true) {
         $s = Read-Host "  $Prompt" -AsSecureString
         if ($s.Length -eq 0) { return $null }
-        if ($s.Length -lt 8) { Say "  Too short: 8 characters or more." 'Red'; continue }
+        if ($s.Length -lt 10) { Say "  Too short: 10 characters or more." 'Red'; continue }
         if ((ConvertFrom-Secure (Read-Host '  Confirm code' -AsSecureString)) -cne (ConvertFrom-Secure $s)) {
             Say "  Codes differ, try again." 'Red'
             continue
@@ -319,13 +320,11 @@ function Get-Code {
     }
     Say ""
     Say "  A transfer code is needed once. Use the same code on both PCs." 'Cyan'
-    while ($true) {
-        $s = Read-NewCode 'Transfer code (8 or more characters)'
-        if (-not $s) { continue }
-        $Settings.Code = $s | ConvertFrom-SecureString
-        Export-Settings
-        return (ConvertFrom-Secure $s)
-    }
+    $s = Read-NewCode 'Transfer code (10 or more characters, blank = menu)'
+    if (-not $s) { return $null }
+    $Settings.Code = $s | ConvertFrom-SecureString
+    Export-Settings
+    return (ConvertFrom-Secure $s)
 }
 
 function Set-CodeSetting {
@@ -337,12 +336,13 @@ function Set-CodeSetting {
     Say "  Code saved." 'Green'
 }
 
-function Get-SaveDir {
+# -Quiet: no warning (at start, before the first banner; each action warns under its own)
+function Get-SaveDir([switch]$Quiet) {
     $dir = $Settings.SaveDir
     if ($dir) {
         New-Item -ItemType Directory -Path $dir -Force -ErrorAction SilentlyContinue | Out-Null
         if (Test-PathQuiet $dir 'Container') { return $dir }
-        Say "  Cannot use '$dir' - saving to Downloads instead." 'Yellow'
+        if (-not $Quiet) { Say "  Cannot use '$dir' - saving to Downloads instead." 'Yellow' }
     }
     return (Get-DownloadsFolder)
 }
@@ -367,9 +367,51 @@ function Set-SaveDirSetting {
 function Get-ShortcutName { [IO.Path]::GetFileNameWithoutExtension(([uri]$ScriptUrl).AbsolutePath) }
 function Get-ShortcutCopy { $n = Get-ShortcutName; Join-Path (Join-Path $env:LOCALAPPDATA $n) "$n.ps1" }
 function Get-ShortcutLine { 'function {0} {{ & "$env:LOCALAPPDATA\{0}\{0}.ps1" }}' -f (Get-ShortcutName) }
+# The profile every PowerShell host reads (console, ISE, Terminal, pwsh); older versions wrote the per-host one
+function Get-ShortcutProfiles { @($PROFILE.CurrentUserAllHosts, $PROFILE.CurrentUserCurrentHost) | Select-Object -Unique }
+# Reads a profile keeping its encoding (BOM detected, no BOM read as ANSI as Windows PowerShell does)
+function Read-ProfileText([string]$Path) {
+    $r = New-Object IO.StreamReader($Path, [Text.Encoding]::Default, $true)
+    try { $t = $r.ReadToEnd(); return @{ Text = $t; Encoding = $r.CurrentEncoding } } finally { $r.Close() }
+}
+# Removes lines matching $Pattern from both profiles, with the blank line older versions put before them
+function Remove-ProfileLine([string]$Pattern) {
+    foreach ($p in Get-ShortcutProfiles) {
+        if (-not (Test-Path -LiteralPath $p)) { continue }
+        $f = Read-ProfileText $p
+        $nl = if ($f.Text -match "`r`n") { "`r`n" } else { "`n" }
+        $lines = New-Object 'Collections.Generic.List[string]'
+        foreach ($l in ($f.Text -split '\r?\n')) { $lines.Add($l) }
+        $changed = $false
+        for ($i = $lines.Count - 1; $i -ge 0; $i--) {
+            if ($lines[$i] -match $Pattern) {
+                $lines.RemoveAt($i); $changed = $true
+                if ($i -gt 0 -and $lines[$i - 1] -eq '') { $lines.RemoveAt($i - 1); $i-- }
+            }
+        }
+        if ($changed) { [IO.File]::WriteAllText($p, ($lines -join $nl), $f.Encoding) }
+    }
+}
+# Appends a line to the all-hosts profile, keeping its encoding and line endings
+function Add-ProfileLine([string]$Line) {
+    $p = $PROFILE.CurrentUserAllHosts
+    if (-not (Test-Path -LiteralPath $p)) {
+        New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($p)) -Force | Out-Null
+        [IO.File]::WriteAllText($p, "$Line`r`n", (New-Object Text.UTF8Encoding $true))
+        return
+    }
+    $f = Read-ProfileText $p
+    $t = $f.Text
+    $nl = if ($t -match "`r`n" -or $t -notmatch "`n") { "`r`n" } else { "`n" }
+    if ($t.Length -and -not $t.EndsWith("`n")) { $t += $nl }
+    [IO.File]::WriteAllText($p, "$t$Line$nl", $f.Encoding)
+}
 function Test-Shortcut {
-    (Test-Path -LiteralPath $PROFILE) -and (Test-Path -LiteralPath (Get-ShortcutCopy)) -and
-        (@(Get-Content -LiteralPath $PROFILE -ErrorAction SilentlyContinue) -contains (Get-ShortcutLine))
+    if (-not (Test-Path -LiteralPath (Get-ShortcutCopy))) { return $false }
+    foreach ($p in Get-ShortcutProfiles) {
+        if ((Test-Path -LiteralPath $p) -and (@(Get-Content -LiteralPath $p -ErrorAction SilentlyContinue) -contains (Get-ShortcutLine))) { return $true }
+    }
+    return $false
 }
 # Downloads the latest script over the local copy; the copy is only replaced by a complete download
 function Save-ShortcutCopy($copy) {
@@ -395,9 +437,7 @@ function Switch-Shortcut([switch]$KeepCopy) {
     try {
         $on = Test-Shortcut
         # Remove any shortcut of this name, including older ones that downloaded the script each time
-        if (Test-Path -LiteralPath $PROFILE) {
-            @(Get-Content -LiteralPath $PROFILE) | Where-Object { $_ -notmatch "^function $name " } | Set-Content -LiteralPath $PROFILE
-        }
+        Remove-ProfileLine "^function $name "
         if ($on) {
             if (-not $KeepCopy) {
                 # Kept in memory so a failed download on the next "on" can restore it
@@ -420,10 +460,10 @@ function Switch-Shortcut([switch]$KeepCopy) {
         }
         Unblock-File -LiteralPath $copy -ErrorAction SilentlyContinue
         if ((Get-ExecutionPolicy -Scope CurrentUser) -in 'Undefined', 'Restricted', 'AllSigned') {
-            Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force
+            # A group policy can override this; the check below then tells the user
+            try { Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force -ErrorAction Stop } catch {}
         }
-        if (-not (Test-Path -LiteralPath $PROFILE)) { New-Item -ItemType File -Path $PROFILE -Force | Out-Null }
-        Add-Content -LiteralPath $PROFILE "`n$(Get-ShortcutLine)"
+        Add-ProfileLine (Get-ShortcutLine)
         $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
         $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
         if ($fetched)    { Say "  Downloaded the latest copy from GitHub$v." 'Green' }
@@ -431,6 +471,9 @@ function Switch-Shortcut([switch]$KeepCopy) {
         else             { Say "  Saved this script as the shortcut copy$v." 'Green' }
         Say "  Shortcut added. In a new PowerShell window, just type: $name" 'Green'
         Say "  It runs this saved copy, without downloading; turn the shortcut off and on to update it." 'Gray'
+        if ((Get-ExecutionPolicy) -in 'Restricted', 'AllSigned') {
+            Say "  Windows policy on this PC blocks scripts, so the shortcut may not run. Ask IT to allow RemoteSigned." 'Yellow'
+        }
     } catch {
         Say "  Could not change the shortcut: $($_.Exception.Message)" 'Red'
     }
@@ -471,7 +514,7 @@ function Show-Settings {
         Write-Option '4' 'Back'
         Write-Option '0' 'Exit'
         Write-Host ''
-        $k = Read-MenuKey 'Choose 0-4' '01234'
+        $k = Read-MenuKey 'Choose 0-3' '01234'
         if ($k -eq '4') { return 'back' }
         if ($k -eq '0') { return 'quit' }
         Clear-Host
@@ -501,14 +544,12 @@ function Split-Dropped([string]$line) {
 function Read-DroppedPaths([string]$What, [switch]$AllowEmpty) {
     $items = New-Object System.Collections.Generic.List[string]
     Say ""
-    Say "  Drop $What here (one or many, then a blank line):" 'Cyan'
+    Say "  Drop $What here, one or many, then a blank line$(if (-not $AllowEmpty) { ' (blank = menu)' }):" 'Cyan'
     while ($true) {
         Write-Host '  > ' -NoNewline
         $line = [Console]::ReadLine()
-        if ([string]::IsNullOrWhiteSpace($line)) {
-            if ($items.Count -or $AllowEmpty) { return $items.ToArray() }
-            continue
-        }
+        # Blank with nothing dropped returns an empty list: back to the menu, or Receive without sharing
+        if ([string]::IsNullOrWhiteSpace($line)) { return $items.ToArray() }
         foreach ($raw in Split-Dropped $line) {
             $p = [Environment]::ExpandEnvironmentVariables($raw)
             $p = if (Test-PathQuiet $p) { (Resolve-Path -LiteralPath $p).ProviderPath } else { $null }
@@ -611,10 +652,18 @@ function Send-DiscoveryReply($Udp, [int]$SharedCount) {
     } catch {}
 }
 
+# A rule open on Public networks (made by an older version) does not count, so it is replaced
 function Test-Firewall {
     try {
         [bool]@(Get-NetFirewallRule -DisplayName $RuleName -ErrorAction Stop |
-            Where-Object { "$($_.Enabled)" -eq 'True' -and "$($_.Action)" -eq 'Allow' }).Count
+            Where-Object { "$($_.Enabled)" -eq 'True' -and "$($_.Action)" -eq 'Allow' -and "$($_.Profile)" -notmatch 'Any|Public' }).Count
+    } catch { $false }
+}
+
+# Receive is allowed on Private and Domain networks only
+function Test-PublicNetwork {
+    try {
+        [bool]@(Get-NetConnectionProfile -ErrorAction Stop | Where-Object { "$($_.NetworkCategory)" -eq 'Public' }).Count
     } catch { $false }
 }
 
@@ -624,7 +673,7 @@ function Enable-Firewall {
     Say "  Receiving needs a firewall rule, added once. Requesting administrator rights..." 'Yellow'
     $cmd = "Remove-NetFirewallRule -DisplayName '$RuleName' -ErrorAction SilentlyContinue; " +
            "foreach (`$p in 'TCP', 'UDP') { New-NetFirewallRule -DisplayName '$RuleName' -Direction Inbound -Action Allow " +
-           "-Protocol `$p -LocalPort $Port -RemoteAddress LocalSubnet -Profile Any | Out-Null }"
+           "-Protocol `$p -LocalPort $Port -RemoteAddress LocalSubnet -Profile Private,Domain | Out-Null }"
     $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))
     try {
         Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -Wait -ErrorAction Stop `
@@ -793,7 +842,8 @@ function Connect-Host([string]$Address) {
 }
 
 # Streams $Items out over an open channel, then waits for the far side to confirm.
-# Returns Count, Bytes and Skipped (files that could not be opened).
+# Returns Count, Bytes and Skipped (files that could not be opened, or shrank while sent).
+# A file that shrinks is ended with a 'skip' message; 'done' lists the skipped files for the far side.
 function Write-Items($Ch, $Items) {
     $total = [long]0
     foreach ($it in $Items) { $total += $it.Size }
@@ -808,6 +858,7 @@ function Write-Items($Ch, $Items) {
         $fs = $null
         try { $fs = [IO.File]::Open($it.Full, 'Open', 'Read', 'ReadWrite') }
         catch { [void]$skipped.Add($it.Rel); $total -= $it.Size; continue }
+        $left = [long]0
         try {
             $size = [long]$fs.Length
             $total += $size - $it.Size
@@ -815,43 +866,67 @@ function Write-Items($Ch, $Items) {
             $left = $size
             while ($left -gt 0) {
                 $n = $fs.Read($buf, 1, [int][Math]::Min([long]$Chunk, $left))
-                if ($n -le 0) { throw "'$($it.Rel)' changed while it was sent" }
+                if ($n -le 0) { break }
                 Write-Frame $Ch $buf ($n + 1)
                 $left -= $n
                 $done += $n
                 Write-Transfer $done $total $sw
             }
         } finally { $fs.Dispose() }
+        if ($left -gt 0) {
+            Write-Control $Ch @{ t = 'skip' }
+            [void]$skipped.Add($it.Rel)
+            $total -= $left
+            continue
+        }
         $count++
     }
-    Write-Control $Ch @{ t = 'done' }
+    Write-Control $Ch @{ t = 'done'; skipped = @($skipped | Select-Object -First 50); skippedCount = $skipped.Count }
     $end = Read-Control $Ch
     if ($end.t -ne 'done' -or [int]$end.count -ne $count) { throw 'The other PC did not confirm every file' }
     return [pscustomobject]@{ Count = $count; Bytes = $done; Skipped = $skipped.ToArray() }
 }
 
 # Saves files coming in over an open channel until 'done', then confirms.
-# Returns Count, Bytes and Saved (top-level names). (Resolve-Target is defined below.)
+# Returns Count, Bytes, Saved (top-level names), and Skipped / SkippedCount as the sender reports them.
+# (Resolve-Target is defined below.)
 function Read-Items($Ch, [string]$SaveDir, [long]$Total) {
     $tops  = @{}
     $saved = New-Object System.Collections.ArrayList
+    $skippedNames = @()
+    $skippedCount = 0
     $bytes = [long]0
     $count = 0
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $script:LastDraw = [long]0
     while ($true) {
         $msg = Read-Control $Ch
-        if ($msg.t -eq 'done') { break }
+        if ($msg.t -eq 'done') {
+            # Names come from the other PC: control characters removed before they are shown
+            $skippedNames = @($msg.skipped | Where-Object { $_ } | ForEach-Object { ([string]$_) -replace '[\x00-\x1F\x7F]', '' })
+            $skippedCount = [Math]::Max([int]$msg.skippedCount, $skippedNames.Count)
+            break
+        }
         if ($msg.t -ne 'file') { throw 'Unexpected data from the other PC' }
         $target = Resolve-Target $SaveDir ([string]$msg.path) $tops
         $left = [long]$msg.size
         if ($left -lt 0) { throw 'Unexpected data from the other PC' }
+        # A free .part name: an existing file of that name is never replaced
         $part = "$target.part"
-        $fs = [IO.File]::Open($part, 'Create', 'Write', 'None')
+        for ($i = 2; Test-PathQuiet $part; $i++) { $part = "$target.$i.part" }
+        $fs = [IO.File]::Open($part, 'CreateNew', 'Write', 'None')
         $ok = $false
+        $skip = $false
         try {
             while ($left -gt 0) {
                 $p = Read-Frame $Ch
+                # A control message here is the sender's 'skip': the file shrank while it was sent
+                if ($p[0] -eq 0) {
+                    $c = [Text.Encoding]::UTF8.GetString($p, 1, $p.Length - 1) | ConvertFrom-Json
+                    if ($c.t -ne 'skip') { throw 'Unexpected data from the other PC' }
+                    $skip = $true
+                    break
+                }
                 $n = $p.Length - 1
                 if ($p[0] -ne 1 -or $n -lt 1 -or $n -gt $left) { throw 'Unexpected data from the other PC' }
                 $fs.Write($p, 1, $n)
@@ -859,18 +934,19 @@ function Read-Items($Ch, [string]$SaveDir, [long]$Total) {
                 $bytes += $n
                 Write-Transfer $bytes ([Math]::Max($Total, $bytes)) $sw
             }
-            $ok = $true
+            $ok = -not $skip
         } finally {
             $fs.Dispose()
             if (-not $ok) { Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue }
         }
+        if ($skip) { continue }
         [IO.File]::Move($part, $target)
         $count++
         $top = $target.Substring([IO.Path]::GetFullPath($SaveDir).TrimEnd('\', '/').Length + 1) -split '[\\/]' | Select-Object -First 1
         if ($saved -notcontains $top) { [void]$saved.Add($top) }
     }
     Write-Control $Ch @{ t = 'done'; count = $count }
-    return [pscustomobject]@{ Count = $count; Bytes = $bytes; Saved = $saved.ToArray() }
+    return [pscustomobject]@{ Count = $count; Bytes = $bytes; Saved = $saved.ToArray(); Skipped = $skippedNames; SkippedCount = $skippedCount }
 }
 
 # Pick the PC to connect to; returns the chosen row (Name, Address, Shared) or 'back' / 'quit'.
@@ -905,7 +981,7 @@ function Select-Host([string]$Action, [string]$Summary, [switch]$Pull) {
         Write-Option '0' 'Exit'
         Write-Host ''
         $default = if ($n) { '1' } else { "$($n + 2)" }
-        $k = [int](Read-MenuKey "Choose 0-$($n + 3)" (-join (0..($n + 3))) $default)
+        $k = [int](Read-MenuKey "Choose 0-$($n + 2)" (-join (0..($n + 3))) $default)
         if ($k -eq 0) { return 'quit' }
         if ($k -eq $n + 3) { return 'back' }
         if ($k -eq $n + 2) { continue }
@@ -914,6 +990,12 @@ function Select-Host([string]$Action, [string]$Summary, [switch]$Pull) {
         $a = "$(Read-Host '  PC name or address (blank = back)')".Trim()
         if ($a) { return [pscustomobject]@{ Name = $a; Address = $a; Shared = 0 } }
     }
+}
+
+# Files the sending PC skipped (in use, no access, or changed while sent), as it reported them
+function Write-Skipped($r) {
+    foreach ($s in @($r.Skipped | Select-Object -First 10)) { Say "    skipped (in use or no access): $s" 'Yellow' }
+    if ($r.SkippedCount -gt 10) { Say "    and $($r.SkippedCount - 10) more skipped" 'Yellow' }
 }
 
 function Save-Peer([string]$Address) {
@@ -926,7 +1008,9 @@ function Save-Peer([string]$Address) {
 # =====================================================================
 function Invoke-Send {
     $code  = Get-Code
+    if (-not $code) { return 'back' }
     $paths = @(Read-DroppedPaths 'files or folders')
+    if (-not $paths.Count) { return 'back' }
     $items = @(Get-SendItems $paths)
     if (-not $items.Count) { Say "  Nothing to send: no files in there." 'Yellow'; return }
     $total = [long]0
@@ -967,6 +1051,7 @@ function Invoke-Send {
 # =====================================================================
 function Invoke-Fetch {
     $code = Get-Code
+    if (-not $code) { return 'back' }
     $dir  = Get-SaveDir
     $from = Select-Host 'Fetch' 'Pull files from a PC that has Receive open and shared' -Pull
     if ($from -is [string]) { return $from }
@@ -989,6 +1074,7 @@ function Invoke-Fetch {
         Write-StepResult $true ('{0} file{1} from {2}, {3}' -f $r.Count, $(if ($r.Count -ne 1) { 's' }), $name, (Format-Size $r.Bytes)) $sw.Elapsed
         foreach ($s in @($r.Saved | Select-Object -First 10)) { Say "    $s" 'Gray' }
         if ($r.Saved.Count -gt 10) { Say "    and $($r.Saved.Count - 10) more" 'Gray' }
+        Write-Skipped $r
         Save-Peer $from.Address
     } catch {
         Write-StepResult $false "Not fetched from $($from.Name)" $sw.Elapsed
@@ -1076,7 +1162,7 @@ function Serve-Connection($Client, [string]$Code, [string]$SaveDir, $ShareItems)
         }
         Write-Control $ch @{ t = 'ok'; name = [Environment]::MachineName }
         $r = Read-Items $ch $SaveDir ([long]$hello.total)
-        return [pscustomobject]@{ Kind = 'recv'; Peer = $peer; Count = $r.Count; Bytes = $r.Bytes; Saved = $r.Saved }
+        return [pscustomobject]@{ Kind = 'recv'; Peer = $peer; Count = $r.Count; Bytes = $r.Bytes; Saved = $r.Saved; Skipped = $r.Skipped; SkippedCount = $r.SkippedCount }
     } finally {
         if (-not $script:ProgressHidden) { Clear-LiveLine }
         Close-Channel $ch
@@ -1085,12 +1171,14 @@ function Serve-Connection($Client, [string]$Code, [string]$SaveDir, $ShareItems)
 
 function Invoke-Receive {
     $code = Get-Code
+    if (-not $code) { return 'back' }
     $dir  = Get-SaveDir
     Say ""
     Say "  Share files for the other PC to Fetch? Drop them here, or a blank line to only receive." 'Cyan'
     $dropped = @(Read-DroppedPaths 'files to share' -AllowEmpty)
     $shareItems = @(); if ($dropped.Count) { $shareItems = @(Get-SendItems $dropped) }
     Enable-Firewall
+    if (Test-PublicNetwork) { Say "  This network is set to Public: Receive works on Private only (Settings > Network & internet > your network > Private)." 'Yellow' }
     $listener = New-Object Net.Sockets.TcpListener ([Net.IPAddress]::Any, $Port)
     try { $listener.Start() }
     catch { Say "  Port $Port is busy: Receive is already open in another window." 'Red'; return }
@@ -1117,6 +1205,17 @@ function Invoke-Receive {
             if (-not $listener.Pending()) { Start-Sleep -Milliseconds 100; continue }
             $client = $listener.AcceptTcpClient()
             $who = "$($client.Client.RemoteEndPoint.Address)"
+            # The PC that connects speaks first: wait up to 10 s for it, a key still stops the wait
+            $wait = [Diagnostics.Stopwatch]::StartNew()
+            $stop = $false
+            while ($client.Available -lt 1 -and $wait.ElapsedMilliseconds -lt 10000) {
+                $key = $false
+                try { $key = [Console]::KeyAvailable } catch {}
+                if ($key) { [void][Console]::ReadKey($true); $stop = $true; break }
+                Start-Sleep -Milliseconds 100
+            }
+            if ($stop) { $client.Close(); break }
+            if ($client.Available -lt 1) { $client.Close(); Say "  $who connected but sent nothing; dropped." 'DarkGray'; continue }
             $sw = [Diagnostics.Stopwatch]::StartNew()
             try {
                 $r = Serve-Connection $client $code $dir $shareItems
@@ -1129,6 +1228,7 @@ function Invoke-Receive {
                     Write-StepResult $true ('{0} file{1} from {2}, {3}' -f $r.Count, $(if ($r.Count -ne 1) { 's' }), $r.Peer, (Format-Size $r.Bytes)) $sw.Elapsed
                     foreach ($s in @($r.Saved | Select-Object -First 10)) { Say "    $s" 'Gray' }
                     if ($r.Saved.Count -gt 10) { Say "    and $($r.Saved.Count - 10) more" 'Gray' }
+                    Write-Skipped $r
                 }
             } catch {
                 Write-StepResult $false "From $who" $sw.Elapsed
@@ -1297,7 +1397,7 @@ Set-WindowRight
 Clear-Host
 $last     = ''
 $Settings = Import-Settings
-Show-FolderLeft (Get-SaveDir)
+Show-FolderLeft (Get-SaveDir -Quiet)
 $labels = @{ '1' = 'Send'; '2' = 'Fetch'; '3' = 'Receive' }
 while ($true) {
     Write-Banner 'FILESEND'

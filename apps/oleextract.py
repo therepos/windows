@@ -2,15 +2,26 @@
 # Purpose: Extract embedded files and attachments from .xlsx .docx .pptx .msg .eml
 # =============================================================================
 # Usage:
-#   python oleextract.py [file]   or drag a file onto it; with no file it asks for one per line
+#   python oleextract.py [file ...]   or drag files onto it; with no file it asks for one per line
 # =============================================================================
 
 import importlib, subprocess, sys, os
+
+def pause():
+    print("Press any key to close")
+    try:
+        import msvcrt
+        msvcrt.getch()
+    except ImportError:
+        input()
 
 def ensure(pkg, import_name=None):
     try:
         return importlib.import_module(import_name or pkg)
     except ImportError:
+        print(f"This tool needs the Python package {pkg}, which is not installed.")
+        if input(f"Install {pkg} now with pip? [y/N]: ").strip().lower() not in ("y", "yes"):
+            raise ImportError(f"{pkg} not installed. To install it yourself: python -m pip install {pkg}")
         pip = [sys.executable, "-m", "pip", "install"]
         for flags in ([], ["--user"], ["--break-system-packages"]):
             try:
@@ -82,11 +93,16 @@ def from_packager(stream):
                            stream.find(b"\xd0\xcf\x11\xe0")) if i != -1], default=-1)
     return None, (stream[idx:] if idx != -1 else stream)
 
+# Names Windows keeps for devices, with or without an extension (CON, con.txt, LPT1.tar.gz)
+RESERVED = {"CON", "PRN", "AUX", "NUL"} | {f"{d}{i}" for d in ("COM", "LPT") for i in range(1, 10)}
+
 def safe_name(name):
     name = name.replace("\\", "/").split("/")[-1]
     for ch in '<>:"/\\|?*':
         name = name.replace(ch, "_")
     name = "".join(c for c in name if ord(c) >= 32).strip().rstrip(". ")
+    if name.split(".")[0].rstrip(" ").upper() in RESERVED:
+        name = "_" + name
     return name or "attachment"
 
 def save(out, name, data):
@@ -201,6 +217,7 @@ def clean_path(p):
 
 def handle(path):
     path = clean_path(path)
+    print(" ", os.path.basename(path) or path)
     if not os.path.isfile(path):
         print("  ! File not found:", path); return
     try:
@@ -220,13 +237,13 @@ def handle(path):
 def main():
     global olefile
     olefile = ensure("olefile")
-    if len(sys.argv) > 1:                 # file dragged onto the .py icon
-        handle(sys.argv[1])
-        input("Press Enter to exit...")
+    if len(sys.argv) > 1:                 # files dragged onto the .py icon
+        for arg in sys.argv[1:]:
+            handle(arg)
+        pause()
     else:
-        print("Drag a file into this window and press Enter.")
-        print("Accepts: .xlsx .docx .pptx .msg .eml")
-        print("(leave blank and press Enter to quit)\n")
+        print("Drag a file into this window, one per line (blank = quit).")
+        print("Accepts: .xlsx .docx .pptx .msg .eml\n")
         while True:
             p = input("File: ").strip()
             if not p:
@@ -238,4 +255,4 @@ if __name__ == "__main__":
         main()
     except Exception as e:
         print("Fatal error:", e)
-        input("Press Enter to exit...")
+        pause()
