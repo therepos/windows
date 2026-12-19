@@ -27,7 +27,7 @@ always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Cla
   behaviour belongs in a block. Blocks:
   - `say`: `Say <text> <colour>` (Cyan headings, White options, Gray info, Green done, Yellow warnings, Red errors, DarkGray progress)
   - `menukey`: the menu look and input: `Write-Banner`, `Write-Option` (key blocks), `Read-MenuKey` (one keypress;
-    Up/Down move the White key), `Read-Footer` (ends a result screen; `-Again '<Action>'` offers the action again), `Read-Confirm` (critical y/N, needs Enter)
+    Up/Down move the White key; Left or Esc picks `Back`, Right picks `More`, where the menu has them), `Read-Footer` (ends a result screen; `-Again '<Action>'` offers the action again), `Read-Confirm` (critical y/N, needs Enter)
   - `downloads`: `Get-DownloadsFolder`, the real Downloads folder (default output)
   - `elevate`: `if (-not (Test-Admin)) { Start-Elevated $ScriptUrl; return }`, only when admin is needed.
     Re-runs the bootstrap, or the local copy when
@@ -69,7 +69,7 @@ always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Cla
   DarkGray block, a trailing `[value]` DarkGray, `[on]` Green), `Write-Option '0' 'Exit'` last; Exit ends the script and
   leaves the PowerShell prompt (`break` / `return`, never `[Environment]::Exit`; lint checks).
   Back, More and Exit labels are dimmed. The key Enter picks (the default) is a White block; Up/Down move it, Space or
-  Enter picks it, the same as the menu helper in therepos/proxmox. A list continues past `9` with keys `a`, `b`, `c` ...
+  Enter picks it; Left arrow or Esc picks `Back` and Right arrow `More` (nothing on a menu without them), the same as the menu helper in therepos/proxmox. A list continues past `9` with keys `a`, `b`, `c` ...
   (prompt `Choose 0-9, a-d`); only one too long for one screen (over 20 rows) pages with `More`
   (next page) and `Back` (previous page), `Page 1 of 2` on the status line, as `choose_long` there.
 - Prompt `Choose 0-N`, one keypress. Never write "press Enter"; defaults show as `[value]` or `(blank = ...)`.

@@ -12,7 +12,7 @@
 #   Word templates go to Word's STARTUP folder. Restart the Office app afterwards
 # =============================================================================
 
-$Version   = '2026.12.18.2'
+$Version   = '2026.12.19'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/addinsetup.ps1'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'addinsetup'
 $SettingsFile = Join-Path $ToolDir 'settings.json'
@@ -63,7 +63,15 @@ function Read-MenuKey([string]$Prompt, [string]$Valid, [string]$Default = '') {
                 }
                 continue
             }
-            $c = if ($k.Key -eq 'Enter') { $Default } elseif ($k.Key -eq 'Spacebar' -and $cur -ge 0) { $rows[$cur].Key } else { "$($k.KeyChar)" }
+            # Left arrow or Esc picks the Back row, Right arrow the More row; ignored where the menu has none
+            $nav = @{ LeftArrow = 'Back'; Escape = 'Back'; RightArrow = 'More' }["$($k.Key)"]
+            if ($nav) {
+                $r = @($rows | Where-Object { $_.Text -eq $nav }) | Select-Object -First 1
+                if (-not $r) { continue }
+                $c = $r.Key
+            } else {
+                $c = if ($k.Key -eq 'Enter') { $Default } elseif ($k.Key -eq 'Spacebar' -and $cur -ge 0) { $rows[$cur].Key } else { "$($k.KeyChar)" }
+            }
         } catch {
             # No keyboard (input redirected): fall back to a typed line
             $line = [Console]::ReadLine()
