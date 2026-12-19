@@ -81,7 +81,7 @@ always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Cla
   (`Choose 0-N [1]`); navigation (Settings, Back) skips the footer. An action the user repeats (zipper's Zip, Unzip) ends with
   `Read-Footer -Again '<Action>'` (`1 <Action>`, `2 Menu`, `0 Exit`, Enter runs it again on a fresh screen). One-shot tools
   run once and end at the prompt, with no pause.
-- Settings is a submenu `<TOOL> > Settings`: `Set <thing>   [current value]`, `N  Back`, `0  Exit`, saved between runs;
+- Settings is a submenu `<TOOL> > Settings`: `Set <thing>   [current value]`, `<  Back`, `0  Exit`, saved between runs;
   blank keeps the current value. Each change ends with `Read-Footer`.
 - Critical y/N (replace, delete, Recycle Bin, uninstall) uses `Read-Confirm` (red, typed, needs Enter; blank is no).
   Other y/n questions stay one keypress.
