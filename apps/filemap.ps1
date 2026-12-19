@@ -2,7 +2,7 @@
 # Purpose: List every file in a folder and its subfolders, as a text list or a clickable Excel index, or find files by name
 # =============================================================================
 # Usage:
-#   1 = List      every file (path, size, modified), one per line -> filemap <PC> yyyyMMdd-HHmm.txt
+#   1 = List      every file (path, size, modified), one per line -> filemap <PC> yyyyMMdd-HHmm.txt (a second run that minute adds (2))
 #   2 = Index     every file with clickable file and folder links -> filemap <PC> yyyyMMdd-HHmm.csv
 #   3 = Find      files whose name has a keyword, per top folder, with file, folder and SharePoint links -> filemap-find <PC> yyyyMMdd-HHmm.csv
 #   4 = Settings  Find keywords and file types, and the 'filemap' shortcut (local copy in %LOCALAPPDATA%\filemap)
@@ -10,14 +10,15 @@
 #
 # Note:
 #   Output: Downloads. Read-only, no admin. Hidden and system files included; unreadable folders listed last
-#   Find lists a top folder with no matching file as "Not found"; keywords and file types are kept in Settings
+#   Find lists a top folder with no matching file as "Not found" (hidden system folders such as $RECYCLE.BIN left out);
+#   keywords and file types are kept in Settings
 #   Index writes mapped drives as \\server\share so links work for others; over ~1M files it splits (-a, -b, ...)
 #   GitHub blocked: save this file as filemap.ps1, then: powershell -ExecutionPolicy Bypass -File .\filemap.ps1
 #   Or paste it into PowerShell ISE and press F5 (not a normal PowerShell window: later lines become answers)
 #   No PowerShell: chcp 65001, then dir "C:\Folder" /s /b /a-d > "%USERPROFILE%\Downloads\filelist.txt"
 # =============================================================================
 
-$Version   = '2026.12.19.2'
+$Version   = '2026.12.19.3'
 # Menus here are typed (PowerShell ISE has no keypress), so Back and More keep their keys
 $script:MenuTyped = $true
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/filemap.ps1'
@@ -193,9 +194,51 @@ function Read-Confirm([string]$Prompt) {
 function Get-ShortcutName { [IO.Path]::GetFileNameWithoutExtension(([uri]$ScriptUrl).AbsolutePath) }
 function Get-ShortcutCopy { $n = Get-ShortcutName; Join-Path (Join-Path $env:LOCALAPPDATA $n) "$n.ps1" }
 function Get-ShortcutLine { 'function {0} {{ & "$env:LOCALAPPDATA\{0}\{0}.ps1" }}' -f (Get-ShortcutName) }
+# The profile every PowerShell host reads (console, ISE, Terminal, pwsh); older versions wrote the per-host one
+function Get-ShortcutProfiles { @($PROFILE.CurrentUserAllHosts, $PROFILE.CurrentUserCurrentHost) | Select-Object -Unique }
+# Reads a profile keeping its encoding (BOM detected, no BOM read as ANSI as Windows PowerShell does)
+function Read-ProfileText([string]$Path) {
+    $r = New-Object IO.StreamReader($Path, [Text.Encoding]::Default, $true)
+    try { $t = $r.ReadToEnd(); return @{ Text = $t; Encoding = $r.CurrentEncoding } } finally { $r.Close() }
+}
+# Removes lines matching $Pattern from both profiles, with the blank line older versions put before them
+function Remove-ProfileLine([string]$Pattern) {
+    foreach ($p in Get-ShortcutProfiles) {
+        if (-not (Test-Path -LiteralPath $p)) { continue }
+        $f = Read-ProfileText $p
+        $nl = if ($f.Text -match "`r`n") { "`r`n" } else { "`n" }
+        $lines = New-Object 'Collections.Generic.List[string]'
+        foreach ($l in ($f.Text -split '\r?\n')) { $lines.Add($l) }
+        $changed = $false
+        for ($i = $lines.Count - 1; $i -ge 0; $i--) {
+            if ($lines[$i] -match $Pattern) {
+                $lines.RemoveAt($i); $changed = $true
+                if ($i -gt 0 -and $lines[$i - 1] -eq '') { $lines.RemoveAt($i - 1); $i-- }
+            }
+        }
+        if ($changed) { [IO.File]::WriteAllText($p, ($lines -join $nl), $f.Encoding) }
+    }
+}
+# Appends a line to the all-hosts profile, keeping its encoding and line endings
+function Add-ProfileLine([string]$Line) {
+    $p = $PROFILE.CurrentUserAllHosts
+    if (-not (Test-Path -LiteralPath $p)) {
+        New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($p)) -Force | Out-Null
+        [IO.File]::WriteAllText($p, "$Line`r`n", (New-Object Text.UTF8Encoding $true))
+        return
+    }
+    $f = Read-ProfileText $p
+    $t = $f.Text
+    $nl = if ($t -match "`r`n" -or $t -notmatch "`n") { "`r`n" } else { "`n" }
+    if ($t.Length -and -not $t.EndsWith("`n")) { $t += $nl }
+    [IO.File]::WriteAllText($p, "$t$Line$nl", $f.Encoding)
+}
 function Test-Shortcut {
-    (Test-Path -LiteralPath $PROFILE) -and (Test-Path -LiteralPath (Get-ShortcutCopy)) -and
-        (@(Get-Content -LiteralPath $PROFILE -ErrorAction SilentlyContinue) -contains (Get-ShortcutLine))
+    if (-not (Test-Path -LiteralPath (Get-ShortcutCopy))) { return $false }
+    foreach ($p in Get-ShortcutProfiles) {
+        if ((Test-Path -LiteralPath $p) -and (@(Get-Content -LiteralPath $p -ErrorAction SilentlyContinue) -contains (Get-ShortcutLine))) { return $true }
+    }
+    return $false
 }
 # Downloads the latest script over the local copy; the copy is only replaced by a complete download
 function Save-ShortcutCopy($copy) {
@@ -221,9 +264,7 @@ function Switch-Shortcut([switch]$KeepCopy) {
     try {
         $on = Test-Shortcut
         # Remove any shortcut of this name, including older ones that downloaded the script each time
-        if (Test-Path -LiteralPath $PROFILE) {
-            @(Get-Content -LiteralPath $PROFILE) | Where-Object { $_ -notmatch "^function $name " } | Set-Content -LiteralPath $PROFILE
-        }
+        Remove-ProfileLine "^function $name "
         if ($on) {
             if (-not $KeepCopy) {
                 # Kept in memory so a failed download on the next "on" can restore it
@@ -246,10 +287,10 @@ function Switch-Shortcut([switch]$KeepCopy) {
         }
         Unblock-File -LiteralPath $copy -ErrorAction SilentlyContinue
         if ((Get-ExecutionPolicy -Scope CurrentUser) -in 'Undefined', 'Restricted', 'AllSigned') {
-            Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force
+            # A group policy can override this; the check below then tells the user
+            try { Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force -ErrorAction Stop } catch {}
         }
-        if (-not (Test-Path -LiteralPath $PROFILE)) { New-Item -ItemType File -Path $PROFILE -Force | Out-Null }
-        Add-Content -LiteralPath $PROFILE "`n$(Get-ShortcutLine)"
+        Add-ProfileLine (Get-ShortcutLine)
         $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
         $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
         if ($fetched)    { Say "  Downloaded the latest copy from GitHub$v." 'Green' }
@@ -257,6 +298,9 @@ function Switch-Shortcut([switch]$KeepCopy) {
         else             { Say "  Saved this script as the shortcut copy$v." 'Green' }
         Say "  Shortcut added. In a new PowerShell window, just type: $name" 'Green'
         Say "  It runs this saved copy, without downloading; turn the shortcut off and on to update it." 'Gray'
+        if ((Get-ExecutionPolicy) -in 'Restricted', 'AllSigned') {
+            Say "  Windows policy on this PC blocks scripts, so the shortcut may not run. Ask IT to allow RemoteSigned." 'Yellow'
+        }
     } catch {
         Say "  Could not change the shortcut: $($_.Exception.Message)" 'Red'
     }
@@ -283,6 +327,12 @@ function Show-ShortcutSettings([string]$Title, [switch]$KeepCopy) {
 }
 # <<< shortcut
 
+# Test-Path on typed text, never an error on screen (bad characters, no access)
+function Test-PathQuiet([string]$path, [string]$type = 'Any') {
+    if (-not $path) { return $false }
+    try { Test-Path -LiteralPath $path -PathType $type -ErrorAction Stop } catch { $false }
+}
+
 function Read-TargetFolder {
     $default = Get-DownloadsFolder
     Say ""
@@ -291,7 +341,7 @@ function Read-TargetFolder {
         $answer = Read-Host "  Folder [$default]"
         $path = if ([string]::IsNullOrWhiteSpace($answer)) { $default } else { [Environment]::ExpandEnvironmentVariables($answer.Trim().Trim('"').Trim("'")) }
         if ($path -match '^[A-Za-z]:$') { $path += '\' }
-        if (Test-Path -LiteralPath $path -PathType Container) {
+        if (Test-PathQuiet $path 'Container') {
             $p = (Resolve-Path -LiteralPath $path).ProviderPath
             if ($p.Length -gt 3) { $p = $p.TrimEnd('\') }
             return $p
@@ -322,6 +372,50 @@ function Get-WalkRoot([string]$path) {
     } catch { return $path }
 }
 
+# A reparse-point folder by its tag (FindFirstFile): 1 = junction, symbolic link or mount point, 2 = another
+# kind (OneDrive and other cloud folders), 0 = tag not readable. Compiled once per run, where allowed.
+$ReparseCode = @'
+using System;
+using System.Runtime.InteropServices;
+public static class FileMapReparse1 {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct FindData {
+        public uint Attributes;
+        public System.Runtime.InteropServices.ComTypes.FILETIME Created, Accessed, Written;
+        public uint SizeHigh, SizeLow, Reserved0, Reserved1;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string Name;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 14)] public string ShortName;
+    }
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern IntPtr FindFirstFileW(string name, out FindData data);
+    [DllImport("kernel32.dll")]
+    static extern bool FindClose(IntPtr handle);
+    public static int Kind(string path) {
+        FindData d;
+        IntPtr h = FindFirstFileW(path, out d);
+        if (h == new IntPtr(-1)) return 0;
+        FindClose(h);
+        if ((d.Attributes & 0x400) == 0) return 0;
+        if (d.Reserved0 == 0xA0000003u || d.Reserved0 == 0xA000000Cu) return 1;
+        return 2;
+    }
+}
+'@
+$ReparseTags = $false
+try { Add-Type -TypeDefinition $ReparseCode -ErrorAction Stop; $ReparseTags = $true } catch {}
+
+# True for a junction, symbolic link or mount point (never followed: they can loop). OneDrive and
+# other cloud folders are reparse points too but are followed. Without the tag, the attributes decide.
+function Test-LinkFolder($e, [int]$a) {
+    if (-not ($a -band 0x400)) { return $false }
+    if ($ReparseTags) {
+        $kind = [FileMapReparse1]::Kind($e.FullName)
+        if ($kind -eq 1) { return $true }
+        if ($kind -eq 2) { return $false }
+    }
+    return (-not ($a -band 0x1C0000))
+}
+
 # Walk the tree folder by folder; a folder that cannot be opened is noted, not fatal.
 # Outputs files (FileInfo) and empty folders (DirectoryInfo).
 function Get-AllFiles([string]$Root) {
@@ -339,7 +433,7 @@ function Get-AllFiles([string]$Root) {
                 $a = [int]$e.Attributes
                 if ($a -band 0x10) {
                     # Junctions/links are not followed (avoids loops); OneDrive/cloud folders are
-                    if (($a -band 0x400) -and -not ($a -band 0x1C0000)) { $script:Links.Add($e.FullName); continue }
+                    if (Test-LinkFolder $e $a) { $script:Links.Add($e.FullName); continue }
                     $stack.Push($e.FullName)
                 } else {
                     $e
@@ -394,7 +488,7 @@ function New-FileList {
     $lines.Sort([StringComparer]::OrdinalIgnoreCase)
     $files = $lines.Count - $empty
 
-    $out = Join-Path $OutDir "filemap $env:COMPUTERNAME $Stamp.txt"
+    $out = "$OutBase.txt"
     $w = New-Writer $out
     try {
         $w.WriteLine("# File list of: $DisplayRoot")
@@ -449,7 +543,7 @@ function ConvertTo-LinkCell([string]$target, [string]$label) {
 }
 
 function New-FileIndex {
-    $base   = Join-Path $OutDir "filemap $env:COMPUTERNAME $Stamp"
+    $base   = $OutBase
     $header = (('Name', 'Type', 'Folder', 'Size KB', 'Modified', 'Open file', 'Open folder', 'Full path') -join $Sep)
     $paths  = New-Object System.Collections.Generic.List[string]
     $state  = @{ W = $null; Rows = 0; Part = 0 }
@@ -546,7 +640,14 @@ function New-FindIndex([string]$SpBase) {
     $types = @(ConvertTo-Words $Settings.Types)
     $today = Get-Date
     $byTop = @{}
-    try { foreach ($d in (New-Object IO.DirectoryInfo $WalkRoot).GetDirectories()) { $byTop[$d.Name] = New-Object System.Collections.Generic.List[string] } } catch {}
+    # Hidden system folders at the top ($RECYCLE.BIN, System Volume Information) are left out
+    $skipTop = @{}
+    try {
+        foreach ($d in (New-Object IO.DirectoryInfo $WalkRoot).GetDirectories()) {
+            if (([int]$d.Attributes -band 6) -eq 6) { $skipTop[$d.Name] = $true; continue }
+            $byTop[$d.Name] = New-Object System.Collections.Generic.List[string]
+        }
+    } catch {}
     $spCell = {
         param([string]$rel)
         if (-not $SpBase) { return @() }
@@ -562,6 +663,7 @@ function New-FindIndex([string]$SpBase) {
         $rel = Get-Relative $_.FullName
         $i = $rel.IndexOf('\')
         $top = if ($i -lt 0) { '' } else { $rel.Substring(0, $i) }
+        if ($top -and $skipTop.ContainsKey($top)) { return }
         if ($top -and -not $byTop.ContainsKey($top)) { $byTop[$top] = New-Object System.Collections.Generic.List[string] }
         if ($_ -is [IO.DirectoryInfo]) { return }
         $seen++
@@ -609,7 +711,9 @@ function New-FindIndex([string]$SpBase) {
                 @(& $spCell $top) + @('', '', '', '', (ConvertTo-Cell $full))) -join $Sep)
         }
         foreach ($e in $Errors) {
-            $full = Join-Display (Get-Relative $e.Path)
+            $erel = Get-Relative $e.Path
+            if ($skipTop.ContainsKey(($erel -split '\\')[0])) { continue }
+            $full = Join-Display $erel
             $w.WriteLine((@('(cannot open folder)', '', (ConvertTo-TextCell (Get-Relative $e.Path)), '', (ConvertTo-LinkCell $full 'Open folder')) +
                 @(if ($SpBase) { '' }) + @('', '', '', '', (ConvertTo-Cell "$full  -  $($e.Reason)"))) -join $Sep)
         }
@@ -845,7 +949,10 @@ function Show-FolderLeft($folder) {
     } catch {}
 }
 # <<< layout
+# PowerShell ISE has no console window to move
+if (-not $psISE) {
 Set-WindowRight
+}
 Clear-Host
 $Settings = Import-Settings
 $labels = @{ '1' = 'List (text)'; '2' = 'Index with links (Excel)'; '3' = 'Find by name' }
@@ -880,7 +987,11 @@ $Target      = Read-TargetFolder
 $DisplayRoot = Get-DisplayRoot $Target
 $WalkRoot    = Get-WalkRoot $Target
 $OutDir      = Get-DownloadsFolder
-$OutBase     = Join-Path $OutDir "$(if ($choice -eq '3') { 'filemap-find' } else { 'filemap' }) $env:COMPUTERNAME $Stamp"
+$OutName     = "$(if ($choice -eq '3') { 'filemap-find' } else { 'filemap' }) $env:COMPUTERNAME $Stamp"
+$OutExt      = if ($choice -eq '1') { '.txt' } else { '.csv' }
+$OutBase     = Join-Path $OutDir $OutName
+# A second run in the same minute gets ' (2)', ' (3)' ... instead of replacing the first file
+for ($n = 2; (Test-PathQuiet "$OutBase$OutExt") -or (Test-PathQuiet "$OutBase-a$OutExt"); $n++) { $OutBase = Join-Path $OutDir "$OutName ($n)" }
 $SpBase      = if ($choice -eq '3') { Read-SharePointBase } else { '' }
 $Errors      = New-Object System.Collections.Generic.List[object]
 $Links       = New-Object System.Collections.Generic.List[string]

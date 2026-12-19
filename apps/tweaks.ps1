@@ -11,10 +11,12 @@
 #
 # Note:
 #   Needs admin (asks once)
-#   Erase USB lists USB drives only, asks before erasing; FAT32 up to 32 GB, exFAT above. Log: %LOCALAPPDATA%\tweaks\tweaks.log
+#   Erase USB lists USB drives only (never the boot or system disk), asks before erasing, and checks the drive is
+#   still the same one just before; FAT32 up to 32 GB, exFAT above (GPT over 2 TB). Log: %LOCALAPPDATA%\tweaks\tweaks.log
+#   Replaces hibernate and DisplayToggle: their shortcut becomes 'tweaks' and their files are removed
 # =============================================================================
 
-$Version   = '2026.12.19.2'
+$Version   = '2026.12.19.3'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/tweaks.ps1'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'tweaks'
 $LogFile   = Join-Path $ToolDir 'tweaks.log'
@@ -206,9 +208,51 @@ function Read-Confirm([string]$Prompt) {
 function Get-ShortcutName { [IO.Path]::GetFileNameWithoutExtension(([uri]$ScriptUrl).AbsolutePath) }
 function Get-ShortcutCopy { $n = Get-ShortcutName; Join-Path (Join-Path $env:LOCALAPPDATA $n) "$n.ps1" }
 function Get-ShortcutLine { 'function {0} {{ & "$env:LOCALAPPDATA\{0}\{0}.ps1" }}' -f (Get-ShortcutName) }
+# The profile every PowerShell host reads (console, ISE, Terminal, pwsh); older versions wrote the per-host one
+function Get-ShortcutProfiles { @($PROFILE.CurrentUserAllHosts, $PROFILE.CurrentUserCurrentHost) | Select-Object -Unique }
+# Reads a profile keeping its encoding (BOM detected, no BOM read as ANSI as Windows PowerShell does)
+function Read-ProfileText([string]$Path) {
+    $r = New-Object IO.StreamReader($Path, [Text.Encoding]::Default, $true)
+    try { $t = $r.ReadToEnd(); return @{ Text = $t; Encoding = $r.CurrentEncoding } } finally { $r.Close() }
+}
+# Removes lines matching $Pattern from both profiles, with the blank line older versions put before them
+function Remove-ProfileLine([string]$Pattern) {
+    foreach ($p in Get-ShortcutProfiles) {
+        if (-not (Test-Path -LiteralPath $p)) { continue }
+        $f = Read-ProfileText $p
+        $nl = if ($f.Text -match "`r`n") { "`r`n" } else { "`n" }
+        $lines = New-Object 'Collections.Generic.List[string]'
+        foreach ($l in ($f.Text -split '\r?\n')) { $lines.Add($l) }
+        $changed = $false
+        for ($i = $lines.Count - 1; $i -ge 0; $i--) {
+            if ($lines[$i] -match $Pattern) {
+                $lines.RemoveAt($i); $changed = $true
+                if ($i -gt 0 -and $lines[$i - 1] -eq '') { $lines.RemoveAt($i - 1); $i-- }
+            }
+        }
+        if ($changed) { [IO.File]::WriteAllText($p, ($lines -join $nl), $f.Encoding) }
+    }
+}
+# Appends a line to the all-hosts profile, keeping its encoding and line endings
+function Add-ProfileLine([string]$Line) {
+    $p = $PROFILE.CurrentUserAllHosts
+    if (-not (Test-Path -LiteralPath $p)) {
+        New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($p)) -Force | Out-Null
+        [IO.File]::WriteAllText($p, "$Line`r`n", (New-Object Text.UTF8Encoding $true))
+        return
+    }
+    $f = Read-ProfileText $p
+    $t = $f.Text
+    $nl = if ($t -match "`r`n" -or $t -notmatch "`n") { "`r`n" } else { "`n" }
+    if ($t.Length -and -not $t.EndsWith("`n")) { $t += $nl }
+    [IO.File]::WriteAllText($p, "$t$Line$nl", $f.Encoding)
+}
 function Test-Shortcut {
-    (Test-Path -LiteralPath $PROFILE) -and (Test-Path -LiteralPath (Get-ShortcutCopy)) -and
-        (@(Get-Content -LiteralPath $PROFILE -ErrorAction SilentlyContinue) -contains (Get-ShortcutLine))
+    if (-not (Test-Path -LiteralPath (Get-ShortcutCopy))) { return $false }
+    foreach ($p in Get-ShortcutProfiles) {
+        if ((Test-Path -LiteralPath $p) -and (@(Get-Content -LiteralPath $p -ErrorAction SilentlyContinue) -contains (Get-ShortcutLine))) { return $true }
+    }
+    return $false
 }
 # Downloads the latest script over the local copy; the copy is only replaced by a complete download
 function Save-ShortcutCopy($copy) {
@@ -234,9 +278,7 @@ function Switch-Shortcut([switch]$KeepCopy) {
     try {
         $on = Test-Shortcut
         # Remove any shortcut of this name, including older ones that downloaded the script each time
-        if (Test-Path -LiteralPath $PROFILE) {
-            @(Get-Content -LiteralPath $PROFILE) | Where-Object { $_ -notmatch "^function $name " } | Set-Content -LiteralPath $PROFILE
-        }
+        Remove-ProfileLine "^function $name "
         if ($on) {
             if (-not $KeepCopy) {
                 # Kept in memory so a failed download on the next "on" can restore it
@@ -259,10 +301,10 @@ function Switch-Shortcut([switch]$KeepCopy) {
         }
         Unblock-File -LiteralPath $copy -ErrorAction SilentlyContinue
         if ((Get-ExecutionPolicy -Scope CurrentUser) -in 'Undefined', 'Restricted', 'AllSigned') {
-            Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force
+            # A group policy can override this; the check below then tells the user
+            try { Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force -ErrorAction Stop } catch {}
         }
-        if (-not (Test-Path -LiteralPath $PROFILE)) { New-Item -ItemType File -Path $PROFILE -Force | Out-Null }
-        Add-Content -LiteralPath $PROFILE "`n$(Get-ShortcutLine)"
+        Add-ProfileLine (Get-ShortcutLine)
         $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
         $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
         if ($fetched)    { Say "  Downloaded the latest copy from GitHub$v." 'Green' }
@@ -270,6 +312,9 @@ function Switch-Shortcut([switch]$KeepCopy) {
         else             { Say "  Saved this script as the shortcut copy$v." 'Green' }
         Say "  Shortcut added. In a new PowerShell window, just type: $name" 'Green'
         Say "  It runs this saved copy, without downloading; turn the shortcut off and on to update it." 'Gray'
+        if ((Get-ExecutionPolicy) -in 'Restricted', 'AllSigned') {
+            Say "  Windows policy on this PC blocks scripts, so the shortcut may not run. Ask IT to allow RemoteSigned." 'Yellow'
+        }
     } catch {
         Say "  Could not change the shortcut: $($_.Exception.Message)" 'Red'
     }
@@ -382,11 +427,16 @@ function Format-Size([double]$bytes) {
     return '{0:N0} MB' -f ($bytes / 1MB)
 }
 
-# Tools this one replaces (hibernate, displayswitch): remove their shortcut and files
+# Tools this one replaces (hibernate, DisplayToggle): their shortcut becomes the 'tweaks' shortcut, their files go.
+# The old shortcut is removed only once the new one is in place.
 function Remove-OldTools {
     try {
-        if ((Test-Path -LiteralPath $PROFILE) -and (@(Get-Content -LiteralPath $PROFILE) -match '^function hibernate ')) {
-            @(Get-Content -LiteralPath $PROFILE) | Where-Object { $_ -notmatch '^function hibernate ' } | Set-Content -LiteralPath $PROFILE
+        $rx = '^function (hibernate|displaytoggle) '
+        if ((Test-Path -LiteralPath $PROFILE) -and @(@(Get-Content -LiteralPath $PROFILE) -match $rx).Count) {
+            if (-not (Test-Shortcut)) { Switch-Shortcut }
+            if (-not (Test-Shortcut)) { Say "  Old shortcut kept: could not add 'tweaks'. Turn it on in Settings." 'Yellow'; return }
+            Remove-ProfileLine $rx
+            Say '  Shortcut renamed: type tweaks from now on.' 'Yellow'
         }
         foreach ($old in 'hibernate', 'DisplayToggle') {
             $dir = Join-Path $env:LOCALAPPDATA $old
@@ -436,7 +486,7 @@ function Switch-SmbCache {
     }
     Say '  Applies after a restart.' 'Gray'
     Say ''
-    if ((Read-MenuKey 'Restart now? y/n' 'ynYN') -in 'y', 'Y') {
+    if (Read-Confirm 'Restart now? Unsaved work in open apps is lost') {
         Say '  Restarting in 5 seconds ...' 'Yellow'
         & shutdown.exe /r /t 5 | Out-Null
     }
@@ -470,29 +520,58 @@ function Switch-Display {
 # =====================================================================
 #  ERASE USB
 # =====================================================================
+# Drive letters and labels on a disk, e.g. 'E: KINGSTON'
+function Get-DiskVolumes($d) {
+    $vols = @(Get-Partition -DiskNumber $d.Number -ErrorAction SilentlyContinue | Get-Volume -ErrorAction SilentlyContinue | ForEach-Object {
+        $dl = "$($_.DriveLetter)" -replace '[^A-Za-z]', ''
+        ("$(if ($dl) { "${dl}:" })" + ' ' + "$($_.FileSystemLabel)".Trim()).Trim()
+    } | Where-Object { $_ })
+    $vols -join ', '
+}
+# What identifies the disk itself, whatever number Windows gives it
+function Get-DiskIdentity($d) {
+    if ("$($d.UniqueId)".Trim()) { return "$($d.UniqueId)".Trim() }
+    "$($d.SerialNumber)".Trim() + '|' + "$($d.Size)"
+}
+# Returns 'back', 'quit' or nothing
 function Invoke-EraseUsb {
-    $disks = @(Get-Disk -ErrorAction SilentlyContinue | Where-Object { $_.BusType -eq 'USB' } | Sort-Object Number | Select-Object -First 8)
+    $disks = @(Get-Disk -ErrorAction SilentlyContinue | Where-Object { $_.BusType -eq 'USB' -and -not $_.IsBoot -and -not $_.IsSystem } |
+        Sort-Object Number | Select-Object -First 8)
     if (-not $disks.Count) { Say '  No USB drive found. Plug one in and try again.' 'Yellow'; return }
     Say '  Everything on the chosen drive is erased.' 'Yellow'
     Write-Host ''
-    $valid = ''
+    $valid = '0'
     for ($i = 0; $i -lt $disks.Count; $i++) {
-        Write-Option "$($i + 1)" ("{0}   [{1}]" -f "$($disks[$i].FriendlyName)".Trim(), (Format-Size $disks[$i].Size))
+        $vols = Get-DiskVolumes $disks[$i]
+        $extra = if ($vols) { "  $vols" } else { '' }
+        Write-Option "$($i + 1)" ("{0}{1}   [{2}]" -f "$($disks[$i].FriendlyName)".Trim(), $extra, (Format-Size $disks[$i].Size))
         $valid += "$($i + 1)"
     }
-    Write-Option '9' 'Back'; $valid += '9'
+    $back = "$($disks.Count + 1)"
+    Write-Option $back 'Back'; $valid += $back
+    Write-Option '0' 'Exit'
     Write-Host ''
-    $k = Read-MenuKey 'Choose 1-9' $valid
-    if ($k -eq '9') { Say '  Nothing erased.' 'Gray'; return }
+    $k = Read-MenuKey "Choose 0-$back" $valid
+    if ($k -eq $back) { return 'back' }
+    if ($k -eq '0') { return 'quit' }
     $d = $disks[[int]$k - 1]
+    $id = Get-DiskIdentity $d
     $name = "$($d.FriendlyName)".Trim()
+    $vols = Get-DiskVolumes $d
     Say ''
-    if (-not (Read-Confirm "Erase everything on $name ($(Format-Size $d.Size))?")) { Say '  Nothing erased.' 'Gray'; return }
-    # diskpart cannot format FAT32 above 32 GB
+    if (-not (Read-Confirm "Erase everything on $name$(if ($vols) { " ($vols)" }), $(Format-Size $d.Size)?")) { Say '  Nothing erased.' 'Gray'; return }
+    # The same disk still? A drive plugged in or out meanwhile can take its number
+    $now = Get-Disk -Number $d.Number -ErrorAction SilentlyContinue
+    if (-not $now -or (Get-DiskIdentity $now) -ne $id -or $now.BusType -ne 'USB' -or $now.IsBoot -or $now.IsSystem) {
+        Say '  The drives changed since the list was shown. Nothing erased; try again.' 'Red'
+        return
+    }
+    # diskpart cannot format FAT32 above 32 GB; MBR holds at most 2 TB
     $fs = if ($d.Size -le 32GB) { 'fat32' } else { 'exfat' }
+    $table = if ($d.Size -gt 2TB) { 'convert gpt' } else { 'convert mbr' }
     $script = Join-Path ([IO.Path]::GetTempPath()) "tweaks-diskpart-$PID.txt"
     Set-Content -LiteralPath $script -Encoding ASCII -Value @(
-        "select disk $($d.Number)", 'clean', 'convert mbr', 'create partition primary', "format fs=$fs quick", 'assign', 'exit')
+        "select disk $($d.Number)", 'clean', $table, 'create partition primary', "format fs=$fs quick", 'assign', 'exit')
     Say ''
     try {
         if (Invoke-Step "Erase and format $name" 'diskpart.exe' @('/s', "`"$script`"") $LogFile) {
@@ -658,8 +737,8 @@ function Show-FolderLeft($folder) {
 }
 # <<< layout
 Set-WindowRight
-Remove-OldTools
 Clear-Host
+Remove-OldTools
 $last = ''
 $labels = @{ '1' = 'Hibernate'; '2' = 'Network drive cache'; '3' = 'Display'; '4' = 'Erase USB' }
 while ($true) {
@@ -684,14 +763,17 @@ while ($true) {
         continue
     }
     $last = $choice
+    $nav = $null
     Clear-Host
     Write-Banner "TWEAKS > $($labels[$choice])"
     switch ($choice) {
         '1' { Switch-Hibernate }
         '2' { Switch-SmbCache }
         '3' { Switch-Display }
-        '4' { Invoke-EraseUsb }
+        '4' { $nav = Invoke-EraseUsb }
     }
+    if ($nav -eq 'quit') { break }
+    if ($nav -eq 'back') { Clear-Host; continue }
     if ((Read-Footer) -eq '0') { break }
     Clear-Host
 }

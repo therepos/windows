@@ -383,16 +383,58 @@ BLOCK
 )
 
 # shortcut: Settings > Shortcut '<name>'. Saves a local copy in %LOCALAPPDATA%\<name> and adds
-# `function <name>` to $PROFILE, so typing the name runs it with nothing fetched. Name from $ScriptUrl.
+# `function <name>` to the all-hosts profile, so typing the name runs it with nothing fetched. Name from $ScriptUrl.
 # Needs Say and the menukey block. -KeepCopy: another feature (e.g. a scheduled task) still runs the copy.
 # shellcheck disable=SC2034  # read via ${!var} below
 BLOCK_shortcut=$(cat <<'BLOCK'
 function Get-ShortcutName { [IO.Path]::GetFileNameWithoutExtension(([uri]$ScriptUrl).AbsolutePath) }
 function Get-ShortcutCopy { $n = Get-ShortcutName; Join-Path (Join-Path $env:LOCALAPPDATA $n) "$n.ps1" }
 function Get-ShortcutLine { 'function {0} {{ & "$env:LOCALAPPDATA\{0}\{0}.ps1" }}' -f (Get-ShortcutName) }
+# The profile every PowerShell host reads (console, ISE, Terminal, pwsh); older versions wrote the per-host one
+function Get-ShortcutProfiles { @($PROFILE.CurrentUserAllHosts, $PROFILE.CurrentUserCurrentHost) | Select-Object -Unique }
+# Reads a profile keeping its encoding (BOM detected, no BOM read as ANSI as Windows PowerShell does)
+function Read-ProfileText([string]$Path) {
+    $r = New-Object IO.StreamReader($Path, [Text.Encoding]::Default, $true)
+    try { $t = $r.ReadToEnd(); return @{ Text = $t; Encoding = $r.CurrentEncoding } } finally { $r.Close() }
+}
+# Removes lines matching $Pattern from both profiles, with the blank line older versions put before them
+function Remove-ProfileLine([string]$Pattern) {
+    foreach ($p in Get-ShortcutProfiles) {
+        if (-not (Test-Path -LiteralPath $p)) { continue }
+        $f = Read-ProfileText $p
+        $nl = if ($f.Text -match "`r`n") { "`r`n" } else { "`n" }
+        $lines = New-Object 'Collections.Generic.List[string]'
+        foreach ($l in ($f.Text -split '\r?\n')) { $lines.Add($l) }
+        $changed = $false
+        for ($i = $lines.Count - 1; $i -ge 0; $i--) {
+            if ($lines[$i] -match $Pattern) {
+                $lines.RemoveAt($i); $changed = $true
+                if ($i -gt 0 -and $lines[$i - 1] -eq '') { $lines.RemoveAt($i - 1); $i-- }
+            }
+        }
+        if ($changed) { [IO.File]::WriteAllText($p, ($lines -join $nl), $f.Encoding) }
+    }
+}
+# Appends a line to the all-hosts profile, keeping its encoding and line endings
+function Add-ProfileLine([string]$Line) {
+    $p = $PROFILE.CurrentUserAllHosts
+    if (-not (Test-Path -LiteralPath $p)) {
+        New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($p)) -Force | Out-Null
+        [IO.File]::WriteAllText($p, "$Line`r`n", (New-Object Text.UTF8Encoding $true))
+        return
+    }
+    $f = Read-ProfileText $p
+    $t = $f.Text
+    $nl = if ($t -match "`r`n" -or $t -notmatch "`n") { "`r`n" } else { "`n" }
+    if ($t.Length -and -not $t.EndsWith("`n")) { $t += $nl }
+    [IO.File]::WriteAllText($p, "$t$Line$nl", $f.Encoding)
+}
 function Test-Shortcut {
-    (Test-Path -LiteralPath $PROFILE) -and (Test-Path -LiteralPath (Get-ShortcutCopy)) -and
-        (@(Get-Content -LiteralPath $PROFILE -ErrorAction SilentlyContinue) -contains (Get-ShortcutLine))
+    if (-not (Test-Path -LiteralPath (Get-ShortcutCopy))) { return $false }
+    foreach ($p in Get-ShortcutProfiles) {
+        if ((Test-Path -LiteralPath $p) -and (@(Get-Content -LiteralPath $p -ErrorAction SilentlyContinue) -contains (Get-ShortcutLine))) { return $true }
+    }
+    return $false
 }
 # Downloads the latest script over the local copy; the copy is only replaced by a complete download
 function Save-ShortcutCopy($copy) {
@@ -418,9 +460,7 @@ function Switch-Shortcut([switch]$KeepCopy) {
     try {
         $on = Test-Shortcut
         # Remove any shortcut of this name, including older ones that downloaded the script each time
-        if (Test-Path -LiteralPath $PROFILE) {
-            @(Get-Content -LiteralPath $PROFILE) | Where-Object { $_ -notmatch "^function $name " } | Set-Content -LiteralPath $PROFILE
-        }
+        Remove-ProfileLine "^function $name "
         if ($on) {
             if (-not $KeepCopy) {
                 # Kept in memory so a failed download on the next "on" can restore it
@@ -443,10 +483,10 @@ function Switch-Shortcut([switch]$KeepCopy) {
         }
         Unblock-File -LiteralPath $copy -ErrorAction SilentlyContinue
         if ((Get-ExecutionPolicy -Scope CurrentUser) -in 'Undefined', 'Restricted', 'AllSigned') {
-            Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force
+            # A group policy can override this; the check below then tells the user
+            try { Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force -ErrorAction Stop } catch {}
         }
-        if (-not (Test-Path -LiteralPath $PROFILE)) { New-Item -ItemType File -Path $PROFILE -Force | Out-Null }
-        Add-Content -LiteralPath $PROFILE "`n$(Get-ShortcutLine)"
+        Add-ProfileLine (Get-ShortcutLine)
         $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
         $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
         if ($fetched)    { Say "  Downloaded the latest copy from GitHub$v." 'Green' }
@@ -454,6 +494,9 @@ function Switch-Shortcut([switch]$KeepCopy) {
         else             { Say "  Saved this script as the shortcut copy$v." 'Green' }
         Say "  Shortcut added. In a new PowerShell window, just type: $name" 'Green'
         Say "  It runs this saved copy, without downloading; turn the shortcut off and on to update it." 'Gray'
+        if ((Get-ExecutionPolicy) -in 'Restricted', 'AllSigned') {
+            Say "  Windows policy on this PC blocks scripts, so the shortcut may not run. Ask IT to allow RemoteSigned." 'Yellow'
+        }
     } catch {
         Say "  Could not change the shortcut: $($_.Exception.Message)" 'Red'
     }
@@ -844,6 +887,12 @@ function Find-Agents($inv) {
     foreach ($a in $Agents) {
         $found = @(); $running = $false
         $hits = @($inv.Procs | Where-Object { $a.Proc -contains (("$($_.Name)".ToLower()) -replace '\.exe$', '') })
+        # Short names (cb, rio) are common: count them only when the program's folder names the product
+        $vendor = ($a.Label -split ' ')[0]
+        $hits = @($hits | Where-Object {
+            ("$($_.Name)" -replace '\.exe$', '').Length -gt 3 -or -not $_.ExecutablePath -or $_.ExecutablePath -match [regex]::Escape($vendor) -or
+                ($vendor -eq 'Carbon' -and $_.ExecutablePath -match 'Confer|CarbonBlack')
+        })
         foreach ($g in @($hits | Group-Object Name)) {
             $running = $true
             $found += 'process {0} (PID {1})' -f $g.Name, ((@($g.Group | ForEach-Object { $_.ProcessId }) | Select-Object -First 4) -join ', ')
@@ -909,12 +958,22 @@ function Save-AgentReport([string]$Kind, [string]$NoIssues) {
         if (-not $lines.Count) { $lines = @($NoIssues) }
         $script:AgentOut.InsertRange($at, [string[]]$lines)
     }
-    $name = '{0} Agents {1} {2}.txt' -f $Kind, ($env:COMPUTERNAME -replace '[^\w\-]', '-'), (Get-Date -Format 'yyyyMMdd-HHmm')
+    # Subject: the device model as one word (Lenovo keeps the readable name in Version), else the PC name
+    $model = ''
+    try {
+        $cs = Get-CimInstance Win32_ComputerSystem -ErrorAction Stop
+        $model = "$($cs.Model)".Trim()
+        if ($cs.Manufacturer -match 'LENOVO') { $v = "$((Get-CimInstance Win32_ComputerSystemProduct -ErrorAction Stop).Version)".Trim(); if ($v) { $model = $v } }
+    } catch {}
+    if (-not $model) { $model = $env:COMPUTERNAME }
+    $subject = ($model -replace '[\\/:*?"<>|]', '').Trim() -replace '\s+', '-'
+    $name = '{0} Agents {1} {2}.txt' -f $Kind, $subject, (Get-Date -Format 'yyyyMMdd-HHmm')
     foreach ($dir in @($script:AgentOutDir, (Get-DownloadsFolder), $env:USERPROFILE, [IO.Path]::GetTempPath())) {
         try {
             if (-not $dir -or -not (Test-Path -LiteralPath $dir -ErrorAction SilentlyContinue)) { continue }
             $file = Join-Path $dir $name
             [IO.File]::WriteAllText($file, ($script:AgentOut -join "`r`n") + "`r`n")
+            if ($script:AgentOutDir -and $dir -ne $script:AgentOutDir) { Say "  Could not save in $($script:AgentOutDir); saved in $dir instead." 'Yellow' }
             return $file
         } catch {}
     }
@@ -974,6 +1033,8 @@ function Select-OutputFolder {
         Say "  Where should the report be saved?" 'Cyan'
         $answer = Read-Host "  Folder [$default]"
         $path = if ([string]::IsNullOrWhiteSpace($answer)) { $default } else { [Environment]::ExpandEnvironmentVariables($answer.Trim().Trim('"')) }
+        # A bare name is a folder in Downloads, not in the admin window's start folder (System32)
+        try { if (-not [IO.Path]::IsPathRooted($path)) { $path = Join-Path $default $path } } catch {}
         New-Item -ItemType Directory -Path $path -Force -ErrorAction SilentlyContinue | Out-Null
         if (Test-Path -LiteralPath $path -PathType Container) {
             return (Resolve-Path -LiteralPath $path).ProviderPath

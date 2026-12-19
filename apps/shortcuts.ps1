@@ -2,18 +2,21 @@
 # Purpose: List every script in this repo and turn its typed shortcut on or off, so no command needs copying again
 # =============================================================================
 # Usage:
-#   1 = Scripts    every script with its shortcut [on] or [off]; a key switches it
+#   1 = Scripts    every script with its shortcut [on] or [off]; a key switches it; Reload when the list did not load
 #   2 = Update     download the latest copy of every shortcut that is on
 #   3 = Settings   'shortcuts' shortcut (runs a local copy in %LOCALAPPDATA%\shortcuts)
 #   0 = Exit
 #
 # Note:
-#   On: saves the script in %LOCALAPPDATA%\<name> and adds its name to the PowerShell profile; then just type the name
-#   Off: removes the name from the profile; the saved copy stays (a scheduled task may still run it)
+#   On: saves the script in %LOCALAPPDATA%\<name> and adds its name to the PowerShell profile for all hosts
+#   ($PROFILE.CurrentUserAllHosts, keeping its encoding); then just type the name
+#   Off: removes the name from the profile; the saved copy stays (a scheduled task may still run it), while off in
+#   the script's own Settings deletes it
+#   The list loads once at start; a shortcut that is on but no longer in the repo shows [on, not in repo]
 #   No admin. The list is apps/index.json in the repo (built by scripts/docgen-pages.py)
 # =============================================================================
 
-$Version   = '2026.12.19.2'
+$Version   = '2026.12.19.3'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/shortcuts.ps1'
 $IndexUrl  = 'https://github.com/therepos/windows/raw/main/apps/index.json'
 $PageSize  = 20
@@ -168,9 +171,51 @@ function Read-Confirm([string]$Prompt) {
 function Get-ShortcutName { [IO.Path]::GetFileNameWithoutExtension(([uri]$ScriptUrl).AbsolutePath) }
 function Get-ShortcutCopy { $n = Get-ShortcutName; Join-Path (Join-Path $env:LOCALAPPDATA $n) "$n.ps1" }
 function Get-ShortcutLine { 'function {0} {{ & "$env:LOCALAPPDATA\{0}\{0}.ps1" }}' -f (Get-ShortcutName) }
+# The profile every PowerShell host reads (console, ISE, Terminal, pwsh); older versions wrote the per-host one
+function Get-ShortcutProfiles { @($PROFILE.CurrentUserAllHosts, $PROFILE.CurrentUserCurrentHost) | Select-Object -Unique }
+# Reads a profile keeping its encoding (BOM detected, no BOM read as ANSI as Windows PowerShell does)
+function Read-ProfileText([string]$Path) {
+    $r = New-Object IO.StreamReader($Path, [Text.Encoding]::Default, $true)
+    try { $t = $r.ReadToEnd(); return @{ Text = $t; Encoding = $r.CurrentEncoding } } finally { $r.Close() }
+}
+# Removes lines matching $Pattern from both profiles, with the blank line older versions put before them
+function Remove-ProfileLine([string]$Pattern) {
+    foreach ($p in Get-ShortcutProfiles) {
+        if (-not (Test-Path -LiteralPath $p)) { continue }
+        $f = Read-ProfileText $p
+        $nl = if ($f.Text -match "`r`n") { "`r`n" } else { "`n" }
+        $lines = New-Object 'Collections.Generic.List[string]'
+        foreach ($l in ($f.Text -split '\r?\n')) { $lines.Add($l) }
+        $changed = $false
+        for ($i = $lines.Count - 1; $i -ge 0; $i--) {
+            if ($lines[$i] -match $Pattern) {
+                $lines.RemoveAt($i); $changed = $true
+                if ($i -gt 0 -and $lines[$i - 1] -eq '') { $lines.RemoveAt($i - 1); $i-- }
+            }
+        }
+        if ($changed) { [IO.File]::WriteAllText($p, ($lines -join $nl), $f.Encoding) }
+    }
+}
+# Appends a line to the all-hosts profile, keeping its encoding and line endings
+function Add-ProfileLine([string]$Line) {
+    $p = $PROFILE.CurrentUserAllHosts
+    if (-not (Test-Path -LiteralPath $p)) {
+        New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($p)) -Force | Out-Null
+        [IO.File]::WriteAllText($p, "$Line`r`n", (New-Object Text.UTF8Encoding $true))
+        return
+    }
+    $f = Read-ProfileText $p
+    $t = $f.Text
+    $nl = if ($t -match "`r`n" -or $t -notmatch "`n") { "`r`n" } else { "`n" }
+    if ($t.Length -and -not $t.EndsWith("`n")) { $t += $nl }
+    [IO.File]::WriteAllText($p, "$t$Line$nl", $f.Encoding)
+}
 function Test-Shortcut {
-    (Test-Path -LiteralPath $PROFILE) -and (Test-Path -LiteralPath (Get-ShortcutCopy)) -and
-        (@(Get-Content -LiteralPath $PROFILE -ErrorAction SilentlyContinue) -contains (Get-ShortcutLine))
+    if (-not (Test-Path -LiteralPath (Get-ShortcutCopy))) { return $false }
+    foreach ($p in Get-ShortcutProfiles) {
+        if ((Test-Path -LiteralPath $p) -and (@(Get-Content -LiteralPath $p -ErrorAction SilentlyContinue) -contains (Get-ShortcutLine))) { return $true }
+    }
+    return $false
 }
 # Downloads the latest script over the local copy; the copy is only replaced by a complete download
 function Save-ShortcutCopy($copy) {
@@ -196,9 +241,7 @@ function Switch-Shortcut([switch]$KeepCopy) {
     try {
         $on = Test-Shortcut
         # Remove any shortcut of this name, including older ones that downloaded the script each time
-        if (Test-Path -LiteralPath $PROFILE) {
-            @(Get-Content -LiteralPath $PROFILE) | Where-Object { $_ -notmatch "^function $name " } | Set-Content -LiteralPath $PROFILE
-        }
+        Remove-ProfileLine "^function $name "
         if ($on) {
             if (-not $KeepCopy) {
                 # Kept in memory so a failed download on the next "on" can restore it
@@ -221,10 +264,10 @@ function Switch-Shortcut([switch]$KeepCopy) {
         }
         Unblock-File -LiteralPath $copy -ErrorAction SilentlyContinue
         if ((Get-ExecutionPolicy -Scope CurrentUser) -in 'Undefined', 'Restricted', 'AllSigned') {
-            Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force
+            # A group policy can override this; the check below then tells the user
+            try { Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force -ErrorAction Stop } catch {}
         }
-        if (-not (Test-Path -LiteralPath $PROFILE)) { New-Item -ItemType File -Path $PROFILE -Force | Out-Null }
-        Add-Content -LiteralPath $PROFILE "`n$(Get-ShortcutLine)"
+        Add-ProfileLine (Get-ShortcutLine)
         $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
         $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
         if ($fetched)    { Say "  Downloaded the latest copy from GitHub$v." 'Green' }
@@ -232,6 +275,9 @@ function Switch-Shortcut([switch]$KeepCopy) {
         else             { Say "  Saved this script as the shortcut copy$v." 'Green' }
         Say "  Shortcut added. In a new PowerShell window, just type: $name" 'Green'
         Say "  It runs this saved copy, without downloading; turn the shortcut off and on to update it." 'Gray'
+        if ((Get-ExecutionPolicy) -in 'Restricted', 'AllSigned') {
+            Say "  Windows policy on this PC blocks scripts, so the shortcut may not run. Ask IT to allow RemoteSigned." 'Yellow'
+        }
     } catch {
         Say "  Could not change the shortcut: $($_.Exception.Message)" 'Red'
     }
@@ -271,15 +317,14 @@ function Get-CopyVersion([string]$Name) {
     $v = Select-String -LiteralPath (Get-ShortcutCopy) -Pattern "^\`$Version\s*=\s*'([^']+)'" -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($v) { $v.Matches[0].Groups[1].Value } else { '' }
 }
-function Remove-ProfileLine([string]$Name) {
-    if (Test-Path -LiteralPath $PROFILE) {
-        @(Get-Content -LiteralPath $PROFILE) | Where-Object { $_ -notmatch "^function $Name " } | Set-Content -LiteralPath $PROFILE
-    }
-}
+# =====================================================================
+#  PROFILE  (Get-ShortcutProfiles, Read-ProfileText, Add-ProfileLine, Remove-ProfileLine: shortcut block)
+# =====================================================================
 # Names with a shortcut line in the profile and a saved copy
 function Get-OnNames {
-    if (-not (Test-Path -LiteralPath $PROFILE)) { return }
-    @(Get-Content -LiteralPath $PROFILE -ErrorAction SilentlyContinue) | ForEach-Object {
+    @(foreach ($path in Get-ShortcutProfiles) {
+        if (Test-Path -LiteralPath $path) { (Read-ProfileText $path).Text -split "`r?`n" }
+    }) | ForEach-Object {
         if ($_ -match '^function ([a-z0-9]+) \{ & "\$env:LOCALAPPDATA\\\1\\\1\.ps1" \}$') { $Matches[1] }
     } | Select-Object -Unique | Where-Object { Test-ScriptOn $_ }
 }
@@ -293,11 +338,10 @@ function Enable-Script([string]$Name) {
         if (-not $fetched -and -not (Test-Path -LiteralPath $copy)) { throw 'the download failed. Check the connection and try again.' }
         Unblock-File -LiteralPath $copy -ErrorAction SilentlyContinue
         if ((Get-ExecutionPolicy -Scope CurrentUser) -in 'Undefined', 'Restricted', 'AllSigned') {
-            Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force
+            try { Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force -ErrorAction Stop } catch {}
         }
-        Remove-ProfileLine $Name
-        if (-not (Test-Path -LiteralPath $PROFILE)) { New-Item -ItemType File -Path $PROFILE -Force | Out-Null }
-        Add-Content -LiteralPath $PROFILE "`n$(Get-ShortcutLine)"
+        Remove-ProfileLine "^function $Name "
+        Add-ProfileLine (Get-ShortcutLine)
         # Works in this window too, not only in new ones
         Set-Item -Path "function:global:$Name" -Value ([scriptblock]::Create("& `"`$env:LOCALAPPDATA\$Name\$Name.ps1`""))
         $v = Get-CopyVersion $Name
@@ -310,7 +354,7 @@ function Enable-Script([string]$Name) {
 }
 function Disable-Script([string]$Name) {
     try {
-        Remove-ProfileLine $Name
+        Remove-ProfileLine "^function $Name "
         Remove-Item -Path "function:global:$Name" -ErrorAction SilentlyContinue
         return @{ Text = "$Name off."; Color = 'Green' }
     } catch {
@@ -342,40 +386,46 @@ function Get-Index {
         Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
     }
 }
-# The repo's scripts, then shortcuts that are on but no longer in the repo; this script itself is under Settings
+# The repo's scripts, then shortcuts that are on but no longer in the repo; this script itself is under Settings.
+# Loaded once at start, and again only on Reload (offline each try takes several seconds).
 function Update-Catalog {
     $list = @(Get-Index)
     $script:CatalogLoaded = [bool]$list.Count
     $items = @($list | Where-Object { $_.name -ne $Self } |
-        ForEach-Object { [pscustomobject]@{ Name = "$($_.name)"; Purpose = "$($_.purpose)" } })
+        ForEach-Object { [pscustomobject]@{ Name = "$($_.name)"; Purpose = "$($_.purpose)"; Gone = $false } })
     $known = @($items | ForEach-Object { $_.Name })
     foreach ($n in @(Get-OnNames)) {
         if ($n -ne $Self -and $known -notcontains $n) {
-            $items += [pscustomobject]@{ Name = $n; Purpose = $(if ($script:CatalogLoaded) { 'No longer in the repo.' } else { '' }) }
+            $items += [pscustomobject]@{ Name = $n; Purpose = ''; Gone = $script:CatalogLoaded }
         }
     }
     $script:Catalog = $items
 }
 
-function Format-Row($Item) { '{0,-14}  [{1}]' -f $Item.Name, $(if (Test-ScriptOn $Item.Name) { 'on' } else { 'off' }) }
+function Format-Row($Item) {
+    $state = if (Test-ScriptOn $Item.Name) { 'on' } else { 'off' }
+    if ($Item.Gone) { $state += ', not in repo' }
+    '{0,-14}  [{1}]' -f $Item.Name, $state
+}
 # Returns 'back' or 'quit'
 function Show-Scripts {
     $page = 0; $last = ''; $note = $null
     while ($true) {
-        if (-not $script:CatalogLoaded) { Update-Catalog }
         $items = @($script:Catalog)
         $pages = [Math]::Max(1, [int][Math]::Ceiling($items.Count / $PageSize))
         if ($page -ge $pages) { $page = $pages - 1 }
         $shown = @($items | Select-Object -Skip ($page * $PageSize) -First $PageSize)
         Clear-Host
         Write-Banner 'SHORTCUTS > Scripts'
-        if (-not $script:CatalogLoaded) { Say '  Script list not loaded (no connection?): only shortcuts that are on' 'Yellow' }
+        if (-not $script:CatalogLoaded) { Say '  Script list not loaded (no connection?): only shortcuts that are on. Reload tries again.' 'Yellow' }
         if (-not $items.Count) { Say '  Nothing to show.' 'Gray' }
         else { Say "  A key switches a shortcut on or off.$(if ($pages -gt 1) { "  Page $($page + 1) of $pages" })" 'Gray' }
         if ($note) { Say "  $($note.Text)" $note.Color }
         Write-Host ''
         $n = 0
         foreach ($item in $shown) { Write-Option "$($Keys[$n])" (Format-Row $item); $n++ }
+        $reload = ''
+        if (-not $script:CatalogLoaded) { $reload = "$($Keys[$n])"; Write-Option $reload 'Reload'; $n++ }
         $more = ''
         if ($page -lt $pages - 1) { $more = "$($Keys[$n])"; Write-Option $more 'More'; $n++ }
         $back = "$($Keys[$n])"; Write-Option $back 'Back'; $n++
@@ -388,6 +438,13 @@ function Show-Scripts {
         $k = (Read-MenuKey "Choose $range" $valid $last).ToLower()
         $note = $null
         if ($k -eq '0') { return 'quit' }
+        if ($k -eq $reload) {
+            Say '  Loading the script list ...' 'DarkGray'
+            Update-Catalog
+            $page = 0; $last = ''
+            if (-not $script:CatalogLoaded) { $note = @{ Text = 'Still not loaded. Check the connection.'; Color = 'Red' } }
+            continue
+        }
         if ($k -eq $more) { $page++; $last = ''; continue }
         if ($k -eq $back) {
             if ($page -eq 0) { return 'back' }

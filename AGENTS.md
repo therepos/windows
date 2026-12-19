@@ -6,8 +6,9 @@ always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Cla
 ## Layout
 
 - Root: docs only (`AGENTS.md`, `CLAUDE.md`, `README.md`), plus `apps/`, `scripts/`, `.github/`.
-- `apps/<name>.ps1|.bat|.cmd|.py`: flat, one script per tool, `<name>` one lowercase word
-  (knowledge-base stages `kbprofile`, `kbrcm`, `kbbundle`; plan in `apps/kbplan.md`).
+- `apps/<name>.ps1|.bat|.cmd|.py`: flat, one script per tool, `<name>` one lowercase word; a script's own data
+  file sits beside it as `apps/<name>.json` (lint checks). Work tools (file-share inventory, audit knowledge base)
+  live in a private repo, never here.
 - `scripts/` (repo helpers, never run by users): `sync-blocks.sh` shared blocks, `lint.sh` checks and safe
   fixes, `docgen-pages.py` the script page (therepos.github.io/windows, built and deployed by CI).
 - Script page: title `Windows Scripts`, one row per script (its file name without the extension, e.g. `filemap`,
@@ -40,7 +41,8 @@ always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Cla
     puts File Explorer (the front window, else a new one on `<folder>`) on the left half of that same screen.
   - `shortcut`: every script with a menu offers Settings > `Shortcut '<name>'  [on/off]`. It saves a local
     copy in `%LOCALAPPDATA%\<name>` and adds `function <name> { & "$env:LOCALAPPDATA\<name>\<name>.ps1" }`
-    to `$PROFILE`; nothing is fetched when it runs, and off/on downloads the latest copy (keeping the old one if the download fails) and says which version it saved. Use `Show-ShortcutSettings '<TITLE>'`
+    to the all-hosts profile (`$PROFILE.CurrentUserAllHosts`, so ISE, Terminal and pwsh share it; the
+    per-host one is still read and cleaned; `Add-ProfileLine` / `Remove-ProfileLine` keep its encoding); nothing is fetched when it runs, and off/on downloads the latest copy (keeping the old one if the download fails) and says which version it saved. Use `Show-ShortcutSettings '<TITLE>'`
     when the shortcut is the only setting, else `Test-Shortcut` / `Switch-Shortcut` in the script's Settings.
     The block works on `$ScriptUrl`: a function that sets a local `$ScriptUrl` points it at another script (as `shortcuts.ps1` does).
   - `progress`: long steps (installs, downloads, updates) show one live line, `[bar of steps done]  4 of 7   /  1:23`
@@ -58,8 +60,14 @@ always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Cla
     Also `ConvertTo-OneWord`, `Get-LaptopModelName`, `Select-OutputFolder`, `$SystemMapSection`. A script adds its own
     section helpers with `$RsInit += "`n" + @'...'@`.
 - `$Version = 'yyyy.MM.dd'` near the top (`.2` for a second change that day), bumped with every change, shown as a Gray
-  `Version <v>` info line under the main menu banner, so the user can tell which copy runs.
+  `Version <v>` info line under the main menu banner, so the user can tell which copy runs (lint checks both).
 - Per-tool files (tools, settings, logs, local copy) go in `%LOCALAPPDATA%\<name>`, fetched without admin.
+- The admin prompt can be approved with another account; the admin window then has that account's
+  `%LOCALAPPDATA%`, `$PROFILE` and Downloads. A hand-over between the two windows goes through `%ProgramData%\<name>`
+  (a marker file, deleted after use); elevate only for the options that need admin.
+- Never `Set-Content` a profile (5.1 writes ANSI): use the shortcut block's `Remove-ProfileLine` / `Add-ProfileLine`.
+- Anything that closes apps, deletes or empties (Recycle Bin, temp, old copies) asks first with `Read-Confirm`, and a
+  hidden or scheduled run never closes a windowed app or empties the Recycle Bin. Removable drives have no Recycle Bin.
 - Secrets: never hard-coded; ask once, save DPAPI-encrypted (`ConvertFrom-SecureString`) in `settings.json`.
 - Renaming a tool: on first run, move the old name's scheduled task, shortcut and files, then remove them.
 
@@ -93,7 +101,9 @@ always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Cla
   Nothing but a critical y/N needs Enter after a typed answer.
 - Colours (16 console colours, the same in therepos/proxmox): banner Cyan, info Gray, warnings Yellow, errors Red,
   done Green, rules and dimmed options DarkGray.
-- Output files: `<Kind> <Subject> yyyyMMdd-HHmm`, device model names as one word with dashes.
+- Output files: `<Kind> <Subject> yyyyMMdd-HHmm`, device model names as one word with dashes; a second file in the
+  same minute gets ` (2)`. Exceptions: zipper archives are `yyyyMMdd-HHmmss` (the transfer-archive name), and
+  filesync keeps folders A and B for the session only (shared PCs).
 - Reports follow `apps/report-pve.sh` in therepos/proxmox: title line, `SYSTEM MAP` (tree) and `HEALTH SUMMARY`
   (`!!` per issue) first, then `========== SECTION ==========` with `---- sub ----`, `END OF REPORT` last. Each section
   runs time-boxed and tolerant and filters noise (defaults, duplicates, repeats).
@@ -145,4 +155,5 @@ always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Cla
 - Scripts cannot be run here: say so and list what to test on Windows.
 - Check quoting (`ConvertTo-Arg` for 7-Zip; `Invoke-Step` arguments with spaces need their own quotes), `-LiteralPath` for user paths, menus via `[Console]::ReadKey`,
   other prompts via `Read-Host`, and that `Test-Path` on user text cannot print an error.
-- Never commit tokens, passwords, LAN IPs, serial numbers or MAC addresses; no AI model names in commits, comments or docs.
+- The repo is public. Never commit tokens, passwords, LAN IPs, serial numbers, MAC addresses, internal server or share
+  names (lint flags UNC paths other than `\\server\share`) or employer and client names; no AI model names in commits, comments or docs.

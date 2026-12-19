@@ -6,6 +6,8 @@
 #   Bypasses the Excel trust setting
 # =============================================================================
 
+import importlib
+import io
 import os
 import re
 import shutil
@@ -15,19 +17,43 @@ import zipfile
 from pathlib import Path
 
 
-# ─── Auto-install oletools if missing ────────────────────────────────────────
+def pause():
+    print()
+    print("Press any key to close")
+    try:
+        import msvcrt
+        msvcrt.getch()
+    except ImportError:
+        input()
 
-try:
+
+def ensure_oletools():
+    """Import oletools, installing it with pip only after the user says yes."""
+    try:
+        import oletools.olevba  # noqa: F401
+        return
+    except ImportError:
+        pass
+    print("\nThis tool needs the Python package oletools, which is not installed.")
+    answer = input("Install oletools now with pip? [y/N]: ").strip().lower()
+    if answer not in ("y", "yes"):
+        print("Not installed. To install it yourself: python -m pip install oletools")
+        pause()
+        sys.exit(1)
+    try:
+        subprocess.check_call([sys.executable, "-m", "pip", "install", "oletools", "--quiet"])
+    except (subprocess.CalledProcessError, OSError) as e:
+        print(f"Could not install oletools: {e}")
+        pause()
+        sys.exit(1)
+    importlib.invalidate_caches()
     import oletools.olevba  # noqa: F401
-except ImportError:
-    print("oletools not found. Installing...")
-    subprocess.check_call([sys.executable, "-m", "pip", "install", "oletools", "--quiet"])
     print("oletools installed.\n")
 
 
-# ═════════════════════════════════════════════════════════════════════════════
-# CONFIGURATION — add or remove scan paths as needed
-# ═════════════════════════════════════════════════════════════════════════════
+# =============================================================================
+# CONFIGURATION: add or remove scan paths as needed
+# =============================================================================
 
 APPDATA = os.environ.get("APPDATA", "")
 
@@ -39,7 +65,7 @@ SCAN_PATHS = [
 
 ADDIN_EXTENSIONS = [".xlam", ".xla", ".ppam", ".ppa", ".dotm", ".dot"]
 
-# ═════════════════════════════════════════════════════════════════════════════
+# =============================================================================
 
 
 APP_LABELS = {
@@ -121,75 +147,107 @@ def extract_xml(addin_path: Path, output_dir: Path) -> bool:
     return False
 
 
-def extract_bas(addin_path: Path, output_dir: Path) -> bool:
-    print("\n[2/3] Extracting VBA modules (.bas)...")
+# Default names of document modules (the workbook, sheets, charts, the document): used when the
+# project's own list cannot be read
+DEFAULT_DOC_MODULE = re.compile(r"^(ThisWorkbook|ThisDocument|Sheet\d+|Chart\d+)$", re.IGNORECASE)
+
+# VBE writes this header above a class module's code; without it File > Import makes a standard module
+CLASS_HEADER = "VERSION 1.0 CLASS\nBEGIN\n  MultiUse = -1  'True\nEND\n"
+
+
+def document_modules(addin_path: Path) -> set:
+    """Names (lowercase) of the project's document modules, read from its PROJECT stream."""
+    import olefile
+    names = set()
+    try:
+        data = None
+        if zipfile.is_zipfile(addin_path):
+            with zipfile.ZipFile(addin_path, "r") as zf:
+                for n in zf.namelist():
+                    if n.lower().endswith("vbaproject.bin"):
+                        data = zf.read(n)
+                        break
+        else:
+            data = addin_path.read_bytes()
+        if not data:
+            return names
+        ole = olefile.OleFileIO(io.BytesIO(data))
+        try:
+            for entry in ole.listdir():
+                if entry[-1].upper() != "PROJECT":
+                    continue
+                for line in ole.openstream(entry).read().splitlines():
+                    line = line.decode("latin-1", "replace").strip()
+                    if line.startswith("Document="):
+                        names.add(line[len("Document="):].split("/", 1)[0].lower())
+        finally:
+            ole.close()
+    except Exception:
+        pass
+    return names
+
+
+def is_empty_module(code: str) -> bool:
+    return all(not ln.strip() or ln.startswith("Attribute ") for ln in code.split("\n"))
+
+
+def write_module(dest: Path, code: str):
+    # VBE imports files in the Windows ANSI code page with CRLF line endings
+    encoding = "mbcs" if os.name == "nt" else "utf-8"
+    with open(dest, "w", encoding=encoding, errors="replace", newline="\r\n") as f:
+        f.write(code.rstrip("\n") + "\n")
+
+
+def extract_vba(addin_path: Path, output_dir: Path) -> bool:
+    print("\n[2/3] Extracting VBA modules (.bas, .cls)...")
+
+    from oletools.olevba import VBA_Parser
 
     try:
-        with zipfile.ZipFile(addin_path, "r") as zf:
-            if "xl/vbaProject.bin" not in zf.namelist() and \
-               "word/vbaProject.bin" not in zf.namelist() and \
-               "ppt/vbaProject.bin" not in zf.namelist():
-                print("  -> No vbaProject.bin found (skipped)")
-                return False
-    except zipfile.BadZipFile:
-        print("  -> WARNING: File is not a valid ZIP/Office archive")
+        vp = VBA_Parser(str(addin_path))
+    except Exception as e:
+        print(f"  -> WARNING: cannot read the VBA project ({e})")
         return False
 
-    try:
-        result = subprocess.run(
-            [sys.executable, "-m", "oletools.olevba", "--decode", str(addin_path)],
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        vba_output = result.stdout
-    except (FileNotFoundError, subprocess.TimeoutExpired) as e:
-        print(f"  -> ERROR: {e}")
-        return False
-
-    if not vba_output.strip():
-        print("  -> WARNING: olevba returned no output")
-        return False
-
-    sections = re.split(r"\n-{10,}\n", vba_output)
-
-    skip = ("ThisWorkbook", "ThisDocument", "Sheet")
-    output_dir.mkdir(parents=True, exist_ok=True)
     exported = 0
+    skipped = []
+    try:
+        if not vp.detect_vba_macros():
+            print("  -> No VBA project found (skipped)")
+            return False
+        doc_names = document_modules(addin_path)
+        for _, _, vba_filename, code in vp.extract_macros():
+            name, ext = os.path.splitext(os.path.basename(str(vba_filename)))
+            ext = ext.lower()
+            if ext not in (".bas", ".cls", ".frm"):
+                continue   # olevba's extra entries (XLM macros, P-code), not modules
+            if isinstance(code, bytes):
+                code = code.decode("cp1252", "replace")
+            code = (code or "").replace("\r\n", "\n").replace("\r", "\n")
+            is_doc = (name.lower() in doc_names) if doc_names else bool(DEFAULT_DOC_MODULE.match(name))
+            if ext == ".cls" and is_doc:
+                continue   # workbook, sheet and document modules belong to the file itself
+            if is_empty_module(code):
+                continue
+            output_dir.mkdir(parents=True, exist_ok=True)
+            if ext == ".frm":
+                # Only the form's code can be read; its layout (.frx) needs Excel's VBA editor (File > Export)
+                dest = output_dir / (name + ".frm.txt")
+                write_module(dest, code)
+                print(f"  -> {dest}  (form code only)")
+                skipped.append(f"{name} (form layout)")
+                continue
+            dest = output_dir / (name + ext)
+            write_module(dest, (CLASS_HEADER + code) if ext == ".cls" else code)
+            print(f"  -> {dest}")
+            exported += 1
+    finally:
+        vp.close()
 
-    for section in sections:
-        match = re.match(r"VBA MACRO (\S+)", section.strip())
-        if not match:
-            continue
-
-        name = match.group(1)
-
-        if any(name.startswith(s) for s in skip):
-            continue
-
-        if not name.endswith(".bas"):
-            continue
-
-        code_match = re.search(r"- - - - .*?\n(.*)", section, re.DOTALL)
-        if not code_match:
-            continue
-
-        code = code_match.group(1).rstrip()
-
-        if not code or code.strip() == "(empty macro)":
-            continue
-
-        table_start = re.search(r"\n\+[-+]+\+\n", code)
-        if table_start:
-            code = code[:table_start.start()].rstrip()
-
-        dest = output_dir / name
-        dest.write_text(code + "\n", encoding="utf-8")
-        print(f"  -> {dest}")
-        exported += 1
-
+    if skipped:
+        print("  -> Not exported: " + ", ".join(skipped) + ". Use File > Export in the VBA editor for those.")
     if exported == 0:
-        print("  -> No standard modules found")
+        print("  -> No standard or class modules found")
         return False
 
     print(f"  -> {exported} module(s) exported")
@@ -213,12 +271,12 @@ def main():
     print("  Office Add-in Export")
     print("=" * 40)
 
+    ensure_oletools()
     addins = scan_addins()
 
     if not addins:
         print("\nNo add-ins found in installed paths or script folder.")
-        print()
-        input("Press Enter to exit...")
+        pause()
         return
 
     print("\nFound add-ins:\n")
@@ -230,7 +288,7 @@ def main():
 
     if choice.lower() == "q" or choice == "":
         print("Cancelled.")
-        input("\nPress Enter to exit...")
+        pause()
         return
 
     try:
@@ -239,7 +297,7 @@ def main():
             raise ValueError
     except ValueError:
         print("Invalid selection.")
-        input("\nPress Enter to exit...")
+        pause()
         return
 
     selected = addins[idx]
@@ -253,16 +311,19 @@ def main():
     print(f"  To:        {output_dir}")
 
     extract_xml(addin_path, output_dir)
-    extract_bas(addin_path, output_dir)
+    extract_vba(addin_path, output_dir)
     copy_addin(addin_path, output_dir)
 
     print()
     print("=" * 40)
     print("  Done!")
     print("=" * 40)
-    print()
-    input("Press Enter to exit...")
+    pause()
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as e:
+        print(f"\nError: {e}")
+        pause()

@@ -100,6 +100,16 @@ for f in "${FILES[@]}"; do
     [[ "$f" == apps/* ]] || continue
     [[ "$f" =~ ^apps/[a-z0-9]+\.(ps1|bat|cmd|py)$ ]] || bad "$f" "name must be one lowercase word"
 done
+# apps/ holds scripts, index.json and a script's own data file (<name>.json beside <name>.ps1)
+for f in apps/*; do
+    [[ "$f" =~ ^apps/[a-z0-9]+\.(ps1|bat|cmd|py)$ || "$f" == apps/index.json ]] && continue
+    [[ "$f" =~ ^apps/([a-z0-9]+)\.json$ && -f "apps/${BASH_REMATCH[1]}.ps1" ]] && continue
+    bad "$f" "apps/ holds scripts only (plus index.json and <script>.json data files)"
+done
+# Work details never go in this public repo: no UNC paths except the \\server\share placeholder
+while IFS= read -r hit; do
+    bad "${hit%%:*}" "line $(cut -d: -f2 <<<"$hit"): UNC path (internal server or share name?): use \\\\server\\share in examples"
+done < <(grep -nE '\\\\[A-Za-z0-9][A-Za-z0-9.$-]*\\[A-Za-z0-9$]' apps/* AGENTS.md README.md 2>/dev/null | grep -vF '\\server\share')
 
 # --- PowerShell --------------------------------------------------------------
 PS=()
@@ -120,6 +130,17 @@ for f in "${FILES[@]}"; do
     fi
     [[ "$(line "$f" 2)" == "# Purpose: "* ]] || bad "$f" "line 2 must be '# Purpose: ...'"
     header_ok "$f" "$FENCE" 3
+    if [[ "$l1" == '# irm '* ]]; then
+        grep -Fqx "\$ScriptUrl = 'https://github.com/therepos/windows/raw/main/$f'" < <(tr -d '\r' < "$f" | sed -E 's/^\$ScriptUrl +=/$ScriptUrl =/') \
+            || bad "$f" "needs \$ScriptUrl = 'https://github.com/therepos/windows/raw/main/$f'"
+        grep -Eq "^\\\$Version +=  *'[0-9]{4}\.[0-9]{2}\.[0-9]{2}(\.[0-9]+)?'" "$f" || bad "$f" "needs \$Version = 'yyyy.MM.dd' near the top"
+        grep -q 'Version \$Version' <<<"$(own "$f")" || bad "$f" "shows no 'Version <v>' line under the main menu banner"
+    fi
+    # Shared-block markers: each >>> has its <<< (an open marker makes sync-blocks.sh drop the rest of the file)
+    m="$(tr -d '\r' < "$f" | sed -nE 's/^# (>>>|<<<) ([a-z]+)$/\1 \2/p')"
+    awk '$1==">>>" { if (open != "") bad=1; open=$2; next } $1=="<<<" { if (open != $2) bad=1; open="" } END { exit (bad || open != "") }' <<<"$m" \
+        || bad "$f" "shared-block markers are not balanced (# >>> name ... # <<< name)"
+    grep -Eiq 'press enter|then enter' <<<"$(own "$f")" && bad "$f" "never write 'press Enter' (Enter picks the default)"
     # Menus: key blocks via Write-Option, 0 is Exit, repeated-use menus end each result with Read-Footer
     o="$(own "$f")"
     grep -Eq 'Say \(?"    [0-9]  -  ' <<<"$o" && bad "$f" "menu options use Write-Option '<key>' '<text>' (menukey block)"
@@ -165,6 +186,7 @@ for f in "${FILES[@]}"; do
     [[ "$(line "$f" 2)" == "# Purpose: "* ]] || bad "$f" "line 2 must be '# Purpose: ...'"
     header_ok "$f" "$FENCE" 3
     python3 -m py_compile "$f" 2>/dev/null || bad "$f" "python syntax error"
+    [[ "$f" == apps/* ]] && grep -Eiq 'press enter|then enter' "$f" && bad "$f" "never write 'press Enter'"
 done
 find . -name __pycache__ -type d -prune -exec rm -rf {} + 2>/dev/null
 

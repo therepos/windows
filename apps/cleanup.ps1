@@ -1,22 +1,24 @@
 # irm "https://github.com/therepos/windows/raw/main/apps/cleanup.ps1?$(Get-Random)" | iex
-# Purpose: Clean up Windows: sweep the Desktop into Downloads, run Disk Cleanup, clear temp files, repair system files
+# Purpose: Clean up Windows: run Disk Cleanup, clear temp files, repair system files
 # =============================================================================
 # Usage:
-#   1 = Quick clean   sweep the Desktop, Disk Cleanup (system files too), temp folders, Recycle Bin
+#   1 = Quick clean   sweep the Desktop (if on), Disk Cleanup (system files too), temp folders, Recycle Bin (asks first)
 #   2 = Deep clean    Quick clean, then Windows Update leftovers, old drivers, the component store, an old Windows.old
 #   3 = Repair        DISM RestoreHealth, sfc /scannow, read-only disk check
-#   4 = Settings      Sweep desktop on/off, Scheduled clean on/off, 'cleanup' shortcut (local copy in %LOCALAPPDATA%\cleanup)
+#   4 = Settings      Sweep desktop on/off (off by default), Scheduled clean on/off, 'cleanup' shortcut (local copy in %LOCALAPPDATA%\cleanup)
 #   0 = Exit
 #
 # Note:
 #   Needs admin (asks once). Log: %LOCALAPPDATA%\cleanup\cleanup.log
-#   Sweep desktop moves every file, folder and icon from your Desktop and the shared Desktop into Downloads
-#   (a name already there gets " (2)"). Nothing in Downloads is ever deleted
+#   Sweep desktop moves every file, folder and icon from your own Desktop into Downloads (never the shared
+#   Public Desktop; a name already there gets " (2)"). Nothing in Downloads is ever deleted
+#   Temp folders: files untouched for a day are deleted (each by its own date), then folders left empty
 #   Windows.old is removed only when older than 10 days, so a new upgrade can still be undone
-#   Scheduled clean: a hidden Quick clean every 4 weeks (Sunday 13:00, or at next start if missed), without the sweep
+#   Scheduled clean: a hidden Quick clean every 4 weeks (Sunday 13:00, or at next start if missed), without the
+#   sweep and without emptying the Recycle Bin
 # =============================================================================
 
-$Version   = '2026.12.19.2'
+$Version   = '2026.12.19.3'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/cleanup.ps1'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'cleanup'
 $LocalCopy = Join-Path $ToolDir 'cleanup.ps1'
@@ -240,9 +242,51 @@ function Read-Confirm([string]$Prompt) {
 function Get-ShortcutName { [IO.Path]::GetFileNameWithoutExtension(([uri]$ScriptUrl).AbsolutePath) }
 function Get-ShortcutCopy { $n = Get-ShortcutName; Join-Path (Join-Path $env:LOCALAPPDATA $n) "$n.ps1" }
 function Get-ShortcutLine { 'function {0} {{ & "$env:LOCALAPPDATA\{0}\{0}.ps1" }}' -f (Get-ShortcutName) }
+# The profile every PowerShell host reads (console, ISE, Terminal, pwsh); older versions wrote the per-host one
+function Get-ShortcutProfiles { @($PROFILE.CurrentUserAllHosts, $PROFILE.CurrentUserCurrentHost) | Select-Object -Unique }
+# Reads a profile keeping its encoding (BOM detected, no BOM read as ANSI as Windows PowerShell does)
+function Read-ProfileText([string]$Path) {
+    $r = New-Object IO.StreamReader($Path, [Text.Encoding]::Default, $true)
+    try { $t = $r.ReadToEnd(); return @{ Text = $t; Encoding = $r.CurrentEncoding } } finally { $r.Close() }
+}
+# Removes lines matching $Pattern from both profiles, with the blank line older versions put before them
+function Remove-ProfileLine([string]$Pattern) {
+    foreach ($p in Get-ShortcutProfiles) {
+        if (-not (Test-Path -LiteralPath $p)) { continue }
+        $f = Read-ProfileText $p
+        $nl = if ($f.Text -match "`r`n") { "`r`n" } else { "`n" }
+        $lines = New-Object 'Collections.Generic.List[string]'
+        foreach ($l in ($f.Text -split '\r?\n')) { $lines.Add($l) }
+        $changed = $false
+        for ($i = $lines.Count - 1; $i -ge 0; $i--) {
+            if ($lines[$i] -match $Pattern) {
+                $lines.RemoveAt($i); $changed = $true
+                if ($i -gt 0 -and $lines[$i - 1] -eq '') { $lines.RemoveAt($i - 1); $i-- }
+            }
+        }
+        if ($changed) { [IO.File]::WriteAllText($p, ($lines -join $nl), $f.Encoding) }
+    }
+}
+# Appends a line to the all-hosts profile, keeping its encoding and line endings
+function Add-ProfileLine([string]$Line) {
+    $p = $PROFILE.CurrentUserAllHosts
+    if (-not (Test-Path -LiteralPath $p)) {
+        New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($p)) -Force | Out-Null
+        [IO.File]::WriteAllText($p, "$Line`r`n", (New-Object Text.UTF8Encoding $true))
+        return
+    }
+    $f = Read-ProfileText $p
+    $t = $f.Text
+    $nl = if ($t -match "`r`n" -or $t -notmatch "`n") { "`r`n" } else { "`n" }
+    if ($t.Length -and -not $t.EndsWith("`n")) { $t += $nl }
+    [IO.File]::WriteAllText($p, "$t$Line$nl", $f.Encoding)
+}
 function Test-Shortcut {
-    (Test-Path -LiteralPath $PROFILE) -and (Test-Path -LiteralPath (Get-ShortcutCopy)) -and
-        (@(Get-Content -LiteralPath $PROFILE -ErrorAction SilentlyContinue) -contains (Get-ShortcutLine))
+    if (-not (Test-Path -LiteralPath (Get-ShortcutCopy))) { return $false }
+    foreach ($p in Get-ShortcutProfiles) {
+        if ((Test-Path -LiteralPath $p) -and (@(Get-Content -LiteralPath $p -ErrorAction SilentlyContinue) -contains (Get-ShortcutLine))) { return $true }
+    }
+    return $false
 }
 # Downloads the latest script over the local copy; the copy is only replaced by a complete download
 function Save-ShortcutCopy($copy) {
@@ -268,9 +312,7 @@ function Switch-Shortcut([switch]$KeepCopy) {
     try {
         $on = Test-Shortcut
         # Remove any shortcut of this name, including older ones that downloaded the script each time
-        if (Test-Path -LiteralPath $PROFILE) {
-            @(Get-Content -LiteralPath $PROFILE) | Where-Object { $_ -notmatch "^function $name " } | Set-Content -LiteralPath $PROFILE
-        }
+        Remove-ProfileLine "^function $name "
         if ($on) {
             if (-not $KeepCopy) {
                 # Kept in memory so a failed download on the next "on" can restore it
@@ -293,10 +335,10 @@ function Switch-Shortcut([switch]$KeepCopy) {
         }
         Unblock-File -LiteralPath $copy -ErrorAction SilentlyContinue
         if ((Get-ExecutionPolicy -Scope CurrentUser) -in 'Undefined', 'Restricted', 'AllSigned') {
-            Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force
+            # A group policy can override this; the check below then tells the user
+            try { Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force -ErrorAction Stop } catch {}
         }
-        if (-not (Test-Path -LiteralPath $PROFILE)) { New-Item -ItemType File -Path $PROFILE -Force | Out-Null }
-        Add-Content -LiteralPath $PROFILE "`n$(Get-ShortcutLine)"
+        Add-ProfileLine (Get-ShortcutLine)
         $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
         $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
         if ($fetched)    { Say "  Downloaded the latest copy from GitHub$v." 'Green' }
@@ -304,6 +346,9 @@ function Switch-Shortcut([switch]$KeepCopy) {
         else             { Say "  Saved this script as the shortcut copy$v." 'Green' }
         Say "  Shortcut added. In a new PowerShell window, just type: $name" 'Green'
         Say "  It runs this saved copy, without downloading; turn the shortcut off and on to update it." 'Gray'
+        if ((Get-ExecutionPolicy) -in 'Restricted', 'AllSigned') {
+            Say "  Windows policy on this PC blocks scripts, so the shortcut may not run. Ask IT to allow RemoteSigned." 'Yellow'
+        }
     } catch {
         Say "  Could not change the shortcut: $($_.Exception.Message)" 'Red'
     }
@@ -430,7 +475,7 @@ function Get-FreeBytes {
 #  SETTINGS  (%LOCALAPPDATA%\cleanup\settings.json)
 # =====================================================================
 function Import-Settings {
-    $s = [pscustomobject]@{ Sweep = $true }
+    $s = [pscustomobject]@{ Sweep = $false }
     try {
         $saved = Get-Content -LiteralPath $SettingsFile -Raw -ErrorAction Stop | ConvertFrom-Json
         if ($null -ne $saved.Sweep) { $s.Sweep = [bool]$saved.Sweep }
@@ -457,11 +502,12 @@ function Invoke-Work([string]$Label, [scriptblock]$Work) {
     Write-LogLine "$(if ($ok) { 'OK  ' } else { 'FAIL' })  $text"
 }
 
-# Everything on your Desktop and the shared Desktop (icons too) goes to Downloads; nothing is overwritten
+# Everything on your own Desktop (icons too) goes to Downloads; nothing is overwritten. Never the shared
+# Public Desktop: it belongs to every user of the PC
 function Invoke-Sweep {
     $to = Get-DownloadsFolder
     $moved = 0; $left = 0
-    $folders = @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('CommonDesktopDirectory')) | Where-Object { $_ } | Select-Object -Unique
+    $folders = @([Environment]::GetFolderPath('Desktop')) | Where-Object { $_ }
     foreach ($folder in $folders) {
         foreach ($item in @(Get-ChildItem -LiteralPath $folder -Force -ErrorAction SilentlyContinue)) {
             if ($item.Name -ieq 'desktop.ini') { continue }
@@ -510,12 +556,25 @@ function Invoke-DiskCleanup([string[]]$Categories) {
     }
 }
 
-# Files not touched for a day, so nothing a running program still uses
+# Files not touched for a day, each judged by its own date, so nothing a running program still uses;
+# then folders left empty (unless new). Links to other folders are never followed.
+function Clear-OldFiles([string]$Dir, [datetime]$Cut) {
+    foreach ($item in @(Get-ChildItem -LiteralPath $Dir -Force -ErrorAction SilentlyContinue)) {
+        if ($item.PSIsContainer) {
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+            Clear-OldFiles $item.FullName $Cut
+            if ($item.LastWriteTime -lt $Cut) {
+                try { [IO.Directory]::Delete($item.FullName, $false) } catch {}   # fails while it still has files
+            }
+        } elseif ($item.LastWriteTime -lt $Cut) {
+            Remove-Item -LiteralPath $item.FullName -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
 function Clear-TempFolders {
     $cut = (Get-Date).AddDays(-1)
     foreach ($dir in @($env:TEMP, (Join-Path $env:SystemRoot 'Temp')) | Select-Object -Unique) {
-        Get-ChildItem -LiteralPath $dir -Force -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -lt $cut } |
-            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+        if ($dir -and (Test-Path -LiteralPath $dir -PathType Container)) { Clear-OldFiles $dir $cut }
     }
 }
 
@@ -535,7 +594,13 @@ function Invoke-Clean([switch]$Deep, [switch]$NoSweep) {
         Say ''
     }
     $sweep = $Settings.Sweep -and -not $NoSweep
-    $total = 3 + [int]$sweep + [int][bool]$Deep
+    # Asked first, so the rest runs unattended; the scheduled clean never empties it
+    $emptyBin = $false
+    if (-not $RunMode) {
+        $emptyBin = Read-Confirm 'Empty the Recycle Bin? Items are deleted for good'
+        Say ''
+    }
+    $total = 2 + [int]$sweep + [int]$emptyBin + [int][bool]$Deep
     $i = 0
     if ($sweep) {
         $i++; $script:Progress = @{ Index = $i; Total = $total }
@@ -545,8 +610,12 @@ function Invoke-Clean([switch]$Deep, [switch]$NoSweep) {
     Invoke-Work 'Disk Cleanup' { Invoke-DiskCleanup $categories }
     $i++; $script:Progress = @{ Index = $i; Total = $total }
     Invoke-Work 'Temp folders' { Clear-TempFolders }
-    $i++; $script:Progress = @{ Index = $i; Total = $total }
-    Invoke-Work 'Recycle Bin' { Clear-RecycleBin -Force -ErrorAction SilentlyContinue }
+    if ($emptyBin) {
+        $i++; $script:Progress = @{ Index = $i; Total = $total }
+        Invoke-Work 'Recycle Bin' { Clear-RecycleBin -Force -ErrorAction SilentlyContinue }
+    } else {
+        Write-LogLine 'Recycle Bin kept'
+    }
     if ($Deep) {
         $i++; $script:Progress = @{ Index = $i; Total = $total }
         [void](Invoke-Step 'Component store' 'dism.exe' @('/Online', '/Cleanup-Image', '/StartComponentCleanup') $LogFile)
