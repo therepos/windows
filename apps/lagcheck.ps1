@@ -13,7 +13,7 @@
 # =============================================================================
 
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/lagcheck.ps1'
-$Version   = '2026.12.18.2'
+$Version   = '2026.12.18.3'
 
 # >>> elevate
 function Test-Admin {
@@ -455,8 +455,8 @@ function Invoke-Collect([string]$Label, [scriptblock]$Body, [hashtable]$Vars, [i
 
 # $Sections: label, scriptblock, label, scriptblock, ...
 # A '[[CHECKS]]' line in the output is replaced by the issues sections add with Add-Flag
-# -Quiet (needs the progress block): one live line while it runs and nothing after it; the script shows its own
-# result from $script:ReportFlags, $script:ReportFindings and $script:ReportSkipped (sections that did not finish)
+# -Quiet (needs the progress block): one live line while it runs and nothing after it; the script then calls
+# Show-ReportResult, which reads $script:ReportFindings and $script:ReportSkipped (sections that did not finish)
 function Write-Report([string]$Path, [string]$Title, [string]$Subject, [string]$Hint, [string]$Privacy,
                       [hashtable]$Vars, [object[]]$Sections, [int]$Timeout = 90, [switch]$Quiet) {
     $script:Out.Clear()
@@ -499,6 +499,40 @@ function Write-Report([string]$Path, [string]$Title, [string]$Subject, [string]$
         else { Say "  [ OK ] No issues flagged" 'Green' }
     }
     Say "  [INFO] $Privacy" 'Yellow'
+}
+
+# Screen result of a quiet report, for a non-technical user: findings grouped by key through $Advice
+# (key -> Rank 1 worst | 2, Say, Do), worst first, details then one Fix each; flags whose key is not in
+# $Advice are notes, only counted. $Many takes the count as {0}; $None is the Green line and Gray lines after it
+function Show-ReportResult([string]$Path, [hashtable]$Advice, [string]$One, [string]$Many, [string[]]$None) {
+    $groups = [ordered]@{}
+    $notes = 0
+    foreach ($f in $script:ReportFindings) {
+        $key, $detail = "$f" -split "`t", 2
+        if (-not $key -or -not $Advice[$key]) { $notes++; continue }
+        if (-not $groups.Contains($key)) { $groups[$key] = New-Object System.Collections.Generic.List[string] }
+        if ($detail -and -not $groups[$key].Contains($detail) -and $groups[$key].Count -lt 3) { $groups[$key].Add($detail) }
+    }
+    $keys = @(foreach ($r in 1, 2) { $groups.Keys | Where-Object { $Advice[$_].Rank -eq $r } })
+    if (-not $keys.Count) {
+        Say "  $($None[0])" 'Green'
+        foreach ($l in @($None | Select-Object -Skip 1)) { Say "  $l" 'Gray' }
+    } else {
+        Say "  $(if ($keys.Count -eq 1) { $One } else { $Many -f $keys.Count })" 'Cyan'
+        $n = 0
+        foreach ($k in $keys) {
+            $n++
+            $a = $Advice[$k]
+            Write-Host ''
+            Say ('  {0}  {1}' -f $n, $a.Say) $(if ($a.Rank -eq 1) { 'Yellow' } else { 'White' })
+            if ($groups[$k].Count) { Say "     $($groups[$k] -join ', ')" 'DarkGray' }
+            Say "     Fix: $($a.Do)" 'Gray'
+        }
+    }
+    Write-Host ''
+    if ($notes) { Say "  $notes smaller note$(if ($notes -ne 1) { 's' }) in the report." 'Gray' }
+    if ($script:ReportSkipped.Count) { Say "  [WARN] $($script:ReportSkipped.Count) check$(if ($script:ReportSkipped.Count -ne 1) { 's' }) did not finish (named in the report)." 'Yellow' }
+    Say "  Report: $Path" 'Green'
 }
 
 # First section of every Windows report
@@ -1386,39 +1420,6 @@ $LagAdvice = @{
     driver   = @{ Rank = 2; Say = 'A hardware driver is misbehaving'; Do = 'Install driver and BIOS updates from the PC maker.' }
 }
 
-# What slows the PC in plain words, worst first, one fix each; everything else stays in the report
-function Show-LagResult([string]$Path) {
-    $groups = [ordered]@{}
-    $notes = 0
-    foreach ($f in $script:ReportFindings) {
-        $key, $detail = "$f" -split "`t", 2
-        if (-not $key -or -not $LagAdvice[$key]) { $notes++; continue }
-        if (-not $groups.Contains($key)) { $groups[$key] = New-Object System.Collections.Generic.List[string] }
-        if ($detail -and -not $groups[$key].Contains($detail) -and $groups[$key].Count -lt 3) { $groups[$key].Add($detail) }
-    }
-    $keys = @(foreach ($r in 1, 2) { $groups.Keys | Where-Object { $LagAdvice[$_].Rank -eq $r } })
-    if (-not $keys.Count) {
-        Say '  Nothing found that slows this PC right now.' 'Green'
-        Say '  Run it again while the PC is lagging.' 'Gray'
-    } else {
-        Say "  $(if ($keys.Count -eq 1) { '1 thing slows' } else { "$($keys.Count) things slow" }) this PC" 'Cyan'
-        $n = 0
-        foreach ($k in $keys) {
-            $n++
-            $a = $LagAdvice[$k]
-            Write-Host ''
-            Say ('  {0}  {1}' -f $n, $a.Say) $(if ($a.Rank -eq 1) { 'Yellow' } else { 'White' })
-            if ($groups[$k].Count) { Say "     $($groups[$k] -join ', ')" 'DarkGray' }
-            Say "     Fix: $($a.Do)" 'Gray'
-        }
-    }
-    Write-Host ''
-    if ($notes) { Say "  $notes smaller note$(if ($notes -ne 1) { 's' }) in the report." 'Gray' }
-    if ($script:ReportSkipped.Count) { Say "  [WARN] $($script:ReportSkipped.Count) check$(if ($script:ReportSkipped.Count -ne 1) { 's' }) did not finish (named in the report)." 'Yellow' }
-    Say "  Report: $Path" 'Green'
-    Say '  Holds the computer and user name, no serials or addresses.' 'Gray'
-}
-
 function Get-LagReport {
     $name = Get-LaptopModelName
     $os = Get-CimInstance Win32_OperatingSystem
@@ -1433,7 +1434,9 @@ function Get-LagReport {
     Say '  Checking: 3-5 minutes, opens a few windows. Leave the PC alone.' 'Gray'
     Write-Host ''
     Write-Report $path 'LAG' "Computer: $env:COMPUTERNAME" '' '' $vars $LagSections 240 -Quiet
-    Show-LagResult $path
+    Show-ReportResult $path $LagAdvice '1 thing slows this PC' '{0} things slow this PC' @(
+        'Nothing found that slows this PC right now.', 'Run it again while the PC is lagging.')
+    Say '  Holds the computer and user name, no serials or addresses.' 'Gray'
 }
 
 # >>> layout
