@@ -33,6 +33,15 @@ $script:MenuRows = New-Object System.Collections.ArrayList
 function Read-MenuKey([string]$Prompt, [string]$Valid, [string]$Default = '') {
     $rows = @($script:MenuRows | Where-Object { $Valid.Contains($_.Key) })
     $script:MenuRows.Clear()
+    # Back and More show < and > instead of their key, so the prompt leaves their keys out: 'Choose 0-5' -> 'Choose 0-4'
+    $navKeys = @($rows | Where-Object { $_.Show -ne $_.Key } | ForEach-Object { $_.Key.ToLower() })
+    if ($navKeys.Count -and $Prompt -match '^Choose (\d)-') {
+        $from = $Matches[1]
+        $ks = @($Valid.ToLower().ToCharArray() | ForEach-Object { "$_" } | Where-Object { $_ -ne $from -and $navKeys -notcontains $_ } | Select-Object -Unique | Sort-Object)
+        $d = @($ks | Where-Object { $_ -match '\d' }); $l = @($ks | Where-Object { $_ -match '[a-z]' })
+        $Prompt = "Choose $from$(if ($d.Count) { "-$($d[-1])" })$(if ($l.Count) { ", a-$($l[-1])" })"
+    }
+    $shown = $Default; foreach ($r in $rows) { if ($r.Key -eq $Default) { $shown = $r.Show } }
     $cur = -1
     for ($i = 0; $i -lt $rows.Count; $i++) { if ($rows[$i].Key -eq $Default) { $cur = $i } }
     # The rows can be redrawn only while none has scrolled: the cursor is above the last line
@@ -41,7 +50,7 @@ function Read-MenuKey([string]$Prompt, [string]$Valid, [string]$Default = '') {
         $y = [Console]::CursorTop
         if ($rows.Count -and $y -lt [Console]::BufferHeight - 1 -and $rows[-1].Top -lt $y) { $top = $y }
     } catch {}
-    Write-Host "  $Prompt$(if ($Default) { " [$Default]" }): " -ForegroundColor White -NoNewline
+    Write-Host "  $Prompt$(if ($Default) { " [$shown]" }): " -ForegroundColor White -NoNewline
     if ($top -ge 0 -and $cur -ge 0 -and -not (Write-MenuPick $rows -1 $cur $Prompt $top)) { $top = -1 }
     while ($true) {
         try {
@@ -63,6 +72,8 @@ function Read-MenuKey([string]$Prompt, [string]$Valid, [string]$Default = '') {
                 $c = $r.Key
             } else {
                 $c = if ($k.Key -eq 'Enter') { $Default } elseif ($k.Key -eq 'Spacebar' -and $cur -ge 0) { $rows[$cur].Key } else { "$($k.KeyChar)" }
+                # The hidden key of Back or More does nothing; only the arrows, Esc, Enter or Space pick them
+                if ($k.Key -notin 'Enter', 'Spacebar' -and $navKeys -contains $c.ToLower()) { continue }
             }
         } catch {
             # No keyboard (input redirected): fall back to a typed line
@@ -85,9 +96,9 @@ function Write-MenuPick($Rows, [int]$Old, [int]$New, [string]$Prompt, [int]$Top)
         foreach ($i in $Old, $New) {
             if ($i -lt 0) { continue }
             [Console]::SetCursorPosition(0, $Rows[$i].Top)
-            Write-MenuRow $Rows[$i].Key $Rows[$i].Text ($i -eq $New)
+            Write-MenuRow $Rows[$i].Show $Rows[$i].Text ($i -eq $New)
         }
-        $text = "  $Prompt [$($Rows[$New].Key)]: "
+        $text = "  $Prompt [$($Rows[$New].Show)]: "
         [Console]::SetCursorPosition(0, $Top)
         Write-Host $text -ForegroundColor White -NoNewline
         [Console]::SetCursorPosition($text.Length, $Top)
@@ -104,10 +115,13 @@ function Write-Banner([string]$Title) {
     Write-Host ''
 }
 # "  [ 1 ] Text   [value]": key as a DarkGray block (Read-MenuKey turns the key Enter picks White),
-# a trailing [value] in DarkGray ([on ...] in Green); Back, More and Exit dimmed
+# a trailing [value] in DarkGray ([on ...] in Green); Back, More and Exit dimmed. Back shows < and More >
+# in place of their key (Left/Esc and Right pick them), unless $script:MenuTyped (typed menus keep the key)
 function Write-Option([string]$Key, [string]$Text) {
-    try { if ($Key -ne '0') { [void]$script:MenuRows.Add([pscustomobject]@{ Key = $Key; Text = $Text; Top = [Console]::CursorTop }) } } catch {}
-    Write-MenuRow $Key $Text $false
+    $show = $Key
+    if (-not $script:MenuTyped) { if ($Text -eq 'Back') { $show = '<' } elseif ($Text -eq 'More') { $show = '>' } }
+    try { if ($Key -ne '0') { [void]$script:MenuRows.Add([pscustomobject]@{ Key = $Key; Show = $show; Text = $Text; Top = [Console]::CursorTop }) } } catch {}
+    Write-MenuRow $show $Text $false
 }
 function Write-MenuRow([string]$Key, [string]$Text, [bool]$On) {
     Write-Host '  ' -NoNewline
