@@ -1,0 +1,60 @@
+{
+ "scripts": [
+  {
+   "name": "addinsetup",
+   "purpose": "Install or remove Office add-ins (.xlam, .ppam, .dotm) from a folder, default Downloads."
+  },
+  {
+   "name": "agentinfo",
+   "purpose": "Measure which monitoring agents on this PC react to file transfers."
+  },
+  {
+   "name": "appupdate",
+   "purpose": "Update all apps with winget weekly (default Sunday 23:45), closing open apps first and reopening them after."
+  },
+  {
+   "name": "cleanup",
+   "purpose": "Clean up Windows: run Disk Cleanup, clear temp files, repair system files."
+  },
+  {
+   "name": "cpreset",
+   "purpose": "Clear the Copilot desktop app's local data so its Recent list matches the web."
+  },
+  {
+   "name": "filemap",
+   "purpose": "List every file in a folder and its subfolders, as a text list or a clickable Excel index, or find files by name."
+  },
+  {
+   "name": "filesend",
+   "purpose": "Send files and folders straight to another Windows PC on the same network, encrypted with a shared code."
+  },
+  {
+   "name": "filesync",
+   "purpose": "Compare two folders by file content, copy what is missing, replace older versions, remove duplicates."
+  },
+  {
+   "name": "lagcheck",
+   "purpose": "Find what makes a Windows PC laggy: samples CPU, memory, kernel pool, disk and processes, times real actions."
+  },
+  {
+   "name": "shortcuts",
+   "purpose": "List every script in this repo and turn its typed shortcut on or off, so no command needs copying again."
+  },
+  {
+   "name": "sysinfo",
+   "purpose": "Write a health report of a Windows laptop or Android phone, or list its monitoring agents."
+  },
+  {
+   "name": "tweaks",
+   "purpose": "Switch small Windows settings on or off (hibernate, network drive cache, second screen) and erase a USB drive."
+  },
+  {
+   "name": "win11setup",
+   "purpose": "Set up a fresh Windows 11 install: remove preinstalled apps and install the usual ones with winget."
+  },
+  {
+   "name": "zipper",
+   "purpose": "Zip files into a password-protected 7z (auto-split over 500 MB) or unzip one, split sets included."
+  }
+ ]
+}

@@ -1,0 +1,159 @@
+# Agent instructions
+
+One-click Windows scripts for a non-technical user, run straight from GitHub `main`, so `main` must
+always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Claude skills: `therepos/skills`.
+
+## Layout
+
+- Root: docs only (`AGENTS.md`, `CLAUDE.md`, `README.md`), plus `apps/`, `scripts/`, `.github/`.
+- `apps/<name>.ps1|.bat|.cmd|.py`: flat, one script per tool, `<name>` one lowercase word; a script's own data
+  file sits beside it as `apps/<name>.json` (lint checks). Work tools (file-share inventory, audit knowledge base)
+  live in a private repo, never here.
+- `scripts/` (repo helpers, never run by users): `sync-blocks.sh` shared blocks, `lint.sh` checks and safe
+  fixes, `docgen-pages.py` the script page (therepos.github.io/windows, built and deployed by CI).
+- Script page: title `Windows Scripts`, one row per script (its file name without the extension, e.g. `filemap`,
+  purpose, icon buttons: copy command for bootstrap scripts, download for every script; hover text `Copy command` /
+  `Download .<ext>`), GitHub icon link in the footer.
+- `apps/index.json`: name and purpose of every bootstrap `.ps1`, written by `docgen-pages.py --index`
+  (`lint.sh --fix` runs it; lint fails when it is stale). `apps/shortcuts.ps1` reads it from `main` to list every
+  script and switch its shortcut on or off, so a new bootstrap script appears there with no other change.
+
+## Scripts
+
+- Prefer `.ps1` (no download, no SmartScreen, no Python); no `.bat` copy of the same tool.
+- Windows PowerShell 5.1 syntax, ASCII only (5.1 misreads other characters in files without a BOM).
+- Every bootstrap script defines `$ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/<name>.ps1'`.
+- Shared blocks: code between `# >>> <name>` and `# <<< <name>` is copied from `scripts/sync-blocks.sh`.
+  Never edit inside the markers; edit the block, then run `scripts/lint.sh --fix`. Shared look and
+  behaviour belongs in a block. Blocks:
+  - `say`: `Say <text> <colour>` (Cyan headings, White options, Gray info, Green done, Yellow warnings, Red errors, DarkGray progress)
+  - `menukey`: the menu look and input: `Write-Banner`, `Write-Option` (key blocks), `Read-MenuKey` (one keypress;
+    Up/Down move the White key; Left or Esc picks `Back` (`<`), Right picks `More` (`>`), where the menu has them), `Read-Footer` (ends a result screen; `-Again '<Action>'` offers the action again), `Read-Confirm` (critical y/N, needs Enter)
+  - `downloads`: `Get-DownloadsFolder`, the real Downloads folder (default output)
+  - `elevate`: `if (-not (Test-Admin)) { Start-Elevated $ScriptUrl; return }`, only when admin is needed.
+    Re-runs the bootstrap, or the local copy when
+    started from a shortcut, in an admin Windows Terminal window (Windows ignores the default-terminal
+    setting for admin windows); classic console when Terminal is missing. Once it opens, the original
+    window closes (only one window at a time); if the admin prompt is refused, it stays with `Cancelled.`
+    The admin window stays open at a PowerShell prompt when the script ends (`-NoExit`).
+  - `layout`: `Set-WindowRight` at top level before the first screen (after the elevate check, never in a
+    hidden or scheduled run) puts the window on the right half of its screen. `Show-FolderLeft <folder>` after it
+    puts File Explorer (the front window, else a new one on `<folder>`) on the left half of that same screen.
+  - `shortcut`: every script with a menu offers Settings > `Shortcut '<name>'  [on/off]`. It saves a local
+    copy in `%LOCALAPPDATA%\<name>` and adds `function <name> { & "$env:LOCALAPPDATA\<name>\<name>.ps1" }`
+    to the all-hosts profile (`$PROFILE.CurrentUserAllHosts`, so ISE, Terminal and pwsh share it; the
+    per-host one is still read and cleaned; `Add-ProfileLine` / `Remove-ProfileLine` keep its encoding); nothing is fetched when it runs, and off/on downloads the latest copy (keeping the old one if the download fails) and says which version it saved. Use `Show-ShortcutSettings '<TITLE>'`
+    when the shortcut is the only setting, else `Test-Shortcut` / `Switch-Shortcut` in the script's Settings.
+    The block works on `$ScriptUrl`: a function that sets a local `$ScriptUrl` points it at another script (as `shortcuts.ps1` does).
+  - `progress`: long steps (installs, downloads, updates) show one live line, `[bar of steps done]  4 of 7   /  1:23`
+    (spinner and time only when the total is unknown; none when `$script:ProgressHidden`). Set `$script:Progress =
+    @{ Index; Total }` per step and wait with `Wait-WithSpinner`, or run a program with `Invoke-Step <label> <exe> <args> <log>`:
+    output goes to the log, then `[ OK ] <label>  m:ss`, or `[FAIL]` with its last lines and the log path.
+  - `agents`: the known monitoring agents and what each kind typically sees, `Get-Inventory`, `Find-Agents`, and the
+    agent report (`Add-Agent*`, `Save-AgentReport` to `$script:AgentOutDir`, default Downloads). Used by `sysinfo`
+    (option Agents) and `agentinfo` (Full test): add a product once, in the block.
+  - `report`: the report engine of `sysinfo` and `lagcheck`: `Write-Report <path> <title> ... <sections>` runs each section
+    (label, scriptblock) in a background runspace loaded from `$RsInit`, time-boxed; `Add-Flag` findings replace `[[CHECKS]]`.
+    `Write-Report ... -Quiet` (needs `progress`) shows one live line and no result; `Show-ReportResult <path> <advice>
+    <one> <many> <none>` then shows the result from `$script:ReportFindings` (`Add-Flag <text> <key> <detail>`) and
+    `$script:ReportSkipped`.
+    Also `ConvertTo-OneWord`, `Get-LaptopModelName`, `Select-OutputFolder`, `$SystemMapSection`. A script adds its own
+    section helpers with `$RsInit += "`n" + @'...'@`.
+- `$Version = 'yyyy.MM.dd'` near the top (`.2` for a second change that day), bumped with every change, shown as a Gray
+  `Version <v>` info line under the main menu banner, so the user can tell which copy runs (lint checks both).
+- Per-tool files (tools, settings, logs, local copy) go in `%LOCALAPPDATA%\<name>`, fetched without admin.
+- The admin prompt can be approved with another account; the admin window then has that account's
+  `%LOCALAPPDATA%`, `$PROFILE` and Downloads. A hand-over between the two windows goes through `%ProgramData%\<name>`
+  (a marker file, deleted after use); elevate only for the options that need admin.
+- Never `Set-Content` a profile (5.1 writes ANSI): use the shortcut block's `Remove-ProfileLine` / `Add-ProfileLine`.
+- Anything that closes apps, deletes or empties (Recycle Bin, temp, old copies) asks first with `Read-Confirm`, and a
+  hidden or scheduled run never closes a windowed app or empties the Recycle Bin. Removable drives have no Recycle Bin.
+- Secrets: never hard-coded; ask once, save DPAPI-encrypted (`ConvertFrom-SecureString`) in `settings.json`.
+- Renaming a tool: on first run, move the old name's scheduled task, shortcut and files, then remove them.
+
+## Menus (see zipper.ps1)
+
+- `Clear-Host`, `Write-Banner '<TOOL NAME IN CAPS>'`, then `Write-Option '1' 'Zip'` per option (short labels; the key is a
+  DarkGray block, a trailing `[value]` DarkGray, `[on]` Green), `Write-Option '0' 'Exit'` last; Exit ends the script and
+  leaves the PowerShell prompt (`break` / `return`, never `[Environment]::Exit`; lint checks).
+  Back, More and Exit labels are dimmed. The key Enter picks (the default) is a White block; Up/Down move it, Space or
+  Enter picks it; Left arrow or Esc picks `Back` and Right arrow `More` (nothing on a menu without them), the same as the menu helper in therepos/proxmox.
+  `Back` and `More` show `<` and `>` in their key block, not a number, and the prompt leaves them out (`Choose 0-4`
+  with Back as a fifth row); their hidden key does nothing. Typed menus (`$script:MenuTyped`, filemap) keep the number. A list continues past `9` with keys `a`, `b`, `c` ...
+  (prompt `Choose 0-9, a-d`); only one too long for one screen (over 20 rows) pages with `More`
+  (next page) and `Back` (previous page), `Page 1 of 2` on the status line, as `choose_long` there.
+- Prompt `Choose 0-N`, one keypress. Never write "press Enter"; defaults show as `[value]` or `(blank = ...)`.
+- One title per screen. Choosing an action clears the screen and shows `Write-Banner '<TOOL> > <Option>'` above
+  its result; the action prints no title of its own. Repeated-use tools
+  then end the result with `Read-Footer` (`1 Menu`, `0 Exit`, Enter is Menu) and redraw the menu with the last choice as default
+  (`Choose 0-N [1]`); navigation (Settings, Back) skips the footer. An action the user repeats (zipper's Zip, Unzip) ends with
+  `Read-Footer -Again '<Action>'` (`1 <Action>`, `2 Menu`, `0 Exit`, Enter runs it again on a fresh screen). One-shot tools
+  run once and end at the prompt, with no pause.
+- Settings is a submenu `<TOOL> > Settings`: `Set <thing>   [current value]`, `<  Back`, `0  Exit`, saved between runs;
+  blank keeps the current value. Each change ends with `Read-Footer`.
+- Critical y/N (replace, delete, Recycle Bin, uninstall) uses `Read-Confirm` (red, typed, needs Enter; blank is no).
+  Other y/n questions stay one keypress.
+- Status and instruction lines are terse: no filler such as "the copy of" or "then Enter" (`Restore paperless 2026-12-01`,
+  `A key opens an item. Space marks several`).
+- A list where several items can be chosen (as Restore in `setup-backup.sh`, therepos/proxmox): rows `name  [on]` (Green)/`[off]`,
+  then `All`, `None`, `Done`, `Back`, with `More` for the next page of a long list. A key opens that one item at once;
+  Space marks the highlighted row (arrows move, Shift+arrows a range); Enter or `Done` goes on with the marked ones.
+  Nothing but a critical y/N needs Enter after a typed answer.
+- Colours (16 console colours, the same in therepos/proxmox): banner Cyan, info Gray, warnings Yellow, errors Red,
+  done Green, rules and dimmed options DarkGray.
+- Output files: `<Kind> <Subject> yyyyMMdd-HHmm`, device model names as one word with dashes; a second file in the
+  same minute gets ` (2)`. Exceptions: zipper archives are `yyyyMMdd-HHmmss` (the transfer-archive name), and
+  filesync keeps folders A and B for the session only (shared PCs).
+- Reports follow `apps/report-pve.sh` in therepos/proxmox: title line, `SYSTEM MAP` (tree) and `HEALTH SUMMARY`
+  (`!!` per issue) first, then `========== SECTION ==========` with `---- sub ----`, `END OF REPORT` last. Each section
+  runs time-boxed and tolerant and filters noise (defaults, duplicates, repeats).
+  Findings made while sections run go through `Add-Flag` and replace the `[[CHECKS]]` line in `HEALTH SUMMARY`.
+- A report for a non-technical user (`lagcheck`, `sysinfo` laptop and phone) keeps the technical detail in the file: the
+  screen shows one live line while it runs, then only what was found in plain words, worst first, one `Fix:` each
+  (`N things slow this PC`, `N things need attention on this laptop`, or one Green line when nothing was found), the
+  count of smaller notes, and the report path. Each finding's wording lives in one table per script (`$LagAdvice`,
+  `$HealthAdvice`: key, rank, `Say`, `Do`); a flag without a key is a note for the report only.
+
+## Headers
+
+- `.ps1` line 1 the bootstrap `# irm "https://github.com/therepos/windows/raw/main/apps/<name>.ps1?$(Get-Random)" | iex`
+  (`?$(Get-Random)` gets the latest version right after a merge, past GitHub's cache), or `# pwsh -File .\<name>.ps1`
+  for scripts run locally. `.bat`/`.cmd`: `@echo off`, `::` comments, CRLF. `.py`: `#!/usr/bin/env python3`.
+- Line 2 `# Purpose:` (`:: Purpose:`), then a fence; optional `# Usage:`, `# Output:`, `# Note:` closed by a fence.
+- `# Usage:` lists commands or menu options only, one line each, descriptions in one column. Explanations
+  live here, not in headers. Code comments only where the reason is not obvious, one line each.
+- Concise standard terms (bootstrap, shared block, lint, fence).
+- Refinement: when the owner corrects a name, wording or format, apply it everywhere in the same PR, record
+  the rule here, and add a lint check when it can be checked mechanically.
+
+## PowerShell pitfalls
+
+- `"$var?"` reads a variable named `var?`: write `"${var}?..."`.
+- `Split-Path -LiteralPath <p> -Parent` (or `-Leaf`) fails in 5.1 (ambiguous parameter set): use `[IO.Path]::GetDirectoryName` / `GetFileName`.
+- A function or an `if` returning a one-item array returns a plain string, so `[0]` is its first letter: wrap the call
+  (or the whole `if`) in `@()`.
+- An `Add-Type` type stays loaded for the whole session (a shortcut runs in the same one): give it a new name
+  whenever its members change (`WinLayout.Api3`).
+- `IsWindowVisible` is true for windows on another virtual desktop: also check DWM cloaking.
+- `.BaseObject` on a hashtable reads a key; use `-is [hashtable]` / a cast for runspace results.
+- Running a program (`taskkill.exe`, `winget.exe`) hides `Write-Progress` until the next call; draw progress
+  as text lines instead.
+- In Windows Terminal, `GetConsoleWindow()` returns a hidden window that reports visible; the real window
+  is its owner (`GetAncestor(..., GA_ROOTOWNER)`).
+- `Start-Process -Verb RunAs` cannot pass `;` or nested quotes through `wt.exe`: use `-EncodedCommand`.
+- Never close Windows services (session 0) or relaunch helper processes; their own installer or app does.
+- `[Console]::ReadKey` fails in PowerShell ISE: a script meant to be pasted into ISE (filemap) keeps typed menu answers.
+
+## Before pushing
+
+- `scripts/lint.sh --fix --changed origin/main` must pass (needs `pwsh`, `shellcheck`). `--fix` repairs the
+  bootstrap, shared blocks and CRLF; fix the rest by hand. Block or lint changes re-check every script.
+- CI lints every PR and push (all scripts weekly) and pushes safe fixes to the PR branch, never to `main`.
+- Work on a branch and open a PR (`gh api repos/<owner>/<repo>/pulls`; GraphQL `gh pr` commands are blocked here);
+  merge it yourself, without asking, as soon as lint is green. Run negative tests on a temp copy, never via `git checkout` (it drops uncommitted edits), and check each edit landed
+  (`git diff`) before reporting it.
+- Scripts cannot be run here: say so and list what to test on Windows.
+- Check quoting (`ConvertTo-Arg` for 7-Zip; `Invoke-Step` arguments with spaces need their own quotes), `-LiteralPath` for user paths, menus via `[Console]::ReadKey`,
+  other prompts via `Read-Host`, and that `Test-Path` on user text cannot print an error.
+- The repo is public. Never commit tokens, passwords, LAN IPs, serial numbers, MAC addresses, internal server or share
+  names (lint flags UNC paths other than `\\server\share`) or employer and client names; no AI model names in commits, comments or docs.
