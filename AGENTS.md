@@ -5,7 +5,10 @@ always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Cla
 
 ## Layout
 
-- Root: docs only (`AGENTS.md`, `CLAUDE.md`, `README.md`), plus `apps/`, `scripts/`, `.github/`.
+- Root: docs only (`AGENTS.md`, `CLAUDE.md`, `README.md`), plus `apps/`, `references/`, `scripts/`, `.github/`.
+- `references/<name>.html`: standalone explainers (not scripts), copied as-is into the pages site by
+  `docgen-pages.py` and linked from `README.md` under References; light/dark via `prefers-color-scheme`, ASCII
+  (HTML entities, not raw non-ASCII). Served at `therepos.github.io/windows/references/<name>.html`.
 - `apps/<name>.ps1|.bat|.cmd|.py`: flat, one script per tool, `<name>` one lowercase word; a script's own data
   file sits beside it as `apps/<name>.json` (lint checks). Work tools (file-share inventory, audit knowledge base)
   live in a private repo, never here.
