@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detection Layers</title>
+<style>
+  :root{
+    --bg:#f6f6f4; --panel:#ffffff; --panel2:#f0f0ee; --ink:#1f1f1e; --muted:#6b6a66;
+    --line:#e2e1dc; --chipbg:#f0f0ee;
+    --cyan:#0969da; --green:#1a7f37; --amber:#9a6700; --red:#cf222e;
+    --cyan-bg:rgba(9,105,218,.10); --green-bg:rgba(26,127,55,.12);
+    --amber-bg:rgba(154,103,0,.14); --red-bg:rgba(207,34,46,.12);
+  }
+  @media (prefers-color-scheme:dark){
+    :root{
+      --bg:#1c1c1b; --panel:#262624; --panel2:#2f2f2d; --ink:#ecebe6; --muted:#a3a29c;
+      --line:#3a3a37; --chipbg:#1c1c1b;
+      --cyan:#4cc2ff; --green:#46d08a; --amber:#f2c14e; --red:#ff6b6b;
+      --cyan-bg:rgba(76,194,255,.12); --green-bg:rgba(70,208,138,.14);
+      --amber-bg:rgba(242,193,78,.16); --red-bg:rgba(255,107,107,.15);
+    }
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;padding:28px}
+  h1{font-size:22px;margin:0 0 4px;font-weight:600}
+  h2{font-size:13px;letter-spacing:.05em;text-transform:uppercase;color:var(--muted);margin:30px 0 12px;font-weight:600}
+  .sub{color:var(--muted);margin:0 0 8px}
+  .wrap{max-width:960px;margin:0 auto}
+
+  .diagram{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:22px}
+  .laptop{border:2px solid var(--cyan);border-radius:12px;overflow:hidden}
+  .band{background:var(--cyan-bg);padding:8px 14px;font-weight:600;color:var(--cyan);
+    display:flex;align-items:center;gap:8px;border-bottom:1px dashed var(--line);flex-wrap:wrap}
+  .band small{color:var(--muted);font-weight:400}
+  .inside{padding:14px;display:flex;gap:12px;flex-wrap:wrap}
+  .inner{background:var(--panel2);border:1px solid var(--line);border-radius:9px;padding:10px 12px;flex:1;min-width:160px}
+  .inner b{display:block;margin-bottom:2px}
+  .inner span{color:var(--muted);font-size:13px}
+
+  .paths{display:flex;gap:16px;margin-top:18px;flex-wrap:wrap}
+  .path{flex:1;min-width:250px;background:var(--panel2);border:1px solid var(--line);border-radius:11px;padding:14px}
+  .path h3{margin:0 0 6px;font-size:14px}
+  .arrow{color:var(--muted);font-size:13px;margin:6px 0}
+  .dest{background:var(--chipbg);border:1px dashed var(--line);border-radius:8px;padding:7px 10px;font-size:13px;color:var(--muted)}
+  .seen{margin-top:10px;font-size:13px}
+  .seen div{margin:3px 0}
+  .eye{color:var(--cyan)} .blind{color:var(--green)} .block{color:var(--red)}
+
+  .layers{display:flex;gap:14px;flex-wrap:wrap;margin-top:6px}
+  .layer{flex:1;min-width:280px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
+  .layer.endpoint{border-left:4px solid var(--cyan)}
+  .layer.network{border-left:4px solid var(--amber)}
+  .layer h3{margin:0 0 2px;font-size:16px}
+  .layer .tag{font-size:12px;color:var(--muted)}
+  .layer ul{margin:10px 0 0;padding-left:18px}
+  .layer li{margin:4px 0}
+  .layer li.no{color:var(--muted)}
+
+  table{width:100%;border-collapse:collapse;margin-top:6px;font-size:13.5px}
+  th,td{text-align:left;padding:10px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{color:var(--muted);font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.03em}
+  td.sc{font-weight:600}
+  .badge{display:inline-block;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap}
+  .b-seen{background:var(--cyan-bg);color:var(--cyan)}
+  .b-blind{background:var(--green-bg);color:var(--green)}
+  .b-ok{background:var(--green-bg);color:var(--green)}
+  .b-log{background:var(--amber-bg);color:var(--amber)}
+  .b-flag{background:var(--red-bg);color:var(--red)}
+  .note{color:var(--muted);font-size:12.5px;margin-top:4px}
+
+  .key{background:var(--cyan-bg);border:1px solid var(--cyan);border-radius:12px;padding:16px 18px;margin-top:26px}
+  .key b{color:var(--cyan)}
+  footer{margin-top:30px;padding-top:14px;border-top:1px solid var(--line);display:flex;
+    justify-content:space-between;gap:12px;flex-wrap:wrap;color:var(--muted);font-size:13px}
+  footer a{color:var(--muted);text-decoration:none}
+  footer a:hover{color:var(--ink)}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <h1>Detection layers: where a file transfer can be seen</h1>
+  <p class="sub">On a managed (work) laptop, two separate things watch what you do. Changing the <b>network</b> only
+  affects one of them. This is a reference for understanding why some transfers are quiet and others get flagged.</p>
+
+  <!-- DIAGRAM -->
+  <div class="diagram">
+    <div class="laptop">
+      <div class="band">
+        &#128187; THE MANAGED LAPTOP
+        <small>&nbsp;&mdash; the endpoint agent lives in here and sees everything on the device, on any network</small>
+      </div>
+      <div class="inside">
+        <div class="inner"><b>Your files</b><span>documents, workpapers</span></div>
+        <div class="inner"><b>The app you run</b><span>LocalSend / filesend / python / cloudflared</span></div>
+        <div class="inner" style="border-color:var(--cyan)">
+          <b style="color:var(--cyan)">&#128065; Endpoint agents</b>
+          <span>EDR + endpoint DLP + antivirus &mdash; watch processes, file reads, content, sockets</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="paths">
+      <div class="path">
+        <h3>&#128246; Local path &mdash; LAN, hotspot</h3>
+        <div class="arrow">laptop &rarr; nearby device on the same Wi-Fi / your hotspot</div>
+        <div class="dest">Never crosses the corporate network</div>
+        <div class="seen">
+          <div><span class="eye">&#128065; Endpoint:</span> sees it (process + files)</div>
+          <div><span class="blind">&#10007; Network layer:</span> blind &mdash; traffic stays local</div>
+        </div>
+      </div>
+
+      <div class="path">
+        <h3>&#127758; Internet path &mdash; upload, tunnel</h3>
+        <div class="arrow">laptop &rarr; <b style="color:var(--amber)">corporate network layer</b> &rarr; internet</div>
+        <div class="dest" style="border-color:var(--amber);color:var(--amber)">&#128272; Proxy / firewall / network DLP / IDS sit here</div>
+        <div class="seen">
+          <div><span class="eye">&#128065; Endpoint:</span> sees it</div>
+          <div><span class="block">&#128270; Network layer:</span> sees destination; may inspect, log or block</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- LAYERS -->
+  <h2>The two layers, and what each can see</h2>
+  <div class="layers">
+    <div class="layer endpoint">
+      <h3>&#128065; Endpoint layer</h3>
+      <div class="tag">On the laptop &mdash; always in the path, whatever network you use</div>
+      <ul>
+        <li>Which process ran (python, LocalSend, cloudflared)</li>
+        <li>Files read or copied &mdash; and their <b>content</b> (endpoint DLP)</li>
+        <li>A program opening a <b>listening socket</b> (a file server)</li>
+        <li>USB, printing, and enabling Mobile Hotspot</li>
+        <li class="no">Cannot be escaped by switching Wi-Fi, hotspot or a tunnel</li>
+      </ul>
+    </div>
+    <div class="layer network">
+      <h3>&#128272; Network layer</h3>
+      <div class="tag">On the corporate network path &mdash; only sees traffic that crosses it</div>
+      <ul>
+        <li>Destination domains / IPs and ports</li>
+        <li>Content, if not encrypted (or via SSL interception)</li>
+        <li>Blocks known tunnel domains, outbound file-sharing, odd ports</li>
+        <li class="no">Blind to anything that stays on the LAN</li>
+        <li class="no">Blind to anything off the corporate network (your hotspot)</li>
+      </ul>
+    </div>
+  </div>
+
+  <!-- SCENARIOS -->
+  <h2>What each thing you might do looks like</h2>
+  <table>
+    <thead><tr><th>What you do</th><th>Endpoint layer</th><th>Network layer</th><th>Likely outcome</th></tr></thead>
+    <tbody>
+      <tr>
+        <td class="sc">LocalSend / filesend<br><span class="note">home Wi-Fi, two personal PCs</span></td>
+        <td><span class="badge b-seen">sees it (quiet)</span><div class="note">signed app, normal behaviour</div></td>
+        <td><span class="badge b-blind">blind</span><div class="note">never leaves the LAN</div></td>
+        <td><span class="badge b-ok">clean</span><div class="note">personal device: nothing watching anyway</div></td>
+      </tr>
+      <tr>
+        <td class="sc">LocalSend over the work laptop&rsquo;s Mobile Hotspot</td>
+        <td><span class="badge b-seen">sees it + hotspot on</span><div class="note">enabling hotspot is its own event</div></td>
+        <td><span class="badge b-blind">blind</span></td>
+        <td><span class="badge b-log">visible on endpoint</span><div class="note">hotspot often policy-restricted</div></td>
+      </tr>
+      <tr>
+        <td class="sc">python -m http.server<br><span class="note">the article&rsquo;s method 1 &amp; 2</span></td>
+        <td><span class="badge b-seen">sees it (louder)</span><div class="note">interpreter as a server = LotL pattern</div></td>
+        <td><span class="badge b-blind">blind</span></td>
+        <td><span class="badge b-log">higher endpoint flag risk</span><div class="note">same network picture, noisier than a signed app</div></td>
+      </tr>
+      <tr>
+        <td class="sc">Cloudflare tunnel (cloudflared)<br><span class="note">the article&rsquo;s method 3</span></td>
+        <td><span class="badge b-flag">flagged tool</span><div class="note">EDR flags cloudflared by name</div></td>
+        <td><span class="badge b-flag">often blocked</span><div class="note">tunnel domains = &ldquo;proxy avoidance&rdquo;</div></td>
+        <td><span class="badge b-flag">high risk / blocked</span><div class="note">external exfil &mdash; the serious one</div></td>
+      </tr>
+      <tr>
+        <td class="sc">Browser upload to a random cloud, or USB</td>
+        <td><span class="badge b-flag">watched channel</span></td>
+        <td><span class="badge b-flag">watched channel</span></td>
+        <td><span class="badge b-flag">flagged / blocked</span><div class="note">exactly what DLP is tuned for</div></td>
+      </tr>
+      <tr>
+        <td class="sc">Sanctioned: OneDrive sync, Teams, client portal</td>
+        <td><span class="badge b-seen">sees it, allowed</span></td>
+        <td><span class="badge b-seen">sees it, inspected, allowed</span></td>
+        <td><span class="badge b-ok">clean</span><div class="note">the expected channel for work data</div></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <div class="key">
+    <b>The one idea:</b> routing around the <b>network</b> layer (hotspot, LAN, tunnel) never routes around the
+    <b>endpoint</b> layer. On a managed laptop the endpoint agent is always in the path &mdash; so &ldquo;outside network
+    inspection&rdquo; is not &ldquo;outside monitoring.&rdquo; That is why LocalSend (a signed app) is quieter than a python
+    server, why a tunnel is the riskiest option, and why all of this is only truly invisible on your <b>personal</b> machines.
+  </div>
+
+  <footer>
+    <span>Illustrative model &mdash; whether a layer <i>logs</i> or <i>alerts</i> depends on its configuration, which isn&rsquo;t visible from the device.</span>
+    <a href="https://github.com/therepos/windows">GitHub: therepos/windows</a>
+  </footer>
+</div>
+</body>
+</html>

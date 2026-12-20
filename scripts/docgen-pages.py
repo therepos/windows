@@ -157,6 +157,9 @@ def generate_html():
                 .replace('{repo}', REPO_URL))
     with open(OUTPUT_HTML, 'w') as out:
         out.write(page)
+    # Reference pages (linked from README) ship as-is alongside the script page
+    if os.path.isdir('references'):
+        shutil.copytree('references', os.path.join(OUT_DIR, 'references'), dirs_exist_ok=True)
 
 # Bootstrap scripts (name, purpose): the ones a shortcut can run
 def index_text():
