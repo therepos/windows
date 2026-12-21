@@ -19,7 +19,7 @@
 # =============================================================================
 
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/appupdate.ps1'
-$Version   = '2026.12.19.3'
+$Version   = '2026.12.21'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'appupdate'
 $LocalCopy = Join-Path $ToolDir 'appupdate.ps1'
 $LogFile   = Join-Path $ToolDir 'update.log'
@@ -84,9 +84,9 @@ if (-not $IsAdmin -and -not $RunMode) { Start-Elevated $ScriptUrl; return }
 
 function Say($msg, $color = 'Gray') { if (-not $RunMode) { Write-Host $msg -ForegroundColor $color } }
 
-# Shown in the window (when there is one) and appended to update.log
-function Log($msg, $color = 'Gray') {
-    Say "  $msg" $color
+# Shown in the window (when there is one) and appended to update.log; -FileOnly: the log only
+function Log($msg, $color = 'Gray', [switch]$FileOnly) {
+    if (-not $FileOnly) { Say "  $msg" $color }
     try {
         if (-not (Test-Path -LiteralPath $ToolDir)) { New-Item -ItemType Directory -Path $ToolDir -Force | Out-Null }
         Add-Content -LiteralPath $LogFile -Value ('{0}  {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $msg)
@@ -644,7 +644,7 @@ function Invoke-WinGetUpdate($params) {
 # Returns 'ok', 'failed' or 'skipped'. $CanCloseWindows: Update now asked and the user agreed
 function Update-OnePackage($pkg, $protect, $dirs, [bool]$CanCloseWindows) {
     $to = @($pkg.AvailableVersions)[0]
-    Log "$($pkg.Name)  $($pkg.InstalledVersion) -> $to" 'White'
+    Log "$($pkg.Name)  $($pkg.InstalledVersion) -> $to" 'Gray'
     $reopen = @()
     try {
         for ($try = 1; $try -le 3; $try++) {
@@ -756,7 +756,8 @@ function Invoke-Update {
             $lines = @(Get-Content -LiteralPath $LogFile)
             if ($lines.Count -gt 5000) { $lines[-3000..-1] | Set-Content -LiteralPath $LogFile }
         }
-        Log "==== Update started ($(if ($RunMode) { 'weekly task' } else { 'manual' })) ====" 'Cyan'
+        # The banner is the only title on screen: the start and end markers go to the log only
+        Log "==== Update started ($(if ($RunMode) { 'weekly task' } else { 'manual' })) ====" -FileOnly
         if (-not (Wait-Network)) { Log 'No internet. Nothing updated.' 'Red'; Save-Last 'no internet'; return }
         Initialize-WinGet
         $script:RebootNeeded = $false
@@ -779,7 +780,7 @@ function Invoke-Update {
             }
             if ($open.Count) {
                 Say '  Open apps to close and reopen:' 'Yellow'
-                foreach ($o in $open) { Say "    $($o.Name)  ($($o.Procs))" 'White' }
+                foreach ($o in $open) { Say "    $($o.Name)  ($($o.Procs))" 'Gray' }
                 if (Read-Confirm 'Close them to update? Save your work first') {
                     foreach ($o in $open) { $closeOk[$o.Id] = $true }
                 } else {
@@ -798,7 +799,9 @@ function Invoke-Update {
         $script:Progress = $null
         $summary = if ($pkgs.Count) { "$($n.ok) updated, $($n.failed) failed, $($n.skipped) skipped" } else { 'all up to date' }
         if ($script:RebootNeeded) { $summary += ', restart needed' }
-        Log "==== Done: $summary ====" $(if ($n.failed) { 'Red' } else { 'Green' })
+        Log "==== Done: $summary ====" -FileOnly
+        Say ''
+        Say "  Done: $summary" $(if ($n.failed) { 'Red' } else { 'Green' })
         Save-Last $summary
     } catch {
         Log "Error: $($_.Exception.Message)" 'Red'
@@ -1019,7 +1022,7 @@ function Show-Settings {
         Write-Option '4' 'Back'
         Write-Option '0' 'Exit'
         Write-Host ''
-        $k = Read-MenuKey 'Choose 0-4' '01234'
+        $k = Read-MenuKey 'Choose 0-3' '01234'
         if ($k -eq '4') { return 'back' }
         if ($k -eq '0') { return 'quit' }
         Clear-Host
@@ -1027,7 +1030,7 @@ function Show-Settings {
         switch ($k) {
             '1' {
                 $in = "$(Read-Host "  Day, e.g. Sun or Sunday [$RunDay]")".Trim()
-                if (-not $in) { break }
+                if (-not $in) { Say '  Day unchanged.' 'Gray'; break }
                 $match = @($Days | Where-Object { $in.Length -ge 2 -and $_.StartsWith($in, 'OrdinalIgnoreCase') })
                 if ($match.Count -ne 1) { Say "  Not a day: $in" 'Red'; break }
                 $script:RunDay = $match[0]
@@ -1035,7 +1038,7 @@ function Show-Settings {
             }
             '2' {
                 $in = "$(Read-Host "  Time, 24-hour HH:mm [$RunAt]")".Trim()
-                if (-not $in) { break }
+                if (-not $in) { Say '  Time unchanged.' 'Gray'; break }
                 if ($in -notmatch '^([01]?\d|2[0-3]):([0-5]\d)$') { Say "  Not a time: $in (e.g. 23:45)" 'Red'; break }
                 $script:RunAt = '{0:00}:{1}' -f [int]$Matches[1], $Matches[2]
                 Save-Schedule
@@ -1244,7 +1247,9 @@ Move-FromOldName
 $last = ''
 $labels = @{ '1' = 'Weekly update'; '2' = 'Update now'; '3' = 'Open log' }
 while ($true) {
-    $lastRun = if (Test-Path -LiteralPath $LastFile) { (Get-Content -LiteralPath $LastFile -TotalCount 1) } else { 'never' }
+    # last.txt is 'yyyy-MM-dd HH:mm, <summary>': the menu shows the time only, the log has the rest
+    $lastRun = 'never'
+    if (Test-Path -LiteralPath $LastFile) { $l = "$(Get-Content -LiteralPath $LastFile -TotalCount 1)".Split(',')[0].Trim(); if ($l) { $lastRun = $l } }
     Write-Banner 'APP UPDATE'
     Say "  Version $Version" 'Gray'
     Write-Host ''

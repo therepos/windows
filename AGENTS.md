@@ -87,7 +87,8 @@ always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Cla
   (next page) and `Back` (previous page), `Page 1 of 2` on the status line, as `choose_long` there.
 - Prompt `Choose 0-N`, one keypress. Never write "press Enter"; defaults show as `[value]` or `(blank = ...)`.
 - One title per screen. Choosing an action clears the screen and shows `Write-Banner '<TOOL> > <Option>'` above
-  its result; the action prints no title of its own. Repeated-use tools
+  its result; the action prints no title of its own. Log markers (`==== Update started ====`) go to the log file only;
+  a menu value such as `[last: 2026-12-21 23:45]` shows the date and time only, counts stay in the log. Repeated-use tools
   then end the result with `Read-Footer` (`1 Menu`, `0 Exit`, Enter is Menu) and redraw the menu with the last choice as default
   (`Choose 0-N [1]`); navigation (Settings, Back) skips the footer. An action the user repeats (zipper's Zip, Unzip) ends with
   `Read-Footer -Again '<Action>'` (`1 <Action>`, `2 Menu`, `0 Exit`, Enter runs it again on a fresh screen). One-shot tools
