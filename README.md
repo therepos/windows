@@ -16,7 +16,7 @@ windows
 │   └── win11setup.json
 ├── references
 └── scripts
-    ├── sync-blocks.sh
+    ├── sync-codes.sh
     ├── lint.sh
     └── docgen-pages.py
 ```
@@ -27,14 +27,14 @@ windows
   - **index.json** - the script list that `shortcuts` reads. Made by docgen-pages.py, so don't edit it.
   - **win11setup.json** - an optional preset for WinUtil, not used by `win11setup`.
 - **references** - explainers shown on the script page's site.
-- **sync-blocks.sh** - script with the block `# >>> name` and `# <<< name` gets the same code.
+- **sync-codes.sh** - script with the block `# >>> name` and `# <<< name` gets the same code.
 - **lint.sh** - checks every script against `AGENTS.md` and fixes what is safe to fix.
 - **docgen-pages.py** - builds the script page and `index.json` from the top lines of each script.
 
 ## Shared
 
 ```
-sync-blocks.sh
+sync-codes.sh
 ├── say
 ├── menukey
 ├── downloads

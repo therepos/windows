@@ -15,7 +15,7 @@ always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Cla
 - `apps/<name>.ps1|.bat|.cmd|.py`: flat, one script per tool, `<name>` one lowercase word; a script's own data
   file sits beside it as `apps/<name>.json` (lint checks). Work tools (file-share inventory, audit knowledge base)
   live in a private repo, never here.
-- `scripts/` (repo helpers, never run by users): `sync-blocks.sh` shared blocks, `lint.sh` checks and safe
+- `scripts/` (repo helpers, never run by users): `sync-codes.sh` shared blocks, `lint.sh` checks and safe
   fixes, `docgen-pages.py` the script page (therepos.github.io/windows, built and deployed by CI).
 - Script page: title `Windows Scripts`, one row per script (its file name without the extension, e.g. `filemap`,
   purpose, icon buttons: copy command for bootstrap scripts, download for every script; hover text `Copy command` /
@@ -29,7 +29,7 @@ always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Cla
 - Prefer `.ps1` (no download, no SmartScreen, no Python); no `.bat` copy of the same tool.
 - Windows PowerShell 5.1 syntax, ASCII only (5.1 misreads other characters in files without a BOM).
 - Every bootstrap script defines `$ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/<name>.ps1'`.
-- Shared blocks: code between `# >>> <name>` and `# <<< <name>` is copied from `scripts/sync-blocks.sh`.
+- Shared blocks: code between `# >>> <name>` and `# <<< <name>` is copied from `scripts/sync-codes.sh`.
   Never edit inside the markers; edit the block, then run `scripts/lint.sh --fix`. Shared look and
   behaviour belongs in a block. Blocks:
   - `say`: `Say <text> <colour>` (Cyan headings, White options, Gray info, Green done, Yellow warnings, Red errors, DarkGray progress)

@@ -23,7 +23,7 @@ while (( $# )); do
 done
 
 # Files that change the rules for every script: when one changes, check everything.
-FULL_CHECK_TRIGGERS=(scripts/sync-blocks.sh scripts/lint.sh .github/workflows/ci-lint.yml)
+FULL_CHECK_TRIGGERS=(scripts/sync-codes.sh scripts/lint.sh .github/workflows/ci-lint.yml)
 
 shopt -s nullglob
 ALL=(apps/*.ps1 apps/*.bat apps/*.cmd apps/*.py scripts/*.sh scripts/*.py)
@@ -77,7 +77,7 @@ if (( FIX )); then
                 fi ;;
         esac
     done
-    scripts/sync-blocks.sh | sed -n 's/^updated: /[FIX ] shared blocks: /p'
+    scripts/sync-codes.sh | sed -n 's/^updated: /[FIX ] shared blocks: /p'
     python3 scripts/docgen-pages.py --index | sed -n 's/^updated: /[FIX ] script list: /p'
 fi
 
@@ -136,7 +136,7 @@ for f in "${FILES[@]}"; do
         grep -Eq "^\\\$Version +=  *'[0-9]{4}\.[0-9]{2}\.[0-9]{2}(\.[0-9]+)?'" "$f" || bad "$f" "needs \$Version = 'yyyy.MM.dd' near the top"
         grep -q 'Version \$Version' <<<"$(own "$f")" || bad "$f" "shows no 'Version <v>' line under the main menu banner"
     fi
-    # Shared-block markers: each >>> has its <<< (an open marker makes sync-blocks.sh drop the rest of the file)
+    # Shared-block markers: each >>> has its <<< (an open marker makes sync-codes.sh drop the rest of the file)
     m="$(tr -d '\r' < "$f" | sed -nE 's/^# (>>>|<<<) ([a-z]+)$/\1 \2/p')"
     awk '$1==">>>" { if (open != "") bad=1; open=$2; next } $1=="<<<" { if (open != $2) bad=1; open="" } END { exit (bad || open != "") }' <<<"$m" \
         || bad "$f" "shared-block markers are not balanced (# >>> name ... # <<< name)"
@@ -205,7 +205,7 @@ done
 while IFS= read -r msg; do bad "${msg%%:*}" "${msg#*: }"; done < <(python3 scripts/docgen-pages.py --check)
 
 # --- Shared-block copies match the source (all scripts; fast) ----------------
-scripts/sync-blocks.sh --check >/dev/null || bad "scripts/sync-blocks.sh" "shared blocks out of sync (scripts/lint.sh --fix)"
+scripts/sync-codes.sh --check >/dev/null || bad "scripts/sync-codes.sh" "shared blocks out of sync (scripts/lint.sh --fix)"
 
 if (( errors )); then
     echo "$errors problem(s)."
