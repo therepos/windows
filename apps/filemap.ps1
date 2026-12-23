@@ -1,15 +1,19 @@
 # irm "https://github.com/therepos/windows/raw/main/apps/filemap.ps1?$(Get-Random)" | iex
-# Purpose: List every file in a folder and its subfolders, as a text list or a clickable Excel index, or find files by name
+# Purpose: List every file in a folder and its subfolders, as a text list or a clickable Excel index, find files by name, or copy files into a new folder layout from a plan
 # =============================================================================
 # Usage:
 #   1 = List      every file (path, size, modified), one per line -> filemap <PC> yyyyMMdd-HHmm.txt (a second run that minute adds (2))
+#                 optional fingerprint column (SHA-256): the same fingerprint means the same content
 #   2 = Index     every file with clickable file and folder links -> filemap <PC> yyyyMMdd-HHmm.csv
 #   3 = Find      files whose name has a keyword, per top folder, with file, folder and SharePoint links -> filemap-find <PC> yyyyMMdd-HHmm.csv
-#   4 = Settings  Find keywords and file types, and the 'filemap' shortcut (local copy in %LOCALAPPDATA%\filemap)
+#   4 = Arrange   copy files into a new folder layout from a plan (CSV: From, To, optional Hash) -> filemap-arrange <PC> yyyyMMdd-HHmm.csv
+#   5 = Settings  Find keywords and file types, and the 'filemap' shortcut (local copy in %LOCALAPPDATA%\filemap)
 #   0 = Exit
 #
 # Note:
-#   Output: Downloads. Read-only, no admin. Hidden and system files included; unreadable folders listed last
+#   Output: Downloads. Read-only, no admin (Arrange only adds copies). Hidden and system files included; unreadable folders listed last
+#   Fingerprints read every file, so cloud-only files (OneDrive, SharePoint) are downloaded first
+#   Arrange checks the whole plan before copying and stops on any problem; it never replaces, moves or deletes a file
 #   Find lists a top folder with no matching file as "Not found" (hidden system folders such as $RECYCLE.BIN left out);
 #   keywords and file types are kept in Settings
 #   Index writes mapped drives as \\server\share so links work for others; over ~1M files it splits (-a, -b, ...)
@@ -18,7 +22,7 @@
 #   No PowerShell: chcp 65001, then dir "C:\Folder" /s /b /a-d > "%USERPROFILE%\Downloads\filelist.txt"
 # =============================================================================
 
-$Version   = '2026.12.19.3'
+$Version   = '2026.12.24'
 # Menus here are typed (PowerShell ISE has no keypress), so Back and More keep their keys
 $script:MenuTyped = $true
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/filemap.ps1'
@@ -467,6 +471,18 @@ function New-Writer([string]$path) {
     New-Object IO.StreamWriter($path, $false, (New-Object Text.UTF8Encoding($true)))
 }
 
+# SHA-256 of a file as hex; $NoHash when it cannot be read (in use, no access, offline)
+$NoHash = '[unreadable]'
+function Get-HashText([string]$path) {
+    try {
+        $s = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+        try {
+            $sha = [Security.Cryptography.SHA256]::Create()
+            try { return ([BitConverter]::ToString($sha.ComputeHash($s)) -replace '-', '') } finally { $sha.Dispose() }
+        } finally { $s.Close() }
+    } catch { return $NoHash }
+}
+
 # =====================================================================
 #  OPTION 1 - TEXT LIST
 # =====================================================================
@@ -474,13 +490,20 @@ function New-FileList {
     $lines = New-Object System.Collections.Generic.List[string]
     $bytes = [long]0
     $empty = 0
+    $unread = 0
     Get-AllFiles $WalkRoot | ForEach-Object {
         $rel = Get-Relative $_.FullName
         if ($_ -is [IO.DirectoryInfo]) {
             $lines.Add("$rel\`t[empty folder]`t")
             $empty++
         } else {
-            $lines.Add("$rel`t$($_.Length)`t$($_.LastWriteTime.ToString('yyyy-MM-dd HH:mm'))")
+            $line = "$rel`t$($_.Length)`t$($_.LastWriteTime.ToString('yyyy-MM-dd HH:mm'))"
+            if ($WithHash) {
+                $h = Get-HashText $_.FullName
+                if ($h -eq $NoHash) { $unread++ }
+                $line += "`t$h"
+            }
+            $lines.Add($line)
             $bytes += $_.Length
         }
         Show-Progress $lines.Count
@@ -496,8 +519,14 @@ function New-FileList {
         $w.WriteLine("# Created:      $(Get-Date -Format 'yyyy-MM-dd HH:mm')")
         $w.WriteLine(("# Files:        {0:N0}  ({1}, {2:N0} bytes)" -f $files, (Format-Size $bytes), $bytes))
         $w.WriteLine(("# Empty folders: {0:N0}   Folders not readable: {1:N0}   Links not followed: {2:N0}" -f $empty, $Errors.Count, $Links.Count))
-        $w.WriteLine("# Columns (tab-separated): relative path, size in bytes, last modified")
-        $w.WriteLine("# To compare machines, match on relative path; same size means same content is likely.")
+        if ($WithHash) {
+            $w.WriteLine("# Columns (tab-separated): relative path, size in bytes, last modified, fingerprint (SHA-256)")
+            $w.WriteLine("# The same fingerprint means the same content, whatever the name or folder.")
+            $w.WriteLine(("# Files not readable (no fingerprint): {0:N0}" -f $unread))
+        } else {
+            $w.WriteLine("# Columns (tab-separated): relative path, size in bytes, last modified")
+            $w.WriteLine("# To compare machines, match on relative path; same size means same content is likely.")
+        }
         $w.WriteLine("")
         foreach ($l in $lines) { $w.WriteLine($l) }
         if ($Errors.Count) {
@@ -514,6 +543,7 @@ function New-FileList {
 
     Write-Host ""
     Finish -Paths @($out) -Files $files -Bytes $bytes
+    if ($unread) { Say ("  {0:N0} file(s) could not be read - marked $NoHash." -f $unread) 'Yellow' }
 }
 
 # =====================================================================
@@ -722,6 +752,196 @@ function New-FindIndex([string]$SpBase) {
     Write-Host ""
     Finish -Paths @($out) -Files $files -Bytes $bytes
     if ($none) { Say ("  {0:N0} of {1:N0} top folders have no matching file - listed as 'Not found'." -f $none, $byTop.Count) 'Yellow'; Say "" }
+}
+
+# =====================================================================
+#  OPTION 4 - ARRANGE (COPY BY PLAN)
+# =====================================================================
+# Root plus a relative path written with \ or /
+function Join-Rel([string]$root, [string]$rel) {
+    $p = $root
+    foreach ($part in ($rel -split '[\\/]+')) { if ($part) { $p = [IO.Path]::Combine($p, $part) } }
+    return $p
+}
+
+# A relative path that stays inside its root: not rooted, no '..', no characters Windows refuses
+function Test-RelPath([string]$rel) {
+    if (-not $rel -or $rel -match '^[\\/]' -or $rel -match '^[A-Za-z]:' -or $rel -match '[<>:"|?*]') { return $false }
+    foreach ($part in ($rel -split '[\\/]+')) {
+        if ($part -eq '..' -or $part -eq '.' -or $part -match '[. ]$') { return $false }
+    }
+    return $true
+}
+
+function Read-PlanFile {
+    Say ""
+    Say "  Plan file? A CSV with columns From and To (paths inside the two folders). Type or drag it here." 'Cyan'
+    while ($true) {
+        $answer = "$(Read-Host '  Plan (blank = cancel)')".Trim().Trim('"').Trim("'")
+        if (-not $answer) { return '' }
+        $path = [Environment]::ExpandEnvironmentVariables($answer)
+        if (Test-PathQuiet $path 'Leaf') { return (Resolve-Path -LiteralPath $path).ProviderPath }
+        Say "  Cannot open '$path'. Try again." 'Red'
+    }
+}
+
+# Plan rows as objects (From, To, Hash, Status, Note); throws when From or To is missing from the header
+function Import-Plan([string]$path) {
+    $first = @(Get-Content -LiteralPath $path -TotalCount 1 -Encoding UTF8)
+    if (-not $first.Count) { throw 'the plan is empty.' }
+    $delim = ','
+    foreach ($d in ',', ';', "`t") { if (@($first[0].Split($d)).Count -gt @($first[0].Split($delim)).Count) { $delim = $d } }
+    $raw = @(Import-Csv -LiteralPath $path -Delimiter $delim -Encoding UTF8)
+    if (-not $raw.Count) { throw 'the plan has no rows.' }
+    $cols = @($raw[0].PSObject.Properties | ForEach-Object { $_.Name })
+    foreach ($need in 'From', 'To') { if ($cols -notcontains $need) { throw "the plan has no '$need' column." } }
+    $hasHash = $cols -contains 'Hash'
+    $rows = New-Object System.Collections.Generic.List[object]
+    foreach ($r in $raw) {
+        $from = "$($r.From)".Trim(); $to = "$($r.To)".Trim()
+        if (-not $from -and -not $to) { continue }
+        $rows.Add([pscustomobject]@{
+            From = $from; To = $to
+            Hash = if ($hasHash) { "$($r.Hash)".Trim().ToUpper() } else { '' }
+            Status = ''; Note = ''
+        })
+    }
+    return $rows
+}
+
+# Checks every row without copying. Status: Ready, Already there, Not placed, or a problem
+$ArrangeProblems = 'Missing', 'Bad path', 'Clash', 'Different file there'
+function Test-Plan($rows, [string]$src, [string]$dst) {
+    $seenTo = @{}
+    foreach ($r in $rows) {
+        if (-not $r.To)   { $r.Status = 'Not placed'; $r.Note = 'No destination in the plan'; continue }
+        if (-not (Test-RelPath $r.From) -or -not (Test-RelPath $r.To)) {
+            $r.Status = 'Bad path'; $r.Note = 'Paths must stay inside the folders and use valid names'; continue
+        }
+        $key = (($r.To -split '[\\/]+') -join '\').ToLowerInvariant()
+        if ($seenTo.ContainsKey($key)) { $r.Status = 'Clash'; $r.Note = "Same destination as: $($seenTo[$key])"; continue }
+        $seenTo[$key] = $r.From
+        $from = Join-Rel $src $r.From
+        if (-not (Test-PathQuiet $from 'Leaf')) { $r.Status = 'Missing'; $r.Note = 'Source file not found'; continue }
+        $to = Join-Rel $dst $r.To
+        if (Test-PathQuiet $to 'Leaf') {
+            $same = $false
+            try { $same = ((Get-Item -LiteralPath $from -Force).Length -eq (Get-Item -LiteralPath $to -Force).Length) -and ((Get-HashText $from) -eq (Get-HashText $to)) } catch {}
+            if ($same) { $r.Status = 'Already there' } else { $r.Status = 'Different file there'; $r.Note = 'A different file has this name in the destination' }
+            continue
+        }
+        $r.Status = 'Ready'
+        if ($to.Length -gt 255) { $r.Note = 'Long path: Office may not open it' }
+    }
+}
+
+function Save-PlanLog($rows, [string]$path) {
+    $w = New-Writer $path
+    try {
+        $w.WriteLine((('From', 'To', 'Status', 'Note') -join $Sep))
+        foreach ($r in $rows) {
+            $w.WriteLine(((ConvertTo-TextCell $r.From), (ConvertTo-TextCell $r.To), (ConvertTo-Cell $r.Status), (ConvertTo-Cell $r.Note)) -join $Sep)
+        }
+    } finally { $w.Close() }
+}
+
+function Show-PlanCounts($rows) {
+    foreach ($g in ($rows | Group-Object Status | Sort-Object Name)) {
+        $colour = if ($ArrangeProblems -contains $g.Name -or $g.Name -like 'Failed*' -or $g.Name -in 'Changed since plan', 'Copy differs') { 'Red' }
+                  elseif ($g.Name -eq 'Not placed') { 'Yellow' } else { 'Gray' }
+        Say ("  {0,7:N0}  {1}" -f $g.Count, $g.Name) $colour
+    }
+}
+
+# Copies the Ready rows; each copy is checked by fingerprint. Nothing is replaced, moved or deleted
+function Copy-Plan($rows, [string]$src, [string]$dst) {
+    $todo = @($rows | Where-Object { $_.Status -eq 'Ready' })
+    $n = 0
+    foreach ($r in $todo) {
+        $n++
+        if ($Clock.ElapsedMilliseconds -ge 1500) {
+            Write-Host ("`r  {0:N0} of {1:N0} copied..." -f ($n - 1), $todo.Count) -NoNewline -ForegroundColor DarkGray
+            $Clock.Restart()
+        }
+        $from = Join-Rel $src $r.From
+        $to   = Join-Rel $dst $r.To
+        try {
+            $h = Get-HashText $from
+            if ($h -eq $NoHash) { $r.Status = 'Failed'; $r.Note = 'Source could not be read'; continue }
+            if ($r.Hash -and $r.Hash -ne $h) { $r.Status = 'Changed since plan'; $r.Note = 'The file is not the one that was listed; not copied'; continue }
+            [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to))
+            [IO.File]::Copy($from, $to, $false)
+            if ((Get-HashText $to) -eq $h) { $r.Status = 'Copied' } else { $r.Status = 'Copy differs'; $r.Note = 'The copy does not match its source; check this file' }
+        } catch {
+            $r.Status = 'Failed'; $r.Note = $_.Exception.GetBaseException().Message
+        }
+    }
+    Write-Host ("`r" + (' ' * 40) + "`r") -NoNewline
+}
+
+function Start-Arrange {
+    $plan = Read-PlanFile
+    if (-not $plan) { Say "  Cancelled." 'Yellow'; return }
+    try { $rows = Import-Plan $plan } catch { Say "  Cannot use this plan: $($_.Exception.Message)" 'Red'; return }
+
+    Say ""
+    Say "  Source: the folder the From paths start in." 'Gray'
+    $src = Read-TargetFolder
+    Say ""
+    Say "  Destination: a new or empty folder for the copies. Type its full path." 'Cyan'
+    while ($true) {
+        $dst = [Environment]::ExpandEnvironmentVariables("$(Read-Host '  Destination (blank = cancel)')".Trim().Trim('"').Trim("'"))
+        if (-not $dst) { Say "  Cancelled." 'Yellow'; return }
+        if (-not [IO.Path]::IsPathRooted($dst)) { Say "  Type the full path, such as C:\Work\Arranged." 'Red'; continue }
+        $dst = $dst.TrimEnd('\')
+        if ($dst -eq $src -or $dst.StartsWith("$src\", [StringComparison]::OrdinalIgnoreCase) -or $src.StartsWith("$dst\", [StringComparison]::OrdinalIgnoreCase)) {
+            Say "  The destination cannot be inside the source, or contain it." 'Red'; continue
+        }
+        break
+    }
+
+    $OutDir  = Get-DownloadsFolder
+    $OutName = "filemap-arrange $env:COMPUTERNAME $Stamp"
+    $log     = Join-Path $OutDir "$OutName.csv"
+    for ($n = 2; Test-PathQuiet $log; $n++) { $log = Join-Path $OutDir "$OutName ($n).csv" }
+
+    Say ""
+    Say "  Checking the plan. Nothing is copied yet ..." 'Cyan'
+    Test-Plan $rows $src $dst
+    Save-PlanLog $rows $log
+    Say ""
+    Show-PlanCounts $rows
+    $bad   = @($rows | Where-Object { $ArrangeProblems -contains $_.Status }).Count
+    $ready = @($rows | Where-Object { $_.Status -eq 'Ready' }).Count
+    if ($bad) {
+        Say ""
+        Say ("  {0:N0} row(s) have a problem, so nothing was copied. Fix the plan and run Arrange again." -f $bad) 'Red'
+        Say "  Details: $log" 'Gray'
+        return
+    }
+    if (-not $ready) {
+        Say ""
+        Say "  Nothing to copy." 'Yellow'
+        Say "  Details: $log" 'Gray'
+        return
+    }
+    Say ""
+    if (-not (Read-Confirm ("Copy {0:N0} file(s) to $dst?" -f $ready))) {
+        Say "  Cancelled. Nothing was copied." 'Yellow'
+        Say "  Details: $log" 'Gray'
+        return
+    }
+    Copy-Plan $rows $src $dst
+    Save-PlanLog $rows $log
+    Say ""
+    Show-PlanCounts $rows
+    $failed = @($rows | Where-Object { $_.Status -like 'Failed*' -or $_.Status -in 'Changed since plan', 'Copy differs' }).Count
+    Say ""
+    if ($failed) { Say ("  DONE with {0:N0} file(s) not copied correctly - see the log." -f $failed) 'Yellow' }
+    else         { Say ("  DONE - {0:N0} file(s) copied and checked. Originals untouched." -f $ready) 'Green' }
+    Say "  Saved to: $dst" 'Green'
+    Say "  Log:      $log" 'Green'
+    Say ""
 }
 
 # =====================================================================
@@ -955,7 +1175,7 @@ Set-WindowRight
 }
 Clear-Host
 $Settings = Import-Settings
-$labels = @{ '1' = 'List (text)'; '2' = 'Index with links (Excel)'; '3' = 'Find by name' }
+$labels = @{ '1' = 'List (text)'; '2' = 'Index with links (Excel)'; '3' = 'Find by name'; '4' = 'Arrange (copy by plan)' }
 while ($true) {
     Write-Banner 'FILE MAP'
     Say "  Version $Version" 'Gray'
@@ -963,12 +1183,13 @@ while ($true) {
     Write-Option '1' 'List (text)'
     Write-Option '2' 'Index with links (Excel)'
     Write-Option '3' 'Find by name'
-    Write-Option '4' 'Settings'
+    Write-Option '4' 'Arrange (copy by plan)'
+    Write-Option '5' 'Settings'
     Write-Option '0' 'Exit'
     Write-Host ''
-    $choice = Read-Choice 4
+    $choice = Read-Choice 5
     if ($choice -eq '0') { return }
-    if ($choice -ne '4') { break }
+    if ($choice -ne '5') { break }
     try {
         if (@(Show-Settings) -contains 'quit') { return }
     } catch {
@@ -983,7 +1204,19 @@ if ($choice -eq '3') {
     Say "  Keywords:   $(Format-Words $Settings.Keywords 'any name')" 'Gray'
     Say "  File types: $(Format-Words $Settings.Types 'any type')   (change both in Settings)" 'Gray'
 }
+if ($choice -eq '4') {
+    $Clock = [Diagnostics.Stopwatch]::StartNew()
+    Start-Arrange
+    return
+}
 $Target      = Read-TargetFolder
+$WithHash    = $false
+if ($choice -eq '1') {
+    Say ""
+    Say "  Fingerprints show which files have the same content. Slower: every file is read," 'Gray'
+    Say "  and cloud-only files are downloaded first." 'Gray'
+    $WithHash = ("$(Read-Host '  Add fingerprints? y/n [n]')".Trim() -in 'y', 'yes')
+}
 $DisplayRoot = Get-DisplayRoot $Target
 $WalkRoot    = Get-WalkRoot $Target
 $OutDir      = Get-DownloadsFolder

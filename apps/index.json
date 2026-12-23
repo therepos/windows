@@ -22,7 +22,7 @@
   },
   {
    "name": "filemap",
-   "purpose": "List every file in a folder and its subfolders, as a text list or a clickable Excel index, or find files by name."
+   "purpose": "List every file in a folder and its subfolders, as a text list or a clickable Excel index, find files by name, or copy files into a new folder layout from a plan."
   },
   {
    "name": "filesend",
