@@ -22,7 +22,7 @@
 #   No PowerShell: chcp 65001, then dir "C:\Folder" /s /b /a-d > "%USERPROFILE%\Downloads\filelist.txt"
 # =============================================================================
 
-$Version   = '2026.12.24'
+$Version   = '2026.12.30'
 # Menus here are typed (PowerShell ISE has no keypress), so Back and More keep their keys
 $script:MenuTyped = $true
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/filemap.ps1'
@@ -35,7 +35,35 @@ $Stamp   = Get-Date -Format 'yyyyMMdd-HHmm'
 $MaxRows = 1048000                      # Excel limit is 1,048,576 rows per sheet
 
 # >>> say
-function Say($msg, $color = 'Gray') { Write-Host $msg -ForegroundColor $color }
+function Say($msg, $color = 'Gray') {
+    if ($script:SayHidden) { return }
+    $tag = @{ Green = ' OK '; Yellow = 'WARN'; Red = 'FAIL'; Gray = 'INFO' }["$color"]
+    if ($tag -and "$msg" -match '^  \S') {
+        Write-Host "  [$tag]" -ForegroundColor $color -NoNewline
+        Write-Host " $("$msg".Substring(2))"
+    } else { Write-Host $msg -ForegroundColor $color }
+}
+function Get-ConsoleWidth { try { [Math]::Max(40, [Console]::WindowWidth - 1) } catch { 79 } }
+function Format-Elapsed([TimeSpan]$Elapsed) { '{0}:{1:00}' -f [int][Math]::Floor($Elapsed.TotalMinutes), $Elapsed.Seconds }
+# The one live line, redrawn in place while something runs: "[ /  ] 3 of 7  Label  0:15"
+$script:LiveFrame = 0
+# Not in a hidden run, nor in PowerShell ISE, which cannot redraw a line
+function Test-LiveLine { -not ($script:SayHidden -or $script:ProgressHidden -or $Host.Name -like '*ISE*') }
+function Write-LiveLine([string]$Text, $Elapsed = $null) {
+    if (-not (Test-LiveLine)) { return }
+    $spin = ('|', '/', '-', '\')[$script:LiveFrame % 4]
+    $script:LiveFrame++
+    $time = if ($null -ne $Elapsed) { '  ' + (Format-Elapsed $Elapsed) } else { '' }
+    $room = (Get-ConsoleWidth) - 9 - $time.Length
+    if ($Text.Length -gt $room) { $Text = $Text.Substring(0, $room) }
+    Write-Host "`r  [ $spin  ] " -ForegroundColor Cyan -NoNewline
+    Write-Host $Text -NoNewline
+    Write-Host ($time + (' ' * ($room - $Text.Length))) -ForegroundColor DarkGray -NoNewline
+}
+function Clear-LiveLine {
+    if (-not (Test-LiveLine)) { return }
+    Write-Host ("`r" + (' ' * (Get-ConsoleWidth)) + "`r") -NoNewline
+}
 # <<< say
 
 function Format-Size([double]$bytes) {
@@ -350,7 +378,7 @@ function Read-TargetFolder {
             if ($p.Length -gt 3) { $p = $p.TrimEnd('\') }
             return $p
         }
-        Say "  Cannot open '$path'. Try again." 'Red'
+        Say "  Cannot open '$path'. Try again." 'Yellow'
     }
 }
 
@@ -461,8 +489,8 @@ function Get-Parent([string]$p) { $i = $p.LastIndexOf('\'); if ($i -lt 0) { '' }
 function Join-Display([string]$rel) { if ($rel) { "$DisplayRoot\$rel" } else { $DisplayRoot } }
 
 function Show-Progress([int]$n) {
-    if ($Clock.ElapsedMilliseconds -ge 1500) {
-        Write-Host ("`r  {0:N0} files..." -f $n) -NoNewline -ForegroundColor DarkGray
+    if ($Clock.ElapsedMilliseconds -ge 250) {
+        Write-LiveLine ('Reading  {0:N0} files' -f $n)
         $Clock.Restart()
     }
 }
@@ -541,7 +569,7 @@ function New-FileList {
         }
     } finally { $w.Close() }
 
-    Write-Host ""
+    Clear-LiveLine
     Finish -Paths @($out) -Files $files -Bytes $bytes
     if ($unread) { Say ("  {0:N0} file(s) could not be read - marked $NoHash." -f $unread) 'Yellow' }
 }
@@ -639,7 +667,7 @@ function New-FileIndex {
         }
     } finally { if ($state.W) { $state.W.Close() } }
 
-    Write-Host ""
+    Clear-LiveLine
     Finish -Paths $paths.ToArray() -Files $files -Bytes $bytes
 }
 
@@ -749,7 +777,7 @@ function New-FindIndex([string]$SpBase) {
         }
     } finally { $w.Close() }
 
-    Write-Host ""
+    Clear-LiveLine
     Finish -Paths @($out) -Files $files -Bytes $bytes
     if ($none) { Say ("  {0:N0} of {1:N0} top folders have no matching file - listed as 'Not found'." -f $none, $byTop.Count) 'Yellow'; Say "" }
 }
@@ -781,7 +809,7 @@ function Read-PlanFile {
         if (-not $answer) { return '' }
         $path = [Environment]::ExpandEnvironmentVariables($answer)
         if (Test-PathQuiet $path 'Leaf') { return (Resolve-Path -LiteralPath $path).ProviderPath }
-        Say "  Cannot open '$path'. Try again." 'Red'
+        Say "  Cannot open '$path'. Try again." 'Yellow'
     }
 }
 
@@ -859,8 +887,8 @@ function Copy-Plan($rows, [string]$src, [string]$dst) {
     $n = 0
     foreach ($r in $todo) {
         $n++
-        if ($Clock.ElapsedMilliseconds -ge 1500) {
-            Write-Host ("`r  {0:N0} of {1:N0} copied..." -f ($n - 1), $todo.Count) -NoNewline -ForegroundColor DarkGray
+        if ($Clock.ElapsedMilliseconds -ge 250) {
+            Write-LiveLine ('{0:N0} of {1:N0}  Copying' -f $n, $todo.Count)
             $Clock.Restart()
         }
         $from = Join-Rel $src $r.From
@@ -876,12 +904,12 @@ function Copy-Plan($rows, [string]$src, [string]$dst) {
             $r.Status = 'Failed'; $r.Note = $_.Exception.GetBaseException().Message
         }
     }
-    Write-Host ("`r" + (' ' * 40) + "`r") -NoNewline
+    Clear-LiveLine
 }
 
 function Start-Arrange {
     $plan = Read-PlanFile
-    if (-not $plan) { Say "  Cancelled." 'Yellow'; return }
+    if (-not $plan) { Say "  Cancelled." 'Gray'; return }
     try { $rows = Import-Plan $plan } catch { Say "  Cannot use this plan: $($_.Exception.Message)" 'Red'; return }
 
     Say ""
@@ -891,11 +919,11 @@ function Start-Arrange {
     Say "  Destination: a new or empty folder for the copies. Type its full path." 'Cyan'
     while ($true) {
         $dst = [Environment]::ExpandEnvironmentVariables("$(Read-Host '  Destination (blank = cancel)')".Trim().Trim('"').Trim("'"))
-        if (-not $dst) { Say "  Cancelled." 'Yellow'; return }
-        if (-not [IO.Path]::IsPathRooted($dst)) { Say "  Type the full path, such as C:\Work\Arranged." 'Red'; continue }
+        if (-not $dst) { Say "  Cancelled." 'Gray'; return }
+        if (-not [IO.Path]::IsPathRooted($dst)) { Say "  Type the full path, such as C:\Work\Arranged." 'Yellow'; continue }
         $dst = $dst.TrimEnd('\')
         if ($dst -eq $src -or $dst.StartsWith("$src\", [StringComparison]::OrdinalIgnoreCase) -or $src.StartsWith("$dst\", [StringComparison]::OrdinalIgnoreCase)) {
-            Say "  The destination cannot be inside the source, or contain it." 'Red'; continue
+            Say "  The destination cannot be inside the source, or contain it." 'Yellow'; continue
         }
         break
     }
@@ -906,7 +934,7 @@ function Start-Arrange {
     for ($n = 2; Test-PathQuiet $log; $n++) { $log = Join-Path $OutDir "$OutName ($n).csv" }
 
     Say ""
-    Say "  Checking the plan. Nothing is copied yet ..." 'Cyan'
+    Say "  Checking the plan. Nothing is copied yet." 'Gray'
     Test-Plan $rows $src $dst
     Save-PlanLog $rows $log
     Say ""
@@ -916,19 +944,19 @@ function Start-Arrange {
     if ($bad) {
         Say ""
         Say ("  {0:N0} row(s) have a problem, so nothing was copied. Fix the plan and run Arrange again." -f $bad) 'Red'
-        Say "  Details: $log" 'Gray'
+        Say "         Details: $log" 'Gray'
         return
     }
     if (-not $ready) {
         Say ""
-        Say "  Nothing to copy." 'Yellow'
-        Say "  Details: $log" 'Gray'
+        Say "  Nothing to copy." 'Gray'
+        Say "         Details: $log" 'Gray'
         return
     }
     Say ""
     if (-not (Read-Confirm ("Copy {0:N0} file(s) to $dst?" -f $ready))) {
-        Say "  Cancelled. Nothing was copied." 'Yellow'
-        Say "  Details: $log" 'Gray'
+        Say "  Cancelled. Nothing was copied." 'Gray'
+        Say "         Details: $log" 'Gray'
         return
     }
     Copy-Plan $rows $src $dst
@@ -937,10 +965,10 @@ function Start-Arrange {
     Show-PlanCounts $rows
     $failed = @($rows | Where-Object { $_.Status -like 'Failed*' -or $_.Status -in 'Changed since plan', 'Copy differs' }).Count
     Say ""
-    if ($failed) { Say ("  DONE with {0:N0} file(s) not copied correctly - see the log." -f $failed) 'Yellow' }
-    else         { Say ("  DONE - {0:N0} file(s) copied and checked. Originals untouched." -f $ready) 'Green' }
-    Say "  Saved to: $dst" 'Green'
-    Say "  Log:      $log" 'Green'
+    if ($failed) { Say ("  {0:N0} file(s) not copied correctly: see the log." -f $failed) 'Yellow' }
+    else         { Say ("  {0:N0} file(s) copied and checked. Originals untouched." -f $ready) 'Green' }
+    Say "         Saved to: $dst" 'Gray'
+    Say "         Log:      $log" 'Gray'
     Say ""
 }
 
@@ -972,7 +1000,7 @@ function Read-Choice([int]$Max) {
     while ($true) {
         $c = "$(Read-Host "  Choose 0-$Max")".Trim()
         if ($valid -contains $c) { return $c }
-        Say "  Please type a number from 0 to $Max." 'Red'
+        Say "  Please type a number from 0 to $Max." 'Yellow'
     }
 }
 function Set-WordSetting([string]$Field, [string]$What, [string]$None) {
@@ -1010,8 +1038,8 @@ function Show-Settings {
 
 function Finish([string[]]$Paths, [int]$Files, [long]$Bytes) {
     Say ""
-    Say ("  DONE - {0:N0} files, {1}" -f $Files, (Format-Size $Bytes)) 'Green'
-    foreach ($p in $Paths) { Say "  Saved to: $p" 'Green' }
+    Say ("  {0:N0} files listed, {1}" -f $Files, (Format-Size $Bytes)) 'Green'
+    foreach ($p in $Paths) { Say "         Saved to: $p" 'Gray' }
     if ($Errors.Count) { Say ("  {0:N0} folder(s) could not be opened - listed at the end of the file." -f $Errors.Count) 'Yellow' }
     if ($Links.Count)  { Say ("  {0:N0} linked folder(s) not followed - listed at the end of the file." -f $Links.Count) 'Yellow' }
     Say ""
@@ -1214,7 +1242,7 @@ $WithHash    = $false
 if ($choice -eq '1') {
     Say ""
     Say "  Fingerprints show which files have the same content. Slower: every file is read," 'Gray'
-    Say "  and cloud-only files are downloaded first." 'Gray'
+    Say "         and cloud-only files are downloaded first." 'Gray'
     $WithHash = ("$(Read-Host '  Add fingerprints? y/n [n]')".Trim() -in 'y', 'yes')
 }
 $DisplayRoot = Get-DisplayRoot $Target
@@ -1231,7 +1259,7 @@ $Links       = New-Object System.Collections.Generic.List[string]
 $Clock       = [Diagnostics.Stopwatch]::StartNew()
 
 Say ""
-Say "  Reading $DisplayRoot ..." 'Cyan'
+Say "  Reading $DisplayRoot" 'Gray'
 Say "  Large or network folders can take a while." 'DarkGray'
 switch ($choice) {
     '1' { New-FileList }

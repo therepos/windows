@@ -19,7 +19,7 @@
 # =============================================================================
 
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/appupdate.ps1'
-$Version   = '2026.12.21'
+$Version   = '2026.12.30'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'appupdate'
 $LocalCopy = Join-Path $ToolDir 'appupdate.ps1'
 $LogFile   = Join-Path $ToolDir 'update.log'
@@ -45,7 +45,7 @@ function Test-Admin {
     ).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 function Start-Elevated([string]$ScriptUrl) {
-    Write-Host "  Requesting administrator rights..." -ForegroundColor Yellow
+    Write-Host "  [INFO] Requesting administrator rights..." -ForegroundColor Gray
     $run = if ($PSCommandPath) { "& '$($PSCommandPath -replace "'", "''")'" } else { "irm '${ScriptUrl}?$(Get-Random)' | iex" }
     $cmd = "[Net.ServicePointManager]::SecurityProtocol = 'Tls12'; try { $run } catch { Write-Host `$_ -ForegroundColor Red }"
     # Encoded, so Windows Terminal does not split the command at ';' or mangle quotes
@@ -62,7 +62,7 @@ function Start-Elevated([string]$ScriptUrl) {
             $e = $_.Exception
             while ($e.InnerException) { $e = $e.InnerException }
             if ($e -is [ComponentModel.Win32Exception] -and $e.NativeErrorCode -eq 1223) {
-                Write-Host "  Cancelled." -ForegroundColor Yellow
+                Write-Host "  [INFO] Cancelled." -ForegroundColor Gray
                 return
             }
         }
@@ -71,7 +71,7 @@ function Start-Elevated([string]$ScriptUrl) {
         try {
             Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList $psArgs -ErrorAction Stop
         } catch {
-            Write-Host "  Cancelled." -ForegroundColor Yellow
+            Write-Host "  [INFO] Cancelled." -ForegroundColor Gray
             return
         }
     }
@@ -82,7 +82,38 @@ function Start-Elevated([string]$ScriptUrl) {
 $IsAdmin = Test-Admin
 if (-not $IsAdmin -and -not $RunMode) { Start-Elevated $ScriptUrl; return }
 
-function Say($msg, $color = 'Gray') { if (-not $RunMode) { Write-Host $msg -ForegroundColor $color } }
+$script:SayHidden = $RunMode
+# >>> say
+function Say($msg, $color = 'Gray') {
+    if ($script:SayHidden) { return }
+    $tag = @{ Green = ' OK '; Yellow = 'WARN'; Red = 'FAIL'; Gray = 'INFO' }["$color"]
+    if ($tag -and "$msg" -match '^  \S') {
+        Write-Host "  [$tag]" -ForegroundColor $color -NoNewline
+        Write-Host " $("$msg".Substring(2))"
+    } else { Write-Host $msg -ForegroundColor $color }
+}
+function Get-ConsoleWidth { try { [Math]::Max(40, [Console]::WindowWidth - 1) } catch { 79 } }
+function Format-Elapsed([TimeSpan]$Elapsed) { '{0}:{1:00}' -f [int][Math]::Floor($Elapsed.TotalMinutes), $Elapsed.Seconds }
+# The one live line, redrawn in place while something runs: "[ /  ] 3 of 7  Label  0:15"
+$script:LiveFrame = 0
+# Not in a hidden run, nor in PowerShell ISE, which cannot redraw a line
+function Test-LiveLine { -not ($script:SayHidden -or $script:ProgressHidden -or $Host.Name -like '*ISE*') }
+function Write-LiveLine([string]$Text, $Elapsed = $null) {
+    if (-not (Test-LiveLine)) { return }
+    $spin = ('|', '/', '-', '\')[$script:LiveFrame % 4]
+    $script:LiveFrame++
+    $time = if ($null -ne $Elapsed) { '  ' + (Format-Elapsed $Elapsed) } else { '' }
+    $room = (Get-ConsoleWidth) - 9 - $time.Length
+    if ($Text.Length -gt $room) { $Text = $Text.Substring(0, $room) }
+    Write-Host "`r  [ $spin  ] " -ForegroundColor Cyan -NoNewline
+    Write-Host $Text -NoNewline
+    Write-Host ($time + (' ' * ($room - $Text.Length))) -ForegroundColor DarkGray -NoNewline
+}
+function Clear-LiveLine {
+    if (-not (Test-LiveLine)) { return }
+    Write-Host ("`r" + (' ' * (Get-ConsoleWidth)) + "`r") -NoNewline
+}
+# <<< say
 
 # Shown in the window (when there is one) and appended to update.log; -FileOnly: the log only
 function Log($msg, $color = 'Gray', [switch]$FileOnly) {
@@ -236,7 +267,7 @@ function Read-Confirm([string]$Prompt) {
 # =====================================================================
 function Initialize-WinGet {
     if (-not (Get-Module -ListAvailable -Name Microsoft.WinGet.Client)) {
-        Log 'Installing the Microsoft.WinGet.Client module...' 'DarkGray'
+        Log 'Installing the Microsoft.WinGet.Client module...' 'Gray'
         $nuget = Get-PackageProvider -ListAvailable -Name NuGet -ErrorAction SilentlyContinue |
             Where-Object { $_.Version -ge [version]'2.8.5.201' }
         if (-not $nuget) { Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Scope AllUsers -Force | Out-Null }
@@ -246,7 +277,7 @@ function Initialize-WinGet {
     $ok = $false
     try { $null = Get-WinGetVersion -ErrorAction Stop; $ok = $true } catch {}
     if (-not $ok) {
-        Log 'winget is missing or broken, repairing it...' 'Yellow'
+        Log 'winget is missing or broken, repairing it...' 'Gray'
         Repair-WinGetPackageManager -Latest -Force -AllUsers | Out-Null
     }
     try { & winget.exe source update --disable-interactivity *> $null } catch {}
@@ -255,7 +286,7 @@ function Initialize-WinGet {
 # The task can start right after the PC wakes, before Wi-Fi is back: wait up to 10 min (live line in a window)
 function Wait-Network {
     try { $null = [Net.Dns]::GetHostEntry('cdn.winget.microsoft.com'); return $true } catch {}
-    Log 'No internet yet, waiting up to 10 min...' 'DarkGray'
+    Log 'No internet yet, waiting up to 10 min' 'Gray'
     $netWait = @{ Until = (Get-Date).AddMinutes(10); Next = (Get-Date).AddSeconds(10); Ok = $false }
     $script:Progress = $null
     Wait-WithSpinner ({
@@ -264,7 +295,7 @@ function Wait-Network {
             try { $null = [Net.Dns]::GetHostEntry('cdn.winget.microsoft.com'); $netWait.Ok = $true } catch {}
         }
         $netWait.Ok -or (Get-Date) -ge $netWait.Until
-    }.GetNewClosure())
+    }.GetNewClosure()) 'Waiting for the internet'
     $netWait.Ok
 }
 
@@ -401,14 +432,14 @@ function Close-AppProcesses($procs) {
         if ($byUser -or $state -ne 'hidden') { $reopen += [pscustomobject]@{ Path = $path; State = $state } }
     }
     foreach ($p in $procs) {
-        Log "  Closing $($p.ProcessName) (PID $($p.Id))" 'DarkGray'
+        Log "       Closing $($p.ProcessName) (PID $($p.Id))" 'DarkGray'
         & taskkill.exe /PID $p.Id *> $null
     }
     $deadline = (Get-Date).AddSeconds(20)
     while ((Get-Date) -lt $deadline -and @($procs | Where-Object { Test-Running $_ }).Count) { Start-Sleep -Milliseconds 500 }
     foreach ($p in $procs) {
         if (Test-Running $p) {
-            Log "  Force-closing $($p.ProcessName) (PID $($p.Id))" 'Yellow'
+            Log "Force-closing $($p.ProcessName) (PID $($p.Id))" 'Yellow'
             Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
         }
     }
@@ -444,11 +475,11 @@ function Close-FileUsers($pkg, $dirs, $protect) {
             $svc  = @(Get-CimInstance Win32_Service -Filter "ProcessId=$($u.Id)" -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
             $stop = @($svc | Where-Object { $StoppableServices -contains $_ })
             if ($stop.Count) { $services += $stop }
-            else { Log "  $($u.ProcessName) (PID $($u.Id)) uses its files but is a Windows service, left open" 'Yellow' }
+            else { Log "$($u.ProcessName) (PID $($u.Id)) uses its files but is a Windows service, left open" 'Yellow' }
         }
     }
     foreach ($s in @($services | Select-Object -Unique)) {
-        Log "  Stopping Windows service $s (uses its files)" 'DarkGray'
+        Log "       Stopping Windows service $s (uses its files)" 'DarkGray'
         Stop-Service -Name $s -Force -ErrorAction SilentlyContinue
     }
     if (-not $apps.Count) { return , @() }
@@ -457,7 +488,7 @@ function Close-FileUsers($pkg, $dirs, $protect) {
         $pp = $null; try { $pp = $_.Path } catch {}
         $pp -and ($apps -contains $pp) -and $_.SessionId -ne 0 -and ($protect -notcontains $_.Id) })
     if (-not $procs.Count) { return , @() }
-    Log "  Other apps using its files: $(Get-ProcNames $procs)" 'Yellow'
+    Log "Other apps using its files: $(Get-ProcNames $procs)" 'Yellow'
     # Apps in a window and browsers: Update now asks first, the weekly task leaves them open
     $held = @($procs | Where-Object { (Test-HasWindow $_) -or ($Browsers -contains $_.ProcessName) } |
         ForEach-Object { $_.Path } | Select-Object -Unique)
@@ -466,7 +497,7 @@ function Close-FileUsers($pkg, $dirs, $protect) {
         $ok = $false
         if (-not $RunMode) { $ok = Read-Confirm "Close $(Get-ProcNames $heldProcs) to retry? Save your work first" }
         if (-not $ok) {
-            Log "  Left open: $(Get-ProcNames $heldProcs)" 'Yellow'
+            Log "Left open: $(Get-ProcNames $heldProcs)" 'Yellow'
             $procs = @($procs | Where-Object { $held -notcontains $_.Path })
         }
     }
@@ -512,7 +543,7 @@ function Open-Apps($items) {
         if (-not $it -or -not $it.Path -or $seen -contains $it.Path) { continue }
         $seen += $it.Path
         if (-not (Test-Path -LiteralPath $it.Path)) { continue }
-        Log "  Reopening $(Split-Path -Path $it.Path -Leaf)$(if ($it.State -ne 'normal') { " ($($it.State))" })" 'DarkGray'
+        Log "       Reopening $(Split-Path -Path $it.Path -Leaf)$(if ($it.State -ne 'normal') { " ($($it.State))" })" 'DarkGray'
         Start-Process -FilePath (Join-Path $env:windir 'explorer.exe') -ArgumentList "`"$($it.Path)`""
         if ($it.State -ne 'normal') { Restore-WindowState $it.Path }
     }
@@ -524,60 +555,40 @@ function Open-Apps($items) {
 # Live line under the app being updated: apps done out of the total; spinner and time for the current app
 # >>> progress
 $script:Progress = $null
-function Get-ConsoleWidth { try { [Math]::Max(40, [Console]::WindowWidth - 1) } catch { 79 } }
-function Format-Elapsed([TimeSpan]$Elapsed) { '{0}:{1:00}' -f [int][Math]::Floor($Elapsed.TotalMinutes), $Elapsed.Seconds }
-function Write-LiveLine([int]$Frame, [TimeSpan]$Elapsed) {
-    $spin = ('|', '/', '-', '\')[$Frame % 4]
-    $used = 2
-    Write-Host "`r  " -NoNewline
-    if ($script:Progress -and $script:Progress.Total) {
-        $width = 30
-        $done  = [int][Math]::Floor(($script:Progress.Index - 1) * $width / [Math]::Max(1, $script:Progress.Total))
-        Write-Host ([string][char]0x2588 * $done) -ForegroundColor Cyan -NoNewline
-        Write-Host ([string][char]0x2591 * ($width - $done)) -ForegroundColor DarkGray -NoNewline
-        $tail = '  {0} of {1}   {2}  {3}' -f $script:Progress.Index, $script:Progress.Total, $spin, (Format-Elapsed $Elapsed)
-        $used += $width
-    } else {
-        $tail = '{0}  {1}' -f $spin, (Format-Elapsed $Elapsed)
-    }
-    Write-Host ($tail + (' ' * [Math]::Max(0, (Get-ConsoleWidth) - $used - $tail.Length))) -NoNewline
+# "3 of 7  Label" while $script:Progress has a total, else the label
+function Get-StepText([string]$Label) {
+    if ($script:Progress -and $script:Progress.Total) { '{0} of {1}  {2}' -f $script:Progress.Index, $script:Progress.Total, $Label } else { $Label }
 }
-function Clear-LiveLine { Write-Host ("`r" + (' ' * (Get-ConsoleWidth)) + "`r") -NoNewline }
-# Waits until $IsDone returns true, showing the live line meanwhile
-function Wait-WithSpinner([scriptblock]$IsDone) {
-    $live = -not $script:ProgressHidden
+# Waits until $IsDone returns true, showing the live line meanwhile (-Label, else the Label of $script:Progress)
+function Wait-WithSpinner([scriptblock]$IsDone, [string]$Label = '') {
+    if (-not $Label) { $Label = if ($script:Progress -and $script:Progress.Label) { $script:Progress.Label } else { 'Working' } }
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    $n = 0
     try {
         while (-not (& $IsDone)) {
-            if ($live) { Write-LiveLine $n $sw.Elapsed }
-            $n++
+            Write-LiveLine (Get-StepText $Label) $sw.Elapsed
             Start-Sleep -Milliseconds 250
         }
-    } finally {
-        if ($live) { Clear-LiveLine }
-    }
+    } finally { Clear-LiveLine }
 }
 # "[ OK ] <label>  m:ss" or "[FAIL] <label>  m:ss"
 function Write-StepResult([bool]$Ok, [string]$Label, [TimeSpan]$Elapsed) {
     if ($script:ProgressHidden) { return }
     if ($Ok) { Write-Host '  [ OK ]' -ForegroundColor Green -NoNewline } else { Write-Host '  [FAIL]' -ForegroundColor Red -NoNewline }
-    Write-Host " $Label  " -ForegroundColor White -NoNewline
+    Write-Host (' {0,-34} ' -f $Label) -NoNewline
     Write-Host (Format-Elapsed $Elapsed) -ForegroundColor DarkGray
 }
-# Runs a program as one step: its label and the live line while it runs, its output appended to
+# Runs a program as one step: the live line while it runs, its output appended to
 # $LogPath, then the step result; on failure its last lines and the log path. True when it exits 0.
 function Invoke-Step([string]$Label, [string]$FilePath, [string[]]$ArgumentList, [string]$LogPath) {
     $out = [IO.Path]::GetTempFileName()
     $err = [IO.Path]::GetTempFileName()
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $code = $null; $msg = ''
-    if (-not $script:ProgressHidden) { Write-Host "  $Label" -ForegroundColor White }
     try {
         $p = Start-Process -FilePath $FilePath -ArgumentList $ArgumentList -WindowStyle Hidden -PassThru `
             -RedirectStandardOutput $out -RedirectStandardError $err -ErrorAction Stop
         $null = $p.Handle      # keeps the exit code readable after it ends
-        Wait-WithSpinner ({ $p.HasExited }.GetNewClosure())
+        Wait-WithSpinner ({ $p.HasExited }.GetNewClosure()) $Label
         $p.WaitForExit()
         $code = $p.ExitCode
     } catch { $msg = $_.Exception.Message }
@@ -591,12 +602,10 @@ function Invoke-Step([string]$Label, [string]$FilePath, [string[]]$ArgumentList,
     } catch {}
     $ok = ($code -eq 0)
     if (-not $script:ProgressHidden) {
-        # Replace the label line with the result
-        try { [Console]::SetCursorPosition(0, [Console]::CursorTop - 1); Clear-LiveLine } catch {}
         Write-StepResult $ok $Label $sw.Elapsed
         if (-not $ok) {
             $lines | Select-Object -Last 10 | ForEach-Object { Write-Host "         $_" -ForegroundColor Gray }
-            Write-Host "  Full log: $LogPath" -ForegroundColor Gray
+            Say "  Full log: $LogPath" 'Gray'
         }
     }
     return $ok
@@ -651,12 +660,12 @@ function Update-OnePackage($pkg, $protect, $dirs, [bool]$CanCloseWindows) {
             # Close it before every attempt: some apps get restarted by a helper or tray icon
             $procs = Get-AppProcesses $pkg $dirs
             if (@($procs | Where-Object { $protect -contains $_.Id }).Count) {
-                Log '  Skipped: this window runs inside it. The weekly task will update it.' 'Yellow'
+                Log 'Skipped: this window runs inside it. The weekly task will update it.' 'Yellow'
                 return 'skipped'
             }
             $shown = @($procs | Where-Object { Test-HasWindow $_ })
             if ($shown.Count -and -not $CanCloseWindows) {
-                Log "  Skipped: open in a window ($(Get-ProcNames $shown)). $(if ($RunMode) { 'The weekly task tries again next week.' } else { 'Close it and update again.' })" 'Yellow'
+                Log "Skipped: open in a window ($(Get-ProcNames $shown)). $(if ($RunMode) { 'The weekly task tries again next week.' } else { 'Close it and update again.' })" 'Yellow'
                 return 'skipped'
             }
             if ($procs.Count) { $reopen += Close-AppProcesses $procs }
@@ -690,7 +699,7 @@ function Update-OnePackage($pkg, $protect, $dirs, [bool]$CanCloseWindows) {
                 if ($now -and $now.IsUpdateAvailable -and "$($now.InstalledVersion)" -eq "$($pkg.InstalledVersion)") {
                     $status = 'NotChanged'; $detail = "still $($now.InstalledVersion) after install"
                 } else {
-                    Log "  Updated$(if ($reboot) { ' (restart needed)' })" 'Green'
+                    Log "Updated$(if ($reboot) { ' (restart needed)' })" 'Green'
                     if ($reboot) { $script:RebootNeeded = $true }
                     return 'ok'
                 }
@@ -698,26 +707,26 @@ function Update-OnePackage($pkg, $protect, $dirs, [bool]$CanCloseWindows) {
             # winget lists it as installed but cannot find it to update (a winget bug, seen with
             # zip-based apps like FFmpeg): retrying does not help, a one-time reinstall does
             if ($detail -match 'No (installed )?packages? (matched|found)' -or $detail -match '8A150014') {
-                Log "  Skipped: winget cannot find the installed copy to update. Fix once in PowerShell:" 'Yellow'
-                Log "    winget uninstall --id $($pkg.Id) --exact; winget install --id $($pkg.Id) --exact" 'Yellow'
+                Log "Skipped: winget cannot find the installed copy to update. Fix once in PowerShell:" 'Yellow'
+                Log "       winget uninstall --id $($pkg.Id) --exact; winget install --id $($pkg.Id) --exact" 'Yellow'
                 return 'skipped'
             }
             if ($status -eq 'NoApplicableUpgrade') {
-                Log '  Skipped: winget has no update that fits this install.' 'Yellow'
+                Log 'Skipped: winget has no update that fits this install.' 'Yellow'
                 return 'skipped'
             }
             # Trust what is installed over what was reported: if the update is in, it worked
             # (e.g. winget.exe 0x8A15002B 'no applicable update' after an earlier attempt installed it)
             $now = Get-WinGetPackage -Id $pkg.Id -MatchOption Equals -ErrorAction SilentlyContinue | Select-Object -First 1
             if ($now -and -not $now.IsUpdateAvailable -and "$($now.InstalledVersion)" -ne "$($pkg.InstalledVersion)") {
-                Log "  Updated (now $($now.InstalledVersion))" 'Green'
+                Log "Updated (now $($now.InstalledVersion))" 'Green'
                 return 'ok'
             }
-            Log "  Attempt $try failed: $status, $detail" 'Yellow'
+            Log "Attempt $try failed: $status, $detail" 'Yellow'
             # Often another installer (Windows Update, msiexec) was busy: wait before retrying
             if ($try -lt 3) { Start-Sleep -Seconds 60 }
         }
-        Log '  FAILED after 3 attempts' 'Red'
+        Log 'Not updated after 3 attempts' 'Red'
         return 'failed'
     } finally {
         if ($reopen.Count) { Open-Apps $reopen }
@@ -780,7 +789,7 @@ function Invoke-Update {
             }
             if ($open.Count) {
                 Say '  Open apps to close and reopen:' 'Yellow'
-                foreach ($o in $open) { Say "    $($o.Name)  ($($o.Procs))" 'Gray' }
+                foreach ($o in $open) { Say "         $($o.Name)  ($($o.Procs))" 'Gray' }
                 if (Read-Confirm 'Close them to update? Save your work first') {
                     foreach ($o in $open) { $closeOk[$o.Id] = $true }
                 } else {
@@ -792,8 +801,8 @@ function Invoke-Update {
         $i = 0
         foreach ($p in $pkgs) {
             $i++
-            $script:Progress = @{ Index = $i; Total = $pkgs.Count }
-            if (Test-Pinned $p.Id $pins) { Log "$($p.Name): pinned, skipped" 'DarkGray'; $n.skipped++; continue }
+            $script:Progress = @{ Index = $i; Total = $pkgs.Count; Label = "$($p.Name)" }
+            if (Test-Pinned $p.Id $pins) { Log "$($p.Name): pinned, skipped" 'Gray'; $n.skipped++; continue }
             $n[(Update-OnePackage $p $protect $dirsOf[$p.Id] ([bool]$closeOk[$p.Id]))]++
         }
         $script:Progress = $null
@@ -801,10 +810,10 @@ function Invoke-Update {
         if ($script:RebootNeeded) { $summary += ', restart needed' }
         Log "==== Done: $summary ====" -FileOnly
         Say ''
-        Say "  Done: $summary" $(if ($n.failed) { 'Red' } else { 'Green' })
+        Say "  $($summary.Substring(0, 1).ToUpper())$($summary.Substring(1))" $(if ($n.failed) { 'Red' } else { 'Green' })
         Save-Last $summary
     } catch {
-        Log "Error: $($_.Exception.Message)" 'Red'
+        Log "$($_.Exception.Message)" 'Red'
         Save-Last 'error, see log'
     } finally {
         $mutex.ReleaseMutex(); $mutex.Dispose()
@@ -1032,14 +1041,14 @@ function Show-Settings {
                 $in = "$(Read-Host "  Day, e.g. Sun or Sunday [$RunDay]")".Trim()
                 if (-not $in) { Say '  Day unchanged.' 'Gray'; break }
                 $match = @($Days | Where-Object { $in.Length -ge 2 -and $_.StartsWith($in, 'OrdinalIgnoreCase') })
-                if ($match.Count -ne 1) { Say "  Not a day: $in" 'Red'; break }
+                if ($match.Count -ne 1) { Say "  Not a day: $in" 'Yellow'; break }
                 $script:RunDay = $match[0]
                 Save-Schedule
             }
             '2' {
                 $in = "$(Read-Host "  Time, 24-hour HH:mm [$RunAt]")".Trim()
                 if (-not $in) { Say '  Time unchanged.' 'Gray'; break }
-                if ($in -notmatch '^([01]?\d|2[0-3]):([0-5]\d)$') { Say "  Not a time: $in (e.g. 23:45)" 'Red'; break }
+                if ($in -notmatch '^([01]?\d|2[0-3]):([0-5]\d)$') { Say "  Not a time: $in (e.g. 23:45)" 'Yellow'; break }
                 $script:RunAt = '{0:00}:{1}' -f [int]$Matches[1], $Matches[2]
                 Save-Schedule
             }
@@ -1087,7 +1096,7 @@ function Move-FromOldName {
 #  MAIN
 # =====================================================================
 if ($RunMode) {
-    if (-not $IsAdmin) { Log 'Error: the weekly task is not running as admin. Turn the weekly update off and on again.' 'Red'; exit 1 }
+    if (-not $IsAdmin) { Log 'The weekly task is not running as admin. Turn the weekly update off and on again.' 'Red'; exit 1 }
     Invoke-Update
     exit 0
 }
@@ -1272,10 +1281,10 @@ while ($true) {
         switch ($choice) {
             '1' { if ((Get-TaskState) -eq 'off') { Enable-WeeklyTask } else { Disable-WeeklyTask } }
             '2' { Invoke-Update }
-            '3' { if (Test-Path -LiteralPath $LogFile) { Start-Process notepad.exe -ArgumentList "`"$LogFile`""; Say '  Log opened in Notepad.' 'Green' } else { Say '  No log yet.' 'Yellow' } }
+            '3' { if (Test-Path -LiteralPath $LogFile) { Start-Process notepad.exe -ArgumentList "`"$LogFile`""; Say '  Log opened in Notepad.' 'Green' } else { Say '  No log yet.' 'Gray' } }
         }
     } catch {
-        Say "  Error: $($_.Exception.Message)" 'Red'
+        Say "  $($_.Exception.Message)" 'Red'
     }
     if ($choice -ne '3') { $last = $choice }
     if ((Read-Footer) -eq '0') { break }

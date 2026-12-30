@@ -15,7 +15,7 @@
 #   PC only connects out, so a locked-down PC can Send and Fetch even when it cannot open a port
 # =============================================================================
 
-$Version   = '2026.12.19.3'
+$Version   = '2026.12.30'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/filesend.ps1'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'filesend'
 $Port      = 53318
@@ -27,7 +27,35 @@ $BadCode   = 'Transfer code differs on the two PCs'
 $ProgressPreference = 'SilentlyContinue'
 
 # >>> say
-function Say($msg, $color = 'Gray') { Write-Host $msg -ForegroundColor $color }
+function Say($msg, $color = 'Gray') {
+    if ($script:SayHidden) { return }
+    $tag = @{ Green = ' OK '; Yellow = 'WARN'; Red = 'FAIL'; Gray = 'INFO' }["$color"]
+    if ($tag -and "$msg" -match '^  \S') {
+        Write-Host "  [$tag]" -ForegroundColor $color -NoNewline
+        Write-Host " $("$msg".Substring(2))"
+    } else { Write-Host $msg -ForegroundColor $color }
+}
+function Get-ConsoleWidth { try { [Math]::Max(40, [Console]::WindowWidth - 1) } catch { 79 } }
+function Format-Elapsed([TimeSpan]$Elapsed) { '{0}:{1:00}' -f [int][Math]::Floor($Elapsed.TotalMinutes), $Elapsed.Seconds }
+# The one live line, redrawn in place while something runs: "[ /  ] 3 of 7  Label  0:15"
+$script:LiveFrame = 0
+# Not in a hidden run, nor in PowerShell ISE, which cannot redraw a line
+function Test-LiveLine { -not ($script:SayHidden -or $script:ProgressHidden -or $Host.Name -like '*ISE*') }
+function Write-LiveLine([string]$Text, $Elapsed = $null) {
+    if (-not (Test-LiveLine)) { return }
+    $spin = ('|', '/', '-', '\')[$script:LiveFrame % 4]
+    $script:LiveFrame++
+    $time = if ($null -ne $Elapsed) { '  ' + (Format-Elapsed $Elapsed) } else { '' }
+    $room = (Get-ConsoleWidth) - 9 - $time.Length
+    if ($Text.Length -gt $room) { $Text = $Text.Substring(0, $room) }
+    Write-Host "`r  [ $spin  ] " -ForegroundColor Cyan -NoNewline
+    Write-Host $Text -NoNewline
+    Write-Host ($time + (' ' * ($room - $Text.Length))) -ForegroundColor DarkGray -NoNewline
+}
+function Clear-LiveLine {
+    if (-not (Test-LiveLine)) { return }
+    Write-Host ("`r" + (' ' * (Get-ConsoleWidth)) + "`r") -NoNewline
+}
 # <<< say
 
 function Format-Size([double]$bytes) {
@@ -194,60 +222,40 @@ function Read-Confirm([string]$Prompt) {
 
 # >>> progress
 $script:Progress = $null
-function Get-ConsoleWidth { try { [Math]::Max(40, [Console]::WindowWidth - 1) } catch { 79 } }
-function Format-Elapsed([TimeSpan]$Elapsed) { '{0}:{1:00}' -f [int][Math]::Floor($Elapsed.TotalMinutes), $Elapsed.Seconds }
-function Write-LiveLine([int]$Frame, [TimeSpan]$Elapsed) {
-    $spin = ('|', '/', '-', '\')[$Frame % 4]
-    $used = 2
-    Write-Host "`r  " -NoNewline
-    if ($script:Progress -and $script:Progress.Total) {
-        $width = 30
-        $done  = [int][Math]::Floor(($script:Progress.Index - 1) * $width / [Math]::Max(1, $script:Progress.Total))
-        Write-Host ([string][char]0x2588 * $done) -ForegroundColor Cyan -NoNewline
-        Write-Host ([string][char]0x2591 * ($width - $done)) -ForegroundColor DarkGray -NoNewline
-        $tail = '  {0} of {1}   {2}  {3}' -f $script:Progress.Index, $script:Progress.Total, $spin, (Format-Elapsed $Elapsed)
-        $used += $width
-    } else {
-        $tail = '{0}  {1}' -f $spin, (Format-Elapsed $Elapsed)
-    }
-    Write-Host ($tail + (' ' * [Math]::Max(0, (Get-ConsoleWidth) - $used - $tail.Length))) -NoNewline
+# "3 of 7  Label" while $script:Progress has a total, else the label
+function Get-StepText([string]$Label) {
+    if ($script:Progress -and $script:Progress.Total) { '{0} of {1}  {2}' -f $script:Progress.Index, $script:Progress.Total, $Label } else { $Label }
 }
-function Clear-LiveLine { Write-Host ("`r" + (' ' * (Get-ConsoleWidth)) + "`r") -NoNewline }
-# Waits until $IsDone returns true, showing the live line meanwhile
-function Wait-WithSpinner([scriptblock]$IsDone) {
-    $live = -not $script:ProgressHidden
+# Waits until $IsDone returns true, showing the live line meanwhile (-Label, else the Label of $script:Progress)
+function Wait-WithSpinner([scriptblock]$IsDone, [string]$Label = '') {
+    if (-not $Label) { $Label = if ($script:Progress -and $script:Progress.Label) { $script:Progress.Label } else { 'Working' } }
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    $n = 0
     try {
         while (-not (& $IsDone)) {
-            if ($live) { Write-LiveLine $n $sw.Elapsed }
-            $n++
+            Write-LiveLine (Get-StepText $Label) $sw.Elapsed
             Start-Sleep -Milliseconds 250
         }
-    } finally {
-        if ($live) { Clear-LiveLine }
-    }
+    } finally { Clear-LiveLine }
 }
 # "[ OK ] <label>  m:ss" or "[FAIL] <label>  m:ss"
 function Write-StepResult([bool]$Ok, [string]$Label, [TimeSpan]$Elapsed) {
     if ($script:ProgressHidden) { return }
     if ($Ok) { Write-Host '  [ OK ]' -ForegroundColor Green -NoNewline } else { Write-Host '  [FAIL]' -ForegroundColor Red -NoNewline }
-    Write-Host " $Label  " -ForegroundColor White -NoNewline
+    Write-Host (' {0,-34} ' -f $Label) -NoNewline
     Write-Host (Format-Elapsed $Elapsed) -ForegroundColor DarkGray
 }
-# Runs a program as one step: its label and the live line while it runs, its output appended to
+# Runs a program as one step: the live line while it runs, its output appended to
 # $LogPath, then the step result; on failure its last lines and the log path. True when it exits 0.
 function Invoke-Step([string]$Label, [string]$FilePath, [string[]]$ArgumentList, [string]$LogPath) {
     $out = [IO.Path]::GetTempFileName()
     $err = [IO.Path]::GetTempFileName()
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $code = $null; $msg = ''
-    if (-not $script:ProgressHidden) { Write-Host "  $Label" -ForegroundColor White }
     try {
         $p = Start-Process -FilePath $FilePath -ArgumentList $ArgumentList -WindowStyle Hidden -PassThru `
             -RedirectStandardOutput $out -RedirectStandardError $err -ErrorAction Stop
         $null = $p.Handle      # keeps the exit code readable after it ends
-        Wait-WithSpinner ({ $p.HasExited }.GetNewClosure())
+        Wait-WithSpinner ({ $p.HasExited }.GetNewClosure()) $Label
         $p.WaitForExit()
         $code = $p.ExitCode
     } catch { $msg = $_.Exception.Message }
@@ -261,12 +269,10 @@ function Invoke-Step([string]$Label, [string]$FilePath, [string[]]$ArgumentList,
     } catch {}
     $ok = ($code -eq 0)
     if (-not $script:ProgressHidden) {
-        # Replace the label line with the result
-        try { [Console]::SetCursorPosition(0, [Console]::CursorTop - 1); Clear-LiveLine } catch {}
         Write-StepResult $ok $Label $sw.Elapsed
         if (-not $ok) {
             $lines | Select-Object -Last 10 | ForEach-Object { Write-Host "         $_" -ForegroundColor Gray }
-            Write-Host "  Full log: $LogPath" -ForegroundColor Gray
+            Say "  Full log: $LogPath" 'Gray'
         }
     }
     return $ok
@@ -304,9 +310,9 @@ function Read-NewCode([string]$Prompt) {
     while ($true) {
         $s = Read-Host "  $Prompt" -AsSecureString
         if ($s.Length -eq 0) { return $null }
-        if ($s.Length -lt 10) { Say "  Too short: 10 characters or more." 'Red'; continue }
+        if ($s.Length -lt 10) { Say "  Too short: 10 characters or more." 'Yellow'; continue }
         if ((ConvertFrom-Secure (Read-Host '  Confirm code' -AsSecureString)) -cne (ConvertFrom-Secure $s)) {
-            Say "  Codes differ, try again." 'Red'
+            Say "  Codes differ, try again." 'Yellow'
             continue
         }
         return $s
@@ -359,7 +365,7 @@ function Set-SaveDirSetting {
             Say "  Save to: $($Settings.SaveDir)" 'Green'
             return
         }
-        Say "  Cannot use '$path'. Try another folder." 'Red'
+        Say "  Cannot use '$path'. Try another folder." 'Yellow'
     }
 }
 
@@ -670,7 +676,7 @@ function Test-PublicNetwork {
 # Adds the inbound rule from a hidden admin PowerShell, so this window stays a normal one (files can be dropped on it)
 function Enable-Firewall {
     if (Test-Firewall) { return }
-    Say "  Receiving needs a firewall rule, added once. Requesting administrator rights..." 'Yellow'
+    Say "  Receiving needs a firewall rule, added once. Requesting administrator rights..." 'Gray'
     $cmd = "Remove-NetFirewallRule -DisplayName '$RuleName' -ErrorAction SilentlyContinue; " +
            "foreach (`$p in 'TCP', 'UDP') { New-NetFirewallRule -DisplayName '$RuleName' -Direction Inbound -Action Allow " +
            "-Protocol `$p -LocalPort $Port -RemoteAddress LocalSubnet -Profile Private,Domain | Out-Null }"
@@ -803,22 +809,16 @@ function Close-Channel($Ch) {
     try { $Ch.Aes.Dispose(); $Ch.Hmac.Dispose() } catch {}
 }
 
-# Live line: [bar]  45%  120 MB of 300 MB  12 MB/s  0:10
+# Live line: [ /  ] 45%  120 MB of 300 MB  12 MB/s  0:10
 $script:LastDraw = [long]0
 function Write-Transfer([long]$Done, [long]$Total, $Watch) {
     if ($script:ProgressHidden) { return }
     $now = $Watch.ElapsedMilliseconds
     if ($Done -lt $Total -and $now -ge $script:LastDraw -and ($now - $script:LastDraw) -lt 200) { return }
     $script:LastDraw = $now
-    $width = 30
     $frac = if ($Total -gt 0) { [Math]::Min(1.0, $Done / $Total) } else { 1.0 }
-    $fill = [int][Math]::Floor($frac * $width)
     $rate = if ($now -gt 0) { $Done * 1000.0 / $now } else { 0 }
-    Write-Host "`r  " -NoNewline
-    Write-Host ([string][char]0x2588 * $fill) -ForegroundColor Cyan -NoNewline
-    Write-Host ([string][char]0x2591 * ($width - $fill)) -ForegroundColor DarkGray -NoNewline
-    $tail = '  {0,3}%  {1} of {2}  {3}/s  {4}' -f [int][Math]::Floor($frac * 100), (Format-Size $Done), (Format-Size $Total), (Format-Size $rate), (Format-Elapsed $Watch.Elapsed)
-    Write-Host ($tail + (' ' * [Math]::Max(0, (Get-ConsoleWidth) - 2 - $width - $tail.Length))) -NoNewline
+    Write-LiveLine ('{0}%  {1} of {2}  {3}/s' -f [int][Math]::Floor($frac * 100), (Format-Size $Done), (Format-Size $Total), (Format-Size $rate)) $Watch.Elapsed
 }
 
 # =====================================================================
@@ -994,8 +994,8 @@ function Select-Host([string]$Action, [string]$Summary, [switch]$Pull) {
 
 # Files the sending PC skipped (in use, no access, or changed while sent), as it reported them
 function Write-Skipped($r) {
-    foreach ($s in @($r.Skipped | Select-Object -First 10)) { Say "    skipped (in use or no access): $s" 'Yellow' }
-    if ($r.SkippedCount -gt 10) { Say "    and $($r.SkippedCount - 10) more skipped" 'Yellow' }
+    foreach ($s in @($r.Skipped | Select-Object -First 10)) { Say "         skipped (in use or no access): $s" 'Yellow' }
+    if ($r.SkippedCount -gt 10) { Say "         and $($r.SkippedCount - 10) more skipped" 'Yellow' }
 }
 
 function Save-Peer([string]$Address) {
@@ -1012,7 +1012,7 @@ function Invoke-Send {
     $paths = @(Read-DroppedPaths 'files or folders')
     if (-not $paths.Count) { return 'back' }
     $items = @(Get-SendItems $paths)
-    if (-not $items.Count) { Say "  Nothing to send: no files in there." 'Yellow'; return }
+    if (-not $items.Count) { Say "  Nothing to send: no files in there." 'Gray'; return }
     $total = [long]0
     foreach ($it in $items) { $total += $it.Size }
     $summary = '{0} file{1}, {2}' -f $items.Count, $(if ($items.Count -ne 1) { 's' }), (Format-Size $total)
@@ -1034,7 +1034,7 @@ function Invoke-Send {
         $r = Write-Items $ch $items
         $name = Format-PeerName ([string]$reply.name)
         Write-StepResult $true ('{0} file{1} to {2}, {3}' -f $r.Count, $(if ($r.Count -ne 1) { 's' }), $name, (Format-Size $r.Bytes)) $sw.Elapsed
-        foreach ($s in $r.Skipped) { Say "    skipped (in use or no access): $s" 'Yellow' }
+        foreach ($s in $r.Skipped) { Say "         skipped (in use or no access): $s" 'Yellow' }
         Save-Peer $to.Address
     } catch {
         Write-StepResult $false "Not sent to $($to.Name)" $sw.Elapsed
@@ -1072,8 +1072,8 @@ function Invoke-Fetch {
         $r = Read-Items $ch $dir ([long]$reply.total)
         $name = Format-PeerName ([string]$reply.name)
         Write-StepResult $true ('{0} file{1} from {2}, {3}' -f $r.Count, $(if ($r.Count -ne 1) { 's' }), $name, (Format-Size $r.Bytes)) $sw.Elapsed
-        foreach ($s in @($r.Saved | Select-Object -First 10)) { Say "    $s" 'Gray' }
-        if ($r.Saved.Count -gt 10) { Say "    and $($r.Saved.Count - 10) more" 'Gray' }
+        foreach ($s in @($r.Saved | Select-Object -First 10)) { Say "         $s" 'Gray' }
+        if ($r.Saved.Count -gt 10) { Say "         and $($r.Saved.Count - 10) more" 'Gray' }
         Write-Skipped $r
         Save-Peer $from.Address
     } catch {
@@ -1223,16 +1223,16 @@ function Invoke-Receive {
                     Say "  $($r.Peer) tried to Fetch, but nothing is shared." 'Yellow'
                 } elseif ($r.Kind -eq 'sent') {
                     Write-StepResult $true ('{0} file{1} to {2} (fetched), {3}' -f $r.Count, $(if ($r.Count -ne 1) { 's' }), $r.Peer, (Format-Size $r.Bytes)) $sw.Elapsed
-                    foreach ($s in $r.Skipped) { Say "    skipped (in use or no access): $s" 'Yellow' }
+                    foreach ($s in $r.Skipped) { Say "         skipped (in use or no access): $s" 'Yellow' }
                 } else {
                     Write-StepResult $true ('{0} file{1} from {2}, {3}' -f $r.Count, $(if ($r.Count -ne 1) { 's' }), $r.Peer, (Format-Size $r.Bytes)) $sw.Elapsed
-                    foreach ($s in @($r.Saved | Select-Object -First 10)) { Say "    $s" 'Gray' }
-                    if ($r.Saved.Count -gt 10) { Say "    and $($r.Saved.Count - 10) more" 'Gray' }
+                    foreach ($s in @($r.Saved | Select-Object -First 10)) { Say "         $s" 'Gray' }
+                    if ($r.Saved.Count -gt 10) { Say "         and $($r.Saved.Count - 10) more" 'Gray' }
                     Write-Skipped $r
                 }
             } catch {
                 Write-StepResult $false "From $who" $sw.Elapsed
-                Say "    $($_.Exception.Message)" 'Red'
+                Say "         $($_.Exception.Message)" 'Red'
             } finally { $client.Close() }
             # Keys pressed during the transfer would stop the wait
             try { while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) } } catch {}

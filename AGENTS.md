@@ -32,7 +32,9 @@ always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Cla
 - Shared blocks: code between `# >>> <name>` and `# <<< <name>` is copied from `scripts/sync-codes.sh`.
   Never edit inside the markers; edit the block, then run `scripts/lint.sh --fix`. Shared look and
   behaviour belongs in a block. Blocks:
-  - `say`: `Say <text> <colour>` (Cyan headings, White options, Gray info, Green done, Yellow warnings, Red errors, DarkGray progress)
+  - `say`: status messages and the live line. `Say '  <text>' <colour>`: a line indented 2 spaces in Green, Gray, Yellow or Red
+    is a status line and gets its tag (see Status messages); Cyan headings, White lists, DarkGray details and lines indented
+    3 or more spaces are printed as they are. `Write-LiveLine <text> [elapsed]` and `Clear-LiveLine` draw the live line.
   - `menukey`: the menu look and input: `Write-Banner`, `Write-Option` (key blocks), `Read-MenuKey` (one keypress;
     Up/Down move the White key; Left or Esc picks `Back` (`<`), Right picks `More` (`>`), where the menu has them), `Read-Footer` (ends a result screen; `-Again '<Action>'` offers the action again), `Read-Confirm` (critical y/N, needs Enter)
   - `downloads`: `Get-DownloadsFolder`, the real Downloads folder (default output)
@@ -51,9 +53,9 @@ always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Cla
     per-host one is still read and cleaned; `Add-ProfileLine` / `Remove-ProfileLine` keep its encoding); nothing is fetched when it runs, and off/on downloads the latest copy (keeping the old one if the download fails) and says which version it saved. Use `Show-ShortcutSettings '<TITLE>'`
     when the shortcut is the only setting, else `Test-Shortcut` / `Switch-Shortcut` in the script's Settings.
     The block works on `$ScriptUrl`: a function that sets a local `$ScriptUrl` points it at another script (as `shortcuts.ps1` does).
-  - `progress`: long steps (installs, downloads, updates) show one live line, `[bar of steps done]  4 of 7   /  1:23`
-    (spinner and time only when the total is unknown; none when `$script:ProgressHidden`). Set `$script:Progress =
-    @{ Index; Total }` per step and wait with `Wait-WithSpinner`, or run a program with `Invoke-Step <label> <exe> <args> <log>`:
+  - `progress`: long steps (installs, downloads, updates) show the live line, `[ /  ] 4 of 7  <label>  1:23` (the count only when
+    the total is known; none when `$script:ProgressHidden`). Set `$script:Progress = @{ Index; Total; Label }` per step and wait with
+    `Wait-WithSpinner <done?> [label]`, or run a program with `Invoke-Step <label> <exe> <args> <log>`:
     output goes to the log, then `[ OK ] <label>  m:ss`, or `[FAIL]` with its last lines and the log path.
   - `agents`: the known monitoring agents and what each kind typically sees, `Get-Inventory`, `Find-Agents`, and the
     agent report (`Add-Agent*`, `Save-AgentReport` to `$script:AgentOutDir`, default Downloads). Used by `sysinfo`
@@ -76,6 +78,18 @@ always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Cla
   hidden or scheduled run never closes a windowed app or empties the Recycle Bin. Removable drives have no Recycle Bin.
 - Secrets: never hard-coded; ask once, save DPAPI-encrypted (`ConvertFrom-SecureString`) in `settings.json`.
 - Renaming a tool: on first run, move the old name's scheduled task, shortcut and files, then remove them.
+
+## Status messages
+
+One standard here and in therepos/proxmox; change both together.
+
+- Four tags, added by `Say` from the colour: `[ OK ]` (Green) done or as it should be, `[INFO]` (Gray) a neutral fact, a wait,
+  `Cancelled.` or `Skipped.`, `[WARN]` (Yellow) take care, or an entry to correct, `[FAIL]` (Red) it did not work.
+- The text says the result without repeating the tag: no `DONE`, `FAILED`, `Error:`, `Warning:` (`3 of 3 updated`). A line that
+  goes on from the one above is indented 9 spaces, under its text, and has no tag.
+- While something runs there is one live line, `[ /  ] 3 of 7  Label  0:15`: the turning `/` sits where the tag comes, no drawn
+  bar. It is replaced by `[ OK ] Label  0:15` or `[FAIL]`. Only `Write-LiveLine` draws it.
+- Lint checks hand-written tags, repeated tags and own live lines.
 
 ## Menus (see zipper.ps1)
 

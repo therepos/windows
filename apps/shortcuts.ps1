@@ -16,7 +16,7 @@
 #   No admin. The list is apps/index.json in the repo (built by scripts/docgen-pages.py)
 # =============================================================================
 
-$Version   = '2026.12.19.3'
+$Version   = '2026.12.30'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/shortcuts.ps1'
 $IndexUrl  = 'https://github.com/therepos/windows/raw/main/apps/index.json'
 $PageSize  = 20
@@ -26,7 +26,35 @@ $PageUrl   = 'https://therepos.github.io/windows'
 $ProgressPreference = 'SilentlyContinue'
 
 # >>> say
-function Say($msg, $color = 'Gray') { Write-Host $msg -ForegroundColor $color }
+function Say($msg, $color = 'Gray') {
+    if ($script:SayHidden) { return }
+    $tag = @{ Green = ' OK '; Yellow = 'WARN'; Red = 'FAIL'; Gray = 'INFO' }["$color"]
+    if ($tag -and "$msg" -match '^  \S') {
+        Write-Host "  [$tag]" -ForegroundColor $color -NoNewline
+        Write-Host " $("$msg".Substring(2))"
+    } else { Write-Host $msg -ForegroundColor $color }
+}
+function Get-ConsoleWidth { try { [Math]::Max(40, [Console]::WindowWidth - 1) } catch { 79 } }
+function Format-Elapsed([TimeSpan]$Elapsed) { '{0}:{1:00}' -f [int][Math]::Floor($Elapsed.TotalMinutes), $Elapsed.Seconds }
+# The one live line, redrawn in place while something runs: "[ /  ] 3 of 7  Label  0:15"
+$script:LiveFrame = 0
+# Not in a hidden run, nor in PowerShell ISE, which cannot redraw a line
+function Test-LiveLine { -not ($script:SayHidden -or $script:ProgressHidden -or $Host.Name -like '*ISE*') }
+function Write-LiveLine([string]$Text, $Elapsed = $null) {
+    if (-not (Test-LiveLine)) { return }
+    $spin = ('|', '/', '-', '\')[$script:LiveFrame % 4]
+    $script:LiveFrame++
+    $time = if ($null -ne $Elapsed) { '  ' + (Format-Elapsed $Elapsed) } else { '' }
+    $room = (Get-ConsoleWidth) - 9 - $time.Length
+    if ($Text.Length -gt $room) { $Text = $Text.Substring(0, $room) }
+    Write-Host "`r  [ $spin  ] " -ForegroundColor Cyan -NoNewline
+    Write-Host $Text -NoNewline
+    Write-Host ($time + (' ' * ($room - $Text.Length))) -ForegroundColor DarkGray -NoNewline
+}
+function Clear-LiveLine {
+    if (-not (Test-LiveLine)) { return }
+    Write-Host ("`r" + (' ' * (Get-ConsoleWidth)) + "`r") -NoNewline
+}
 # <<< say
 
 # >>> menukey
@@ -439,7 +467,7 @@ function Show-Scripts {
         $note = $null
         if ($k -eq '0') { return 'quit' }
         if ($k -eq $reload) {
-            Say '  Loading the script list ...' 'DarkGray'
+            Say '  Loading the script list...' 'Gray'
             Update-Catalog
             $page = 0; $last = ''
             if (-not $script:CatalogLoaded) { $note = @{ Text = 'Still not loaded. Check the connection.'; Color = 'Red' } }
@@ -454,7 +482,7 @@ function Show-Scripts {
         $name = $shown[$Keys.IndexOf($k)].Name
         if (Test-ScriptOn $name) { $note = Disable-Script $name }
         else {
-            Say "  Downloading $name ..." 'DarkGray'
+            Say "  Downloading $name..." 'Gray'
             $note = Enable-Script $name
         }
     }
@@ -462,7 +490,7 @@ function Show-Scripts {
 
 function Invoke-Update {
     $names = @(Get-OnNames)
-    if (-not $names.Count) { Say '  No shortcut is on.' 'Yellow'; return }
+    if (-not $names.Count) { Say '  No shortcut is on.' 'Gray'; return }
     $failed = 0
     foreach ($n in $names) {
         $ScriptUrl = Get-ScriptUrl $n
@@ -471,10 +499,10 @@ function Invoke-Update {
             Unblock-File -LiteralPath (Get-ShortcutCopy) -ErrorAction SilentlyContinue
             $new = Get-CopyVersion $n
             $v = if ($new -and $old -and $new -ne $old) { "$old -> $new" } elseif ($new) { "$new" } else { 'latest' }
-            Say ("  [ OK ] {0,-14} {1}" -f $n, $v) 'Green'
+            Say ("  {0,-14} {1}" -f $n, $v) 'Green'
         } else {
             $failed++
-            Say ("  [FAIL] {0,-14} download failed, kept the saved copy" -f $n) 'Red'
+            Say ("  {0,-14} download failed, kept the saved copy" -f $n) 'Red'
         }
     }
     Say ''
@@ -634,7 +662,7 @@ function Show-FolderLeft($folder) {
 Set-WindowRight
 Clear-Host
 Say ''
-Say '  Loading the script list ...' 'DarkGray'
+Say '  Loading the script list...' 'Gray'
 Update-Catalog
 Clear-Host
 $last = ''

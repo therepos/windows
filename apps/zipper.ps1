@@ -12,7 +12,7 @@
 #   Uses an installed 7-Zip, else downloads 7za.exe into %LOCALAPPDATA%\zipper (no admin)
 # =============================================================================
 
-$Version         = '2026.12.19.3'
+$Version         = '2026.12.30'
 $DefaultSplitMB  = 500
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/zipper.ps1'
 $ToolDir         = Join-Path $env:LOCALAPPDATA 'zipper'
@@ -22,7 +22,35 @@ $SevenZrUrl      = 'https://www.7-zip.org/a/7zr.exe'
 $ProgressPreference = 'SilentlyContinue'
 
 # >>> say
-function Say($msg, $color = 'Gray') { Write-Host $msg -ForegroundColor $color }
+function Say($msg, $color = 'Gray') {
+    if ($script:SayHidden) { return }
+    $tag = @{ Green = ' OK '; Yellow = 'WARN'; Red = 'FAIL'; Gray = 'INFO' }["$color"]
+    if ($tag -and "$msg" -match '^  \S') {
+        Write-Host "  [$tag]" -ForegroundColor $color -NoNewline
+        Write-Host " $("$msg".Substring(2))"
+    } else { Write-Host $msg -ForegroundColor $color }
+}
+function Get-ConsoleWidth { try { [Math]::Max(40, [Console]::WindowWidth - 1) } catch { 79 } }
+function Format-Elapsed([TimeSpan]$Elapsed) { '{0}:{1:00}' -f [int][Math]::Floor($Elapsed.TotalMinutes), $Elapsed.Seconds }
+# The one live line, redrawn in place while something runs: "[ /  ] 3 of 7  Label  0:15"
+$script:LiveFrame = 0
+# Not in a hidden run, nor in PowerShell ISE, which cannot redraw a line
+function Test-LiveLine { -not ($script:SayHidden -or $script:ProgressHidden -or $Host.Name -like '*ISE*') }
+function Write-LiveLine([string]$Text, $Elapsed = $null) {
+    if (-not (Test-LiveLine)) { return }
+    $spin = ('|', '/', '-', '\')[$script:LiveFrame % 4]
+    $script:LiveFrame++
+    $time = if ($null -ne $Elapsed) { '  ' + (Format-Elapsed $Elapsed) } else { '' }
+    $room = (Get-ConsoleWidth) - 9 - $time.Length
+    if ($Text.Length -gt $room) { $Text = $Text.Substring(0, $room) }
+    Write-Host "`r  [ $spin  ] " -ForegroundColor Cyan -NoNewline
+    Write-Host $Text -NoNewline
+    Write-Host ($time + (' ' * ($room - $Text.Length))) -ForegroundColor DarkGray -NoNewline
+}
+function Clear-LiveLine {
+    if (-not (Test-LiveLine)) { return }
+    Write-Host ("`r" + (' ' * (Get-ConsoleWidth)) + "`r") -NoNewline
+}
 # <<< say
 
 function Format-Size([double]$bytes) {
@@ -53,7 +81,7 @@ function Get-SevenZip {
     if ($found) { return $found }
 
     Say ""
-    Say "  7-Zip not found. Downloading the standalone version (about 2 MB, no admin)..." 'Yellow'
+    Say "  7-Zip not found. Downloading the standalone version (about 2 MB, no admin)..." 'Gray'
     try {
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
         New-Item -ItemType Directory -Path $ToolDir -Force | Out-Null
@@ -304,7 +332,7 @@ function Get-Password([switch]$Confirm) {
         $s = Read-Host '  Zip password (blank = menu)' -AsSecureString
         if ($s.Length -eq 0) { return $null }
         if ($Confirm -and (ConvertFrom-Secure (Read-Host '  Confirm password' -AsSecureString)) -cne (ConvertFrom-Secure $s)) {
-            Say "  Passwords differ, try again." 'Red'
+            Say "  Passwords differ, try again." 'Yellow'
             continue
         }
         $Settings.Password = $s | ConvertFrom-SecureString
@@ -345,7 +373,7 @@ function Set-PasswordSetting {
             Say "  Password saved." 'Green'
             return
         }
-        Say "  Passwords differ, try again." 'Red'
+        Say "  Passwords differ, try again." 'Yellow'
     }
 }
 
@@ -361,7 +389,7 @@ function Set-OutDirSetting {
             Say "  Save to: $($Settings.OutDir)" 'Green'
             return
         }
-        Say "  Cannot use '$path'. Try another folder." 'Red'
+        Say "  Cannot use '$path'. Try another folder." 'Yellow'
     }
 }
 
@@ -376,7 +404,7 @@ function Set-SplitSetting {
             Say $(if ($mb -eq 0) { "  Split: never" } else { "  Split: $mb MB parts" }) 'Green'
             return
         }
-        Say "  Please type a whole number, e.g. 500." 'Red'
+        Say "  Please type a whole number, e.g. 500." 'Yellow'
     }
 }
 
@@ -614,12 +642,12 @@ function Invoke-Zip {
 
     Say ""
     Say "  $($targets.Count) item(s), $(Format-Size $total) before compression." 'Gray'
-    if ($split) { Say "  Over $SplitMB MB - will split into $SplitMB MB parts." 'Yellow' }
-    Say "  Zipping..." 'Cyan'
+    if ($split) { Say "  Over $SplitMB MB - will split into $SplitMB MB parts." 'Gray' }
+    Say "  Zipping..." 'Gray'
     $r = Invoke-SevenZip $args7z
     if ($r.Code -ge 2) {
         Get-ChildItem -LiteralPath $outDir -Filter "$(Split-Path $base -Leaf).7z*" | Remove-Item -Force -ErrorAction SilentlyContinue
-        Say "  FAILED: $($r.Error)" 'Red'
+        Say "  Not zipped: $($r.Error)" 'Red'
         return
     }
 
@@ -636,10 +664,10 @@ function Invoke-Zip {
     }
 
     Say ""
-    Say "  DONE - $($saved.Count) file(s)" 'Green'
-    foreach ($f in $saved) { Say ("    {0}  ({1})" -f $f.FullName, (Format-Size $f.Length)) 'Green' }
-    if ($r.Code -eq 1) { Say "  Warning: some files were skipped. Details: $SevenZipLog" 'Yellow' }
-    if ($saved.Count -gt 1) { Say "  Keep all parts together in one folder to unzip." 'Yellow' }
+    Say "  $($saved.Count) file(s) saved" 'Green'
+    foreach ($f in $saved) { Say ("         {0}  ({1})" -f $f.FullName, (Format-Size $f.Length)) 'Gray' }
+    if ($r.Code -eq 1) { Say "  Some files were skipped. Details: $SevenZipLog" 'Yellow' }
+    if ($saved.Count -gt 1) { Say "  Keep all parts together in one folder to unzip." 'Gray' }
 }
 
 # =====================================================================
@@ -685,7 +713,7 @@ function Invoke-Unzip {
         $stem = $name -replace '\.001$', '' -replace '\.7z$', ''
         if ($arc -match '\.001$') {
             $problem = Test-SplitSet $arc
-            if ($problem) { Say "  SKIPPED $stem - $problem" 'Red'; continue }
+            if ($problem) { Say "  $stem not extracted: $problem" 'Red'; continue }
         }
         # A new folder each time, so files edited after an earlier unzip are never overwritten
         $destBase = Join-Path (Get-OutputDir $arc) "$stem-extracted"
@@ -694,18 +722,18 @@ function Invoke-Unzip {
         New-Item -ItemType Directory -Path $dest -Force | Out-Null
 
         for ($attempt = 1; $attempt -le 4; $attempt++) {
-            Say "  Extracting $stem..." 'Cyan'
+            Say "  Extracting $stem..." 'Gray'
             $r = Invoke-SevenZip @('x', "-p$password", '-y', "-o$dest", $arc)
-            if ($r.Code -eq 0) { $ok++; Say "    done -> $dest" 'Green'; break }
+            if ($r.Code -eq 0) { $ok++; Say "  $stem -> $dest" 'Green'; break }
             if ($r.Code -eq 1) {
                 $ok++
-                Say "    done -> $dest" 'Green'
-                Say "    Warning: some files were skipped. Details: $SevenZipLog" 'Yellow'
+                Say "  $stem -> $dest" 'Green'
+                Say "  Some files were skipped. Details: $SevenZipLog" 'Yellow'
                 break
             }
-            if ($r.Error -notmatch 'password' -or $attempt -eq 4) { Say "  SKIPPED $stem - $($r.Error)" 'Red'; break }
+            if ($r.Error -notmatch 'password' -or $attempt -eq 4) { Say "  $stem not extracted: $($r.Error)" 'Red'; break }
             $s = Read-Host "  Wrong password, try again ($attempt/3, blank = skip)" -AsSecureString
-            if ($s.Length -eq 0) { Say "  SKIPPED $stem" 'Red'; break }
+            if ($s.Length -eq 0) { Say "  Skipped $stem" 'Gray'; break }
             $password = ConvertFrom-Secure $s
         }
         if (-not (Get-ChildItem -LiteralPath $dest -Force -ErrorAction SilentlyContinue)) {
@@ -713,7 +741,7 @@ function Invoke-Unzip {
         }
     }
     Say ""
-    Say "  DONE - $ok of $($archives.Count) extracted" $(if ($ok -eq $archives.Count) { 'Green' } else { 'Yellow' })
+    Say "  $ok of $($archives.Count) extracted" $(if ($ok -eq $archives.Count) { 'Green' } else { 'Yellow' })
 }
 
 # =====================================================================

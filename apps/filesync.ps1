@@ -24,7 +24,7 @@
 #   Folders are kept only while the window is open (fine on a shared PC). No admin, no downloads
 # =============================================================================
 
-$Version      = '2026.12.19.3'
+$Version      = '2026.12.30'
 $ToolDir      = Join-Path $env:LOCALAPPDATA 'filesync'
 $ScriptUrl    = 'https://github.com/therepos/windows/raw/main/apps/filesync.ps1'
 $Preview      = 10                      # lines shown before "... and N more"
@@ -36,7 +36,35 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference    = 'SilentlyContinue'
 
 # >>> say
-function Say($msg, $color = 'Gray') { Write-Host $msg -ForegroundColor $color }
+function Say($msg, $color = 'Gray') {
+    if ($script:SayHidden) { return }
+    $tag = @{ Green = ' OK '; Yellow = 'WARN'; Red = 'FAIL'; Gray = 'INFO' }["$color"]
+    if ($tag -and "$msg" -match '^  \S') {
+        Write-Host "  [$tag]" -ForegroundColor $color -NoNewline
+        Write-Host " $("$msg".Substring(2))"
+    } else { Write-Host $msg -ForegroundColor $color }
+}
+function Get-ConsoleWidth { try { [Math]::Max(40, [Console]::WindowWidth - 1) } catch { 79 } }
+function Format-Elapsed([TimeSpan]$Elapsed) { '{0}:{1:00}' -f [int][Math]::Floor($Elapsed.TotalMinutes), $Elapsed.Seconds }
+# The one live line, redrawn in place while something runs: "[ /  ] 3 of 7  Label  0:15"
+$script:LiveFrame = 0
+# Not in a hidden run, nor in PowerShell ISE, which cannot redraw a line
+function Test-LiveLine { -not ($script:SayHidden -or $script:ProgressHidden -or $Host.Name -like '*ISE*') }
+function Write-LiveLine([string]$Text, $Elapsed = $null) {
+    if (-not (Test-LiveLine)) { return }
+    $spin = ('|', '/', '-', '\')[$script:LiveFrame % 4]
+    $script:LiveFrame++
+    $time = if ($null -ne $Elapsed) { '  ' + (Format-Elapsed $Elapsed) } else { '' }
+    $room = (Get-ConsoleWidth) - 9 - $time.Length
+    if ($Text.Length -gt $room) { $Text = $Text.Substring(0, $room) }
+    Write-Host "`r  [ $spin  ] " -ForegroundColor Cyan -NoNewline
+    Write-Host $Text -NoNewline
+    Write-Host ($time + (' ' * ($room - $Text.Length))) -ForegroundColor DarkGray -NoNewline
+}
+function Clear-LiveLine {
+    if (-not (Test-LiveLine)) { return }
+    Write-Host ("`r" + (' ' * (Get-ConsoleWidth)) + "`r") -NoNewline
+}
 # <<< say
 
 # =====================================================================
@@ -192,7 +220,7 @@ function Resolve-Folder([string]$answer) {
     $path = [Environment]::ExpandEnvironmentVariables($answer.Trim().Trim('"').Trim("'"))
     if ($path -match '^[A-Za-z]:$') { $path += '\' }
     if (-not (Test-PathQuiet $path 'Container')) {
-        Say "  Cannot open '$path'. Check the path, or that OneDrive is signed in." 'Red'
+        Say "  Cannot open '$path'. Check the path, or that OneDrive is signed in." 'Yellow'
         return $null
     }
     try { Get-ChildItem -LiteralPath $path -Force -ErrorAction Stop | Select-Object -First 1 | Out-Null }
@@ -247,7 +275,7 @@ function Set-FolderSetting([string]$Which) {
         $p = Resolve-Folder $answer
         if (-not $p) { continue }
         if (Test-Overlap $p $other) {
-            Say "  Folder A and Folder B must be separate folders, not one inside the other." 'Red'
+            Say "  Folder A and Folder B must be separate folders, not one inside the other." 'Yellow'
             continue
         }
         $Settings."Folder$Which" = $p
@@ -559,12 +587,13 @@ function Get-ContentKey($f, $errors) {
 function Read-Contents([object[]]$list, $errors) {
     $keys = @{}
     $total = $list.Count
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $next = 0
     for ($i = 0; $i -lt $total; $i++) {
-        Write-Host "`r  Checking contents... $($i + 1) of $total" -NoNewline -ForegroundColor DarkGray
+        if (-not $i -or $sw.ElapsedMilliseconds -ge $next) { Write-LiveLine "$($i + 1) of $total  Checking contents" $sw.Elapsed; $next = $sw.ElapsedMilliseconds + 250 }
         $item = $list[$i]
         $keys[$item.FullName] = Get-ContentKey $item $errors
     }
-    if ($total) { Write-Host "`r  Checking contents... $total file(s) read          " -ForegroundColor DarkGray }
+    if ($total) { Clear-LiveLine; Say "  Contents checked: $total file(s)" 'Gray' }
     $keys
 }
 
@@ -598,9 +627,9 @@ function Get-ByKey($keys) {
 
 function Get-Comparison {
     Say ""
-    Say "  Reading A: $($Settings.FolderA)" 'DarkGray'
+    Say "  Reading A: $($Settings.FolderA)" 'Gray'
     $a = Get-FileMap $Settings.FolderA
-    Say "  Reading B: $($Settings.FolderB)" 'DarkGray'
+    Say "  Reading B: $($Settings.FolderB)" 'Gray'
     $b = Get-FileMap $Settings.FolderB
     $errors = New-Object System.Collections.Generic.List[string]
     foreach ($e in $a.Errors) { $errors.Add($e) }
@@ -723,10 +752,10 @@ function Show-Errors([string[]]$errors) {
     if (-not $errors.Count) { return }
     Say ""
     Say "  $($errors.Count) item(s) could not be read:" 'Yellow'
-    $errors | Select-Object -First 10 | ForEach-Object { Say "    $_" 'Yellow' }
-    if ($errors.Count -gt 10) { Say "    ... and $($errors.Count - 10) more" 'DarkGray' }
-    Say "  Usual fixes: close the file if it is open, check the folder opens in File Explorer," 'DarkGray'
-    Say "  or for OneDrive files choose 'Always keep on this device'." 'DarkGray'
+    $errors | Select-Object -First 10 | ForEach-Object { Say "         $_" 'Yellow' }
+    if ($errors.Count -gt 10) { Say "         ... and $($errors.Count - 10) more" 'DarkGray' }
+    Say "         Usual fixes: close the file if it is open, check the folder opens in File Explorer," 'DarkGray'
+    Say "         or for OneDrive files choose 'Always keep on this device'." 'DarkGray'
 }
 
 # Everything Compare found, as one text file in Downloads
@@ -808,7 +837,7 @@ function Copy-Missing([string]$FromName, [string]$ToName, $Source, [string[]]$Mi
     $title = "$FromName -> ${ToName}: FILES TO COPY"
     Show-List $title $Missing 'Cyan'
     Say ""
-    if (-not (Confirm-Action "Copy $($Missing.Count) file(s) into Folder ${ToName}?" $title $Missing)) { Say "  Skipped." 'Yellow'; return }
+    if (-not (Confirm-Action "Copy $($Missing.Count) file(s) into Folder ${ToName}?" $title $Missing)) { Say "  Skipped." 'Gray'; return }
 
     $copied = 0; $n = 0
     $failed = New-Object System.Collections.Generic.List[string]
@@ -826,7 +855,7 @@ function Copy-Missing([string]$FromName, [string]$ToName, $Source, [string[]]$Mi
             $failed.Add("${rel}: $msg")
         }
     }
-    Say "  DONE - $copied of $($Missing.Count) copied into Folder $ToName" $(if ($failed.Count) { 'Yellow' } else { 'Green' })
+    Say "  $copied of $($Missing.Count) copied into Folder $ToName" $(if ($failed.Count) { 'Yellow' } else { 'Green' })
     Show-Errors $failed
 }
 
@@ -836,7 +865,7 @@ function Confirm-Scan($c) {
     Show-Errors $c.Errors
     Say "  Some items could not be read, so the comparison may be incomplete. Those files are left alone." 'Yellow'
     if ((Read-MenuKey 'Continue anyway? y/n' 'ynYN') -in 'y', 'Y') { return $true }
-    Say "  Cancelled." 'Yellow'
+    Say "  Cancelled." 'Gray'
     return $false
 }
 
@@ -871,7 +900,7 @@ function Invoke-Update([bool]$AtoB, [bool]$BtoA, $c = $null) {
         Say ""
     }
     if (-not $todo.Count) {
-        Say "  Nothing to replace." 'Green'
+        Say "  Nothing to replace." 'Gray'
         $miss = $null
         if ($AtoB -and -not $BtoA) { $miss = @{ To = 'B'; N = $c.MissingB.Count; Key = '2' } }
         if ($BtoA -and -not $AtoB) { $miss = @{ To = 'A'; N = $c.MissingA.Count; Key = '3' } }
@@ -886,9 +915,9 @@ function Invoke-Update([bool]$AtoB, [bool]$BtoA, $c = $null) {
     $bin = @{ A = (Test-RecycleBin $Settings.FolderA); B = (Test-RecycleBin $Settings.FolderB) }
     foreach ($side in @($todo | ForEach-Object { if ($_.Newer -eq 'A') { 'B' } else { 'A' } } | Select-Object -Unique)) {
         if ($bin[$side]) { Say "  Older copies in $side go to the Recycle Bin." 'Gray' }
-        else { Say "  NO RECYCLE BIN ON FOLDER ${side}'S DRIVE - OLDER COPIES THERE ARE REPLACED FOR GOOD." 'Red' }
+        else { Say "  NO RECYCLE BIN ON FOLDER ${side}'S DRIVE - OLDER COPIES THERE ARE REPLACED FOR GOOD." 'Yellow' }
     }
-    if (-not (Confirm-Action "Replace $($todo.Count) older file(s)?" $title $lines -Critical)) { Say "  Skipped." 'Yellow'; return }
+    if (-not (Confirm-Action "Replace $($todo.Count) older file(s)?" $title $lines -Critical)) { Say "  Skipped." 'Gray'; return }
 
     Add-Type -AssemblyName Microsoft.VisualBasic
     $script:HoldingN = 0
@@ -921,7 +950,7 @@ function Invoke-Update([bool]$AtoB, [bool]$BtoA, $c = $null) {
         }
     }
     foreach ($h in @($holdings.Keys)) { Clear-Holding $h }
-    Say "  DONE - $done of $($todo.Count) updated" $(if ($failed.Count) { 'Yellow' } else { 'Green' })
+    Say "  $done of $($todo.Count) updated" $(if ($failed.Count) { 'Yellow' } else { 'Green' })
     if ($script:HoldingN) { Say "  $script:HoldingN older file(s) had paths too long for the Recycle Bin, so they were moved to ~filesync-bin first; restoring them puts them back there." 'Yellow' }
     Show-Errors $failed
 }
@@ -1008,7 +1037,7 @@ function Invoke-Duplicates([string]$Which) {
     Confirm-Folders @($Which)
     $root = $Settings."Folder$Which"
     Say ""
-    Say "  Reading ${Which}: $root" 'DarkGray'
+    Say "  Reading ${Which}: $root" 'Gray'
     $m = Get-FileMap $root
     $errors = New-Object System.Collections.Generic.List[string]
     foreach ($e in $m.Errors) { $errors.Add($e) }
@@ -1046,7 +1075,7 @@ function Invoke-Duplicates([string]$Which) {
     Show-Errors $errors
     Say ""
     Say "  $Which has $($m.Map.Count) file(s)." 'White'
-    if (-not $todo.Count) { Say "  DONE - no duplicates in $Which." 'Green'; return }
+    if (-not $todo.Count) { Say "  No duplicates in $Which." 'Green'; return }
 
     Say ""
     Say "  DUPLICATES IN $Which ($groupCount file(s) exist more than once, $($todo.Count) extra cop$(if ($todo.Count -eq 1) { 'y' } else { 'ies' }), $(Format-Size $bytes))" 'Cyan'
@@ -1057,11 +1086,11 @@ function Invoke-Duplicates([string]$Which) {
 
     $bin = Test-RecycleBin $root
     if ($bin) {
-        if (-not (Confirm-Action "Send $($todo.Count) file(s) to the Recycle Bin?" $title $lines -Critical)) { Say "  Skipped." 'Yellow'; return }
+        if (-not (Confirm-Action "Send $($todo.Count) file(s) to the Recycle Bin?" $title $lines -Critical)) { Say "  Skipped." 'Gray'; return }
     } else {
         if ((Read-MenuKey 'View the full list first? y/n' 'ynYN') -in 'y', 'Y') { Show-Page $title $lines; Say "" }
-        Say "  NO RECYCLE BIN ON THIS DRIVE - DELETING HERE IS PERMANENT AND CANNOT BE UNDONE." 'Red'
-        if ((Read-Host "  Type yes to delete $($todo.Count) file(s) permanently, anything else to skip").Trim() -ne 'yes') { Say "  Skipped." 'Yellow'; return }
+        Say "  NO RECYCLE BIN ON THIS DRIVE - DELETING HERE IS PERMANENT AND CANNOT BE UNDONE." 'Yellow'
+        if ((Read-Host "  Type yes to delete $($todo.Count) file(s) permanently, anything else to skip").Trim() -ne 'yes') { Say "  Skipped." 'Gray'; return }
     }
 
     Add-Type -AssemblyName Microsoft.VisualBasic
@@ -1097,7 +1126,7 @@ function Invoke-Duplicates([string]$Which) {
     }
     Clear-Holding $holding
     $where = if ($bin) { 'sent to the Recycle Bin' } else { 'deleted' }
-    Say "  DONE - $done of $($todo.Count) $where$(if ($removed) { ", $removed empty folder(s) removed" })" $(if ($failed.Count) { 'Yellow' } else { 'Green' })
+    Say "  $done of $($todo.Count) $where$(if ($removed) { ", $removed empty folder(s) removed" })" $(if ($failed.Count) { 'Yellow' } else { 'Green' })
     if ($script:HoldingN) { Say "  $script:HoldingN file(s) had paths too long for the Recycle Bin, so they were moved to $holding first; restoring them puts them back there." 'Yellow' }
     Show-Errors $failed
 }
@@ -1317,7 +1346,7 @@ try {
                 '8' { $nav = @(Show-Duplicates) }
             }
         } catch {
-            Say "  FAILED: $($_.Exception.Message)  (line $($_.InvocationInfo.ScriptLineNumber))" 'Red'
+            Say "  $($_.Exception.Message)  (line $($_.InvocationInfo.ScriptLineNumber))" 'Red'
             Say "  $($_.Exception.GetType().FullName)" 'DarkGray'
             Say "  $($_.ScriptStackTrace -replace "`r?`n", "`n  ")" 'DarkGray'
         }
