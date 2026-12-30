@@ -15,10 +15,40 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # --- Blocks ------------------------------------------------------------------
 BLOCK_NAMES=(say menukey downloads elevate layout shortcut progress agents report)
 
-# say: coloured console output
+# say: status messages and the live line, the same as the admonition block in therepos/proxmox. A Green, Yellow,
+# Red or Gray line indented 2 spaces is a status line and gets its tag; other lines (headings, lists, 3 or more
+# spaces) are printed as they are. $script:SayHidden (a hidden run) prints nothing.
 # shellcheck disable=SC2034  # read via ${!var} below
 BLOCK_say=$(cat <<'BLOCK'
-function Say($msg, $color = 'Gray') { Write-Host $msg -ForegroundColor $color }
+function Say($msg, $color = 'Gray') {
+    if ($script:SayHidden) { return }
+    $tag = @{ Green = ' OK '; Yellow = 'WARN'; Red = 'FAIL'; Gray = 'INFO' }["$color"]
+    if ($tag -and "$msg" -match '^  \S') {
+        Write-Host "  [$tag]" -ForegroundColor $color -NoNewline
+        Write-Host " $("$msg".Substring(2))"
+    } else { Write-Host $msg -ForegroundColor $color }
+}
+function Get-ConsoleWidth { try { [Math]::Max(40, [Console]::WindowWidth - 1) } catch { 79 } }
+function Format-Elapsed([TimeSpan]$Elapsed) { '{0}:{1:00}' -f [int][Math]::Floor($Elapsed.TotalMinutes), $Elapsed.Seconds }
+# The one live line, redrawn in place while something runs: "[ /  ] 3 of 7  Label  0:15"
+$script:LiveFrame = 0
+# Not in a hidden run, nor in PowerShell ISE, which cannot redraw a line
+function Test-LiveLine { -not ($script:SayHidden -or $script:ProgressHidden -or $Host.Name -like '*ISE*') }
+function Write-LiveLine([string]$Text, $Elapsed = $null) {
+    if (-not (Test-LiveLine)) { return }
+    $spin = ('|', '/', '-', '\')[$script:LiveFrame % 4]
+    $script:LiveFrame++
+    $time = if ($null -ne $Elapsed) { '  ' + (Format-Elapsed $Elapsed) } else { '' }
+    $room = (Get-ConsoleWidth) - 9 - $time.Length
+    if ($Text.Length -gt $room) { $Text = $Text.Substring(0, $room) }
+    Write-Host "`r  [ $spin  ] " -ForegroundColor Cyan -NoNewline
+    Write-Host $Text -NoNewline
+    Write-Host ($time + (' ' * ($room - $Text.Length))) -ForegroundColor DarkGray -NoNewline
+}
+function Clear-LiveLine {
+    if (-not (Test-LiveLine)) { return }
+    Write-Host ("`r" + (' ' * (Get-ConsoleWidth)) + "`r") -NoNewline
+}
 BLOCK
 )
 
@@ -191,7 +221,7 @@ function Test-Admin {
     ).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 function Start-Elevated([string]$ScriptUrl) {
-    Write-Host "  Requesting administrator rights..." -ForegroundColor Yellow
+    Write-Host "  [INFO] Requesting administrator rights..." -ForegroundColor Gray
     $run = if ($PSCommandPath) { "& '$($PSCommandPath -replace "'", "''")'" } else { "irm '${ScriptUrl}?$(Get-Random)' | iex" }
     $cmd = "[Net.ServicePointManager]::SecurityProtocol = 'Tls12'; try { $run } catch { Write-Host `$_ -ForegroundColor Red }"
     # Encoded, so Windows Terminal does not split the command at ';' or mangle quotes
@@ -208,7 +238,7 @@ function Start-Elevated([string]$ScriptUrl) {
             $e = $_.Exception
             while ($e.InnerException) { $e = $e.InnerException }
             if ($e -is [ComponentModel.Win32Exception] -and $e.NativeErrorCode -eq 1223) {
-                Write-Host "  Cancelled." -ForegroundColor Yellow
+                Write-Host "  [INFO] Cancelled." -ForegroundColor Gray
                 return
             }
         }
@@ -217,7 +247,7 @@ function Start-Elevated([string]$ScriptUrl) {
         try {
             Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList $psArgs -ErrorAction Stop
         } catch {
-            Write-Host "  Cancelled." -ForegroundColor Yellow
+            Write-Host "  [INFO] Cancelled." -ForegroundColor Gray
             return
         }
     }
@@ -532,60 +562,40 @@ BLOCK
 # shellcheck disable=SC2034  # read via ${!var} below
 BLOCK_progress=$(cat <<'BLOCK'
 $script:Progress = $null
-function Get-ConsoleWidth { try { [Math]::Max(40, [Console]::WindowWidth - 1) } catch { 79 } }
-function Format-Elapsed([TimeSpan]$Elapsed) { '{0}:{1:00}' -f [int][Math]::Floor($Elapsed.TotalMinutes), $Elapsed.Seconds }
-function Write-LiveLine([int]$Frame, [TimeSpan]$Elapsed) {
-    $spin = ('|', '/', '-', '\')[$Frame % 4]
-    $used = 2
-    Write-Host "`r  " -NoNewline
-    if ($script:Progress -and $script:Progress.Total) {
-        $width = 30
-        $done  = [int][Math]::Floor(($script:Progress.Index - 1) * $width / [Math]::Max(1, $script:Progress.Total))
-        Write-Host ([string][char]0x2588 * $done) -ForegroundColor Cyan -NoNewline
-        Write-Host ([string][char]0x2591 * ($width - $done)) -ForegroundColor DarkGray -NoNewline
-        $tail = '  {0} of {1}   {2}  {3}' -f $script:Progress.Index, $script:Progress.Total, $spin, (Format-Elapsed $Elapsed)
-        $used += $width
-    } else {
-        $tail = '{0}  {1}' -f $spin, (Format-Elapsed $Elapsed)
-    }
-    Write-Host ($tail + (' ' * [Math]::Max(0, (Get-ConsoleWidth) - $used - $tail.Length))) -NoNewline
+# "3 of 7  Label" while $script:Progress has a total, else the label
+function Get-StepText([string]$Label) {
+    if ($script:Progress -and $script:Progress.Total) { '{0} of {1}  {2}' -f $script:Progress.Index, $script:Progress.Total, $Label } else { $Label }
 }
-function Clear-LiveLine { Write-Host ("`r" + (' ' * (Get-ConsoleWidth)) + "`r") -NoNewline }
-# Waits until $IsDone returns true, showing the live line meanwhile
-function Wait-WithSpinner([scriptblock]$IsDone) {
-    $live = -not $script:ProgressHidden
+# Waits until $IsDone returns true, showing the live line meanwhile (-Label, else the Label of $script:Progress)
+function Wait-WithSpinner([scriptblock]$IsDone, [string]$Label = '') {
+    if (-not $Label) { $Label = if ($script:Progress -and $script:Progress.Label) { $script:Progress.Label } else { 'Working' } }
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    $n = 0
     try {
         while (-not (& $IsDone)) {
-            if ($live) { Write-LiveLine $n $sw.Elapsed }
-            $n++
+            Write-LiveLine (Get-StepText $Label) $sw.Elapsed
             Start-Sleep -Milliseconds 250
         }
-    } finally {
-        if ($live) { Clear-LiveLine }
-    }
+    } finally { Clear-LiveLine }
 }
 # "[ OK ] <label>  m:ss" or "[FAIL] <label>  m:ss"
 function Write-StepResult([bool]$Ok, [string]$Label, [TimeSpan]$Elapsed) {
     if ($script:ProgressHidden) { return }
     if ($Ok) { Write-Host '  [ OK ]' -ForegroundColor Green -NoNewline } else { Write-Host '  [FAIL]' -ForegroundColor Red -NoNewline }
-    Write-Host " $Label  " -ForegroundColor White -NoNewline
+    Write-Host (' {0,-34} ' -f $Label) -NoNewline
     Write-Host (Format-Elapsed $Elapsed) -ForegroundColor DarkGray
 }
-# Runs a program as one step: its label and the live line while it runs, its output appended to
+# Runs a program as one step: the live line while it runs, its output appended to
 # $LogPath, then the step result; on failure its last lines and the log path. True when it exits 0.
 function Invoke-Step([string]$Label, [string]$FilePath, [string[]]$ArgumentList, [string]$LogPath) {
     $out = [IO.Path]::GetTempFileName()
     $err = [IO.Path]::GetTempFileName()
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $code = $null; $msg = ''
-    if (-not $script:ProgressHidden) { Write-Host "  $Label" -ForegroundColor White }
     try {
         $p = Start-Process -FilePath $FilePath -ArgumentList $ArgumentList -WindowStyle Hidden -PassThru `
             -RedirectStandardOutput $out -RedirectStandardError $err -ErrorAction Stop
         $null = $p.Handle      # keeps the exit code readable after it ends
-        Wait-WithSpinner ({ $p.HasExited }.GetNewClosure())
+        Wait-WithSpinner ({ $p.HasExited }.GetNewClosure()) $Label
         $p.WaitForExit()
         $code = $p.ExitCode
     } catch { $msg = $_.Exception.Message }
@@ -599,12 +609,10 @@ function Invoke-Step([string]$Label, [string]$FilePath, [string[]]$ArgumentList,
     } catch {}
     $ok = ($code -eq 0)
     if (-not $script:ProgressHidden) {
-        # Replace the label line with the result
-        try { [Console]::SetCursorPosition(0, [Console]::CursorTop - 1); Clear-LiveLine } catch {}
         Write-StepResult $ok $Label $sw.Elapsed
         if (-not $ok) {
             $lines | Select-Object -Last 10 | ForEach-Object { Write-Host "         $_" -ForegroundColor Gray }
-            Write-Host "  Full log: $LogPath" -ForegroundColor Gray
+            Say "  Full log: $LogPath" 'Gray'
         }
     }
     return $ok
@@ -925,8 +933,7 @@ function Add-AgentFlag([string]$Text) { if (-not $script:AgentFlags.Contains($Te
 function Invoke-AgentSection([string]$Name, [scriptblock]$Body) {
     $ok = $true
     try { & $Body } catch { $ok = $false; Add-AgentLine "(section failed: $(Get-ErrorText $_))" }
-    if ($ok) { Write-Host '  [ OK ]' -ForegroundColor Green -NoNewline } else { Write-Host '  [WARN]' -ForegroundColor Yellow -NoNewline }
-    Write-Host " $Name" -ForegroundColor White
+    Say "  $Name" $(if ($ok) { 'Green' } else { 'Yellow' })
 }
 # Title, SYSTEM MAP (found products by kind) and HEALTH SUMMARY with the [[CHECKS]] placeholder
 function Add-AgentReportHead([string]$Title, $inv, $found) {
@@ -1039,7 +1046,7 @@ function Select-OutputFolder {
         if (Test-Path -LiteralPath $path -PathType Container) {
             return (Resolve-Path -LiteralPath $path).ProviderPath
         }
-        Say "  Cannot use '$path'. Try another folder." 'Red'
+        Say "  Cannot use '$path'. Try another folder." 'Yellow'
     }
 }
 
@@ -1139,7 +1146,7 @@ function Invoke-Collect([string]$Label, [scriptblock]$Body, [hashtable]$Vars, [i
     $script:Out.Add('')
     $script:Out.Add("========== $Label ==========")
     $quiet = [bool]$script:ReportQuiet
-    if (-not $quiet) { Write-Host "  [....] $Label" -NoNewline -ForegroundColor DarkGray }
+    if (-not $quiet) { Write-LiveLine $Label }
     $ps = [PowerShell]::Create()
     $ps.Runspace = Get-SectionRunspace $Vars
     [void]$ps.AddScript("& {`n$Body`n} | Out-String -Width 220")
@@ -1149,10 +1156,8 @@ function Invoke-Collect([string]$Label, [scriptblock]$Body, [hashtable]$Vars, [i
     if ($quiet) {
         # One live line for the whole run instead of a line per section
         $sw = [Diagnostics.Stopwatch]::StartNew()
-        $n = 0
         while (-not $h.IsCompleted -and $sw.Elapsed.TotalSeconds -lt $Timeout) {
-            Write-LiveLine $n $script:ReportClock.Elapsed
-            $n++
+            Write-LiveLine (Get-StepText 'Checking') $script:ReportClock.Elapsed
             [void]$h.AsyncWaitHandle.WaitOne(250)
         }
     }
@@ -1173,16 +1178,16 @@ function Invoke-Collect([string]$Label, [scriptblock]$Body, [hashtable]$Vars, [i
     while ($lines.Count -and -not $lines[$lines.Count - 1]) { $lines.RemoveAt($lines.Count - 1) }
     if (-not $lines.Count -and $state -eq 'ok') { $lines.Add('(none)') }
     $script:Out.AddRange($lines)
-    if (-not $quiet) { Write-Host "`r" -NoNewline }
+    if (-not $quiet) { Clear-LiveLine }
     switch ($state) {
-        'ok'      { if (-not $quiet) { Say "  [ OK ] $Label" 'Green' } }
+        'ok'      { if (-not $quiet) { Say "  $Label" 'Green' } }
         'timeout' {
             $script:Out.Add("(timed out after ${Timeout}s - skipped)")
-            if ($quiet) { [void]$script:ReportSkipped.Add($Label) } else { Say "  [WARN] $Label - timed out after ${Timeout}s" 'Yellow' }
+            if ($quiet) { [void]$script:ReportSkipped.Add($Label) } else { Say "  $Label - timed out after ${Timeout}s" 'Yellow' }
         }
         default   {
             $script:Out.Add('(unavailable or command failed)')
-            if ($quiet) { [void]$script:ReportSkipped.Add($Label) } else { Say "  [WARN] $Label - unavailable, skipped" 'Yellow' }
+            if ($quiet) { [void]$script:ReportSkipped.Add($Label) } else { Say "  $Label - unavailable, skipped" 'Yellow' }
         }
     }
     Save-Report
@@ -1210,8 +1215,8 @@ function Write-Report([string]$Path, [string]$Title, [string]$Subject, [string]$
     Save-Report
     if (-not $Quiet) {
         Say ""
-        Say "  [INFO] Writing $($Title.ToLower()) report to: $Path" 'Cyan'
-        Say "  [INFO] $Hint" 'Cyan'
+        Say "  Writing $($Title.ToLower()) report to: $Path" 'Gray'
+        Say "  $Hint" 'Gray'
     }
     for ($i = 0; $i -lt $Sections.Count; $i += 2) {
         if ($Quiet) { $script:Progress = @{ Index = [int]($i / 2) + 1; Total = [int]($Sections.Count / 2) } }
@@ -1228,12 +1233,12 @@ function Write-Report([string]$Path, [string]$Title, [string]$Subject, [string]$
     $script:Out.Add('==================== END OF REPORT ====================')
     Save-Report
     if ($Quiet) { return }
-    Say "  [ OK ] Report complete: $Path" 'Green'
+    Say "  Report complete: $Path" 'Green'
     if ($at -ge 0) {
-        if ($flags.Count) { Say "  [WARN] $($flags.Count) issue(s) flagged - listed at the top of the report" 'Yellow' }
-        else { Say "  [ OK ] No issues flagged" 'Green' }
+        if ($flags.Count) { Say "  $($flags.Count) issue(s) flagged - listed at the top of the report" 'Yellow' }
+        else { Say "  No issues flagged" 'Green' }
     }
-    Say "  [INFO] $Privacy" 'Yellow'
+    Say "  $Privacy" 'Gray'
 }
 
 # Screen result of a quiet report, for a non-technical user: findings grouped by key through $Advice
@@ -1259,14 +1264,14 @@ function Show-ReportResult([string]$Path, [hashtable]$Advice, [string]$One, [str
             $n++
             $a = $Advice[$k]
             Write-Host ''
-            Say ('  {0}  {1}' -f $n, $a.Say) $(if ($a.Rank -eq 1) { 'Yellow' } else { 'White' })
-            if ($groups[$k].Count) { Say "     $($groups[$k] -join ', ')" 'DarkGray' }
-            Say "     Fix: $($a.Do)" 'Gray'
+            Say ('   {0}  {1}' -f $n, $a.Say) $(if ($a.Rank -eq 1) { 'Yellow' } else { 'White' })
+            if ($groups[$k].Count) { Say "      $($groups[$k] -join ', ')" 'DarkGray' }
+            Say "      Fix: $($a.Do)" 'Gray'
         }
     }
     Write-Host ''
     if ($notes) { Say "  $notes smaller note$(if ($notes -ne 1) { 's' }) in the report." 'Gray' }
-    if ($script:ReportSkipped.Count) { Say "  [WARN] $($script:ReportSkipped.Count) check$(if ($script:ReportSkipped.Count -ne 1) { 's' }) did not finish (named in the report)." 'Yellow' }
+    if ($script:ReportSkipped.Count) { Say "  $($script:ReportSkipped.Count) check$(if ($script:ReportSkipped.Count -ne 1) { 's' }) did not finish (named in the report)." 'Yellow' }
     Say "  Report: $Path" 'Green'
 }
 

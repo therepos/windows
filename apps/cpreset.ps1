@@ -7,10 +7,38 @@
 # =============================================================================
 
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/cpreset.ps1'
-$Version   = '2026.12.19.3'
+$Version   = '2026.12.30'
 
 # >>> say
-function Say($msg, $color = 'Gray') { Write-Host $msg -ForegroundColor $color }
+function Say($msg, $color = 'Gray') {
+    if ($script:SayHidden) { return }
+    $tag = @{ Green = ' OK '; Yellow = 'WARN'; Red = 'FAIL'; Gray = 'INFO' }["$color"]
+    if ($tag -and "$msg" -match '^  \S') {
+        Write-Host "  [$tag]" -ForegroundColor $color -NoNewline
+        Write-Host " $("$msg".Substring(2))"
+    } else { Write-Host $msg -ForegroundColor $color }
+}
+function Get-ConsoleWidth { try { [Math]::Max(40, [Console]::WindowWidth - 1) } catch { 79 } }
+function Format-Elapsed([TimeSpan]$Elapsed) { '{0}:{1:00}' -f [int][Math]::Floor($Elapsed.TotalMinutes), $Elapsed.Seconds }
+# The one live line, redrawn in place while something runs: "[ /  ] 3 of 7  Label  0:15"
+$script:LiveFrame = 0
+# Not in a hidden run, nor in PowerShell ISE, which cannot redraw a line
+function Test-LiveLine { -not ($script:SayHidden -or $script:ProgressHidden -or $Host.Name -like '*ISE*') }
+function Write-LiveLine([string]$Text, $Elapsed = $null) {
+    if (-not (Test-LiveLine)) { return }
+    $spin = ('|', '/', '-', '\')[$script:LiveFrame % 4]
+    $script:LiveFrame++
+    $time = if ($null -ne $Elapsed) { '  ' + (Format-Elapsed $Elapsed) } else { '' }
+    $room = (Get-ConsoleWidth) - 9 - $time.Length
+    if ($Text.Length -gt $room) { $Text = $Text.Substring(0, $room) }
+    Write-Host "`r  [ $spin  ] " -ForegroundColor Cyan -NoNewline
+    Write-Host $Text -NoNewline
+    Write-Host ($time + (' ' * ($room - $Text.Length))) -ForegroundColor DarkGray -NoNewline
+}
+function Clear-LiveLine {
+    if (-not (Test-LiveLine)) { return }
+    Write-Host ("`r" + (' ' * (Get-ConsoleWidth)) + "`r") -NoNewline
+}
 # <<< say
 # >>> menukey
 # Option rows on screen since the banner (key, text, line), for Read-MenuKey's White key
@@ -351,7 +379,7 @@ $running = @(Get-Process -Name copilotapp -ErrorAction SilentlyContinue)
 foreach ($p in $running) { if ($p.Path) { $exe = $p.Path; break } }
 
 if (-not (Test-Path -LiteralPath $data)) {
-    Say "  Nothing to clear: $data not found." 'Yellow'
+    Say "  Nothing to clear: $data not found." 'Gray'
     return
 }
 
@@ -374,7 +402,7 @@ try {
     }
     Say '  Local Copilot data cleared (old copy in Copilot.old).' 'Green'
 } catch {
-    Say "  Failed: $($_.Exception.Message)" 'Red'
+    Say "  Copilot data not cleared: $($_.Exception.Message)" 'Red'
     Say '  Close Copilot (also in the system tray) and run this again.' 'Yellow'
     return
 }

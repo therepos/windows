@@ -13,7 +13,7 @@
 #   The Office app must be closed: Excel rewrites its add-in list on closing. Restart it afterwards
 # =============================================================================
 
-$Version   = '2026.12.19.3'
+$Version   = '2026.12.30'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/addinsetup.ps1'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'addinsetup'
 $SettingsFile = Join-Path $ToolDir 'settings.json'
@@ -21,7 +21,35 @@ $PageSize  = 20
 $Keys      = '123456789abcdefghijklmnopqrstuvwxyz'   # row keys: 1-9, then a, b, c ...
 
 # >>> say
-function Say($msg, $color = 'Gray') { Write-Host $msg -ForegroundColor $color }
+function Say($msg, $color = 'Gray') {
+    if ($script:SayHidden) { return }
+    $tag = @{ Green = ' OK '; Yellow = 'WARN'; Red = 'FAIL'; Gray = 'INFO' }["$color"]
+    if ($tag -and "$msg" -match '^  \S') {
+        Write-Host "  [$tag]" -ForegroundColor $color -NoNewline
+        Write-Host " $("$msg".Substring(2))"
+    } else { Write-Host $msg -ForegroundColor $color }
+}
+function Get-ConsoleWidth { try { [Math]::Max(40, [Console]::WindowWidth - 1) } catch { 79 } }
+function Format-Elapsed([TimeSpan]$Elapsed) { '{0}:{1:00}' -f [int][Math]::Floor($Elapsed.TotalMinutes), $Elapsed.Seconds }
+# The one live line, redrawn in place while something runs: "[ /  ] 3 of 7  Label  0:15"
+$script:LiveFrame = 0
+# Not in a hidden run, nor in PowerShell ISE, which cannot redraw a line
+function Test-LiveLine { -not ($script:SayHidden -or $script:ProgressHidden -or $Host.Name -like '*ISE*') }
+function Write-LiveLine([string]$Text, $Elapsed = $null) {
+    if (-not (Test-LiveLine)) { return }
+    $spin = ('|', '/', '-', '\')[$script:LiveFrame % 4]
+    $script:LiveFrame++
+    $time = if ($null -ne $Elapsed) { '  ' + (Format-Elapsed $Elapsed) } else { '' }
+    $room = (Get-ConsoleWidth) - 9 - $time.Length
+    if ($Text.Length -gt $room) { $Text = $Text.Substring(0, $room) }
+    Write-Host "`r  [ $spin  ] " -ForegroundColor Cyan -NoNewline
+    Write-Host $Text -NoNewline
+    Write-Host ($time + (' ' * ($room - $Text.Length))) -ForegroundColor DarkGray -NoNewline
+}
+function Clear-LiveLine {
+    if (-not (Test-LiveLine)) { return }
+    Write-Host ("`r" + (' ' * (Get-ConsoleWidth)) + "`r") -NoNewline
+}
 # <<< say
 
 # >>> downloads
@@ -383,7 +411,7 @@ function Set-FolderSetting {
         if (-not $answer) { Say "  Add-in folder: $(Get-AddinFolder)" 'Gray'; return }
         if ($answer -eq 'd') { $Settings.Folder = $null; break }
         if (Test-Folder $answer) { $Settings.Folder = $answer; break }
-        Say "  Cannot open '$answer'. Try again." 'Red'
+        Say "  Cannot open '$answer'. Try again." 'Yellow'
     }
     Save-Settings
     Say "  Add-in folder: $(Get-AddinFolder)" 'Green'
@@ -559,10 +587,10 @@ function Install-Addin($Addin) {
             # The full path in quotes, as Excel writes it
             Set-ItemProperty -LiteralPath $key -Name (Get-NextOpenName $key) -Value "`"$dest`"" -ErrorAction Stop
         }
-        Say "  [ OK ] $($Addin.Name)  ($($Addin.App))" 'Green'
+        Say "  $($Addin.Name)  ($($Addin.App))" 'Green'
         return $true
     } catch {
-        Say "  [FAIL] $($Addin.Name): $($_.Exception.Message)" 'Red'
+        Say "  $($Addin.Name): $($_.Exception.Message)" 'Red'
         return $false
     }
 }
@@ -681,9 +709,9 @@ function Remove-Addin($Item, $RegItems) {
         foreach ($rp in @($hits | Where-Object { $_.Kind -eq 'value' } | ForEach-Object { $_.RegPath } | Select-Object -Unique)) {
             Update-OpenNumbers $rp
         }
-        Say "  [ OK ] $($Item.Name) removed" 'Green'
+        Say "  $($Item.Name) removed" 'Green'
     } catch {
-        Say "  [FAIL] $($Item.Name): $($_.Exception.Message)" 'Red'
+        Say "  $($Item.Name): $($_.Exception.Message)" 'Red'
         Say '  Close the Office apps and try again.' 'Yellow'
     }
 }
@@ -694,7 +722,7 @@ function Invoke-Remove {
         if (-not $items.Count) {
             Clear-Host
             Write-Banner 'ADD-IN SETUP > Remove'
-            Say '  No installed add-ins found.' 'Yellow'
+            Say '  No installed add-ins found.' 'Gray'
             if ((Read-Footer) -eq '0') { return 'quit' }
             return
         }

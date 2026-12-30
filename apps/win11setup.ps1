@@ -8,7 +8,7 @@
 #   Log: %LOCALAPPDATA%\win11setup\win11setup.log. apps/win11setup.json: an optional WinUtil preset, separate from this script
 # =============================================================================
 
-$Version   = '2026.12.19.3'
+$Version   = '2026.12.30'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/win11setup.ps1'
 $LogFile   = Join-Path (Join-Path $env:LOCALAPPDATA 'win11setup') 'win11setup.log'
 
@@ -32,7 +32,7 @@ function Test-Admin {
     ).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 function Start-Elevated([string]$ScriptUrl) {
-    Write-Host "  Requesting administrator rights..." -ForegroundColor Yellow
+    Write-Host "  [INFO] Requesting administrator rights..." -ForegroundColor Gray
     $run = if ($PSCommandPath) { "& '$($PSCommandPath -replace "'", "''")'" } else { "irm '${ScriptUrl}?$(Get-Random)' | iex" }
     $cmd = "[Net.ServicePointManager]::SecurityProtocol = 'Tls12'; try { $run } catch { Write-Host `$_ -ForegroundColor Red }"
     # Encoded, so Windows Terminal does not split the command at ';' or mangle quotes
@@ -49,7 +49,7 @@ function Start-Elevated([string]$ScriptUrl) {
             $e = $_.Exception
             while ($e.InnerException) { $e = $e.InnerException }
             if ($e -is [ComponentModel.Win32Exception] -and $e.NativeErrorCode -eq 1223) {
-                Write-Host "  Cancelled." -ForegroundColor Yellow
+                Write-Host "  [INFO] Cancelled." -ForegroundColor Gray
                 return
             }
         }
@@ -58,7 +58,7 @@ function Start-Elevated([string]$ScriptUrl) {
         try {
             Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList $psArgs -ErrorAction Stop
         } catch {
-            Write-Host "  Cancelled." -ForegroundColor Yellow
+            Write-Host "  [INFO] Cancelled." -ForegroundColor Gray
             return
         }
     }
@@ -68,7 +68,35 @@ function Start-Elevated([string]$ScriptUrl) {
 # <<< elevate
 
 # >>> say
-function Say($msg, $color = 'Gray') { Write-Host $msg -ForegroundColor $color }
+function Say($msg, $color = 'Gray') {
+    if ($script:SayHidden) { return }
+    $tag = @{ Green = ' OK '; Yellow = 'WARN'; Red = 'FAIL'; Gray = 'INFO' }["$color"]
+    if ($tag -and "$msg" -match '^  \S') {
+        Write-Host "  [$tag]" -ForegroundColor $color -NoNewline
+        Write-Host " $("$msg".Substring(2))"
+    } else { Write-Host $msg -ForegroundColor $color }
+}
+function Get-ConsoleWidth { try { [Math]::Max(40, [Console]::WindowWidth - 1) } catch { 79 } }
+function Format-Elapsed([TimeSpan]$Elapsed) { '{0}:{1:00}' -f [int][Math]::Floor($Elapsed.TotalMinutes), $Elapsed.Seconds }
+# The one live line, redrawn in place while something runs: "[ /  ] 3 of 7  Label  0:15"
+$script:LiveFrame = 0
+# Not in a hidden run, nor in PowerShell ISE, which cannot redraw a line
+function Test-LiveLine { -not ($script:SayHidden -or $script:ProgressHidden -or $Host.Name -like '*ISE*') }
+function Write-LiveLine([string]$Text, $Elapsed = $null) {
+    if (-not (Test-LiveLine)) { return }
+    $spin = ('|', '/', '-', '\')[$script:LiveFrame % 4]
+    $script:LiveFrame++
+    $time = if ($null -ne $Elapsed) { '  ' + (Format-Elapsed $Elapsed) } else { '' }
+    $room = (Get-ConsoleWidth) - 9 - $time.Length
+    if ($Text.Length -gt $room) { $Text = $Text.Substring(0, $room) }
+    Write-Host "`r  [ $spin  ] " -ForegroundColor Cyan -NoNewline
+    Write-Host $Text -NoNewline
+    Write-Host ($time + (' ' * ($room - $Text.Length))) -ForegroundColor DarkGray -NoNewline
+}
+function Clear-LiveLine {
+    if (-not (Test-LiveLine)) { return }
+    Write-Host ("`r" + (' ' * (Get-ConsoleWidth)) + "`r") -NoNewline
+}
 # <<< say
 
 # >>> menukey
@@ -211,60 +239,40 @@ function Read-Confirm([string]$Prompt) {
 
 # >>> progress
 $script:Progress = $null
-function Get-ConsoleWidth { try { [Math]::Max(40, [Console]::WindowWidth - 1) } catch { 79 } }
-function Format-Elapsed([TimeSpan]$Elapsed) { '{0}:{1:00}' -f [int][Math]::Floor($Elapsed.TotalMinutes), $Elapsed.Seconds }
-function Write-LiveLine([int]$Frame, [TimeSpan]$Elapsed) {
-    $spin = ('|', '/', '-', '\')[$Frame % 4]
-    $used = 2
-    Write-Host "`r  " -NoNewline
-    if ($script:Progress -and $script:Progress.Total) {
-        $width = 30
-        $done  = [int][Math]::Floor(($script:Progress.Index - 1) * $width / [Math]::Max(1, $script:Progress.Total))
-        Write-Host ([string][char]0x2588 * $done) -ForegroundColor Cyan -NoNewline
-        Write-Host ([string][char]0x2591 * ($width - $done)) -ForegroundColor DarkGray -NoNewline
-        $tail = '  {0} of {1}   {2}  {3}' -f $script:Progress.Index, $script:Progress.Total, $spin, (Format-Elapsed $Elapsed)
-        $used += $width
-    } else {
-        $tail = '{0}  {1}' -f $spin, (Format-Elapsed $Elapsed)
-    }
-    Write-Host ($tail + (' ' * [Math]::Max(0, (Get-ConsoleWidth) - $used - $tail.Length))) -NoNewline
+# "3 of 7  Label" while $script:Progress has a total, else the label
+function Get-StepText([string]$Label) {
+    if ($script:Progress -and $script:Progress.Total) { '{0} of {1}  {2}' -f $script:Progress.Index, $script:Progress.Total, $Label } else { $Label }
 }
-function Clear-LiveLine { Write-Host ("`r" + (' ' * (Get-ConsoleWidth)) + "`r") -NoNewline }
-# Waits until $IsDone returns true, showing the live line meanwhile
-function Wait-WithSpinner([scriptblock]$IsDone) {
-    $live = -not $script:ProgressHidden
+# Waits until $IsDone returns true, showing the live line meanwhile (-Label, else the Label of $script:Progress)
+function Wait-WithSpinner([scriptblock]$IsDone, [string]$Label = '') {
+    if (-not $Label) { $Label = if ($script:Progress -and $script:Progress.Label) { $script:Progress.Label } else { 'Working' } }
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    $n = 0
     try {
         while (-not (& $IsDone)) {
-            if ($live) { Write-LiveLine $n $sw.Elapsed }
-            $n++
+            Write-LiveLine (Get-StepText $Label) $sw.Elapsed
             Start-Sleep -Milliseconds 250
         }
-    } finally {
-        if ($live) { Clear-LiveLine }
-    }
+    } finally { Clear-LiveLine }
 }
 # "[ OK ] <label>  m:ss" or "[FAIL] <label>  m:ss"
 function Write-StepResult([bool]$Ok, [string]$Label, [TimeSpan]$Elapsed) {
     if ($script:ProgressHidden) { return }
     if ($Ok) { Write-Host '  [ OK ]' -ForegroundColor Green -NoNewline } else { Write-Host '  [FAIL]' -ForegroundColor Red -NoNewline }
-    Write-Host " $Label  " -ForegroundColor White -NoNewline
+    Write-Host (' {0,-34} ' -f $Label) -NoNewline
     Write-Host (Format-Elapsed $Elapsed) -ForegroundColor DarkGray
 }
-# Runs a program as one step: its label and the live line while it runs, its output appended to
+# Runs a program as one step: the live line while it runs, its output appended to
 # $LogPath, then the step result; on failure its last lines and the log path. True when it exits 0.
 function Invoke-Step([string]$Label, [string]$FilePath, [string[]]$ArgumentList, [string]$LogPath) {
     $out = [IO.Path]::GetTempFileName()
     $err = [IO.Path]::GetTempFileName()
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $code = $null; $msg = ''
-    if (-not $script:ProgressHidden) { Write-Host "  $Label" -ForegroundColor White }
     try {
         $p = Start-Process -FilePath $FilePath -ArgumentList $ArgumentList -WindowStyle Hidden -PassThru `
             -RedirectStandardOutput $out -RedirectStandardError $err -ErrorAction Stop
         $null = $p.Handle      # keeps the exit code readable after it ends
-        Wait-WithSpinner ({ $p.HasExited }.GetNewClosure())
+        Wait-WithSpinner ({ $p.HasExited }.GetNewClosure()) $Label
         $p.WaitForExit()
         $code = $p.ExitCode
     } catch { $msg = $_.Exception.Message }
@@ -278,12 +286,10 @@ function Invoke-Step([string]$Label, [string]$FilePath, [string[]]$ArgumentList,
     } catch {}
     $ok = ($code -eq 0)
     if (-not $script:ProgressHidden) {
-        # Replace the label line with the result
-        try { [Console]::SetCursorPosition(0, [Console]::CursorTop - 1); Clear-LiveLine } catch {}
         Write-StepResult $ok $Label $sw.Elapsed
         if (-not $ok) {
             $lines | Select-Object -Last 10 | ForEach-Object { Write-Host "         $_" -ForegroundColor Gray }
-            Write-Host "  Full log: $LogPath" -ForegroundColor Gray
+            Say "  Full log: $LogPath" 'Gray'
         }
     }
     return $ok
@@ -301,6 +307,7 @@ function Write-LogLine([string]$Text) {
 function Remove-App([string]$Name, [string[]]$Packages) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $ok = $true
+    Write-LiveLine "Remove $Name"
     foreach ($package in $Packages) {
         try {
             $pkg = @(Get-AppxPackage | Where-Object { $_.Name -eq $package })
@@ -312,6 +319,7 @@ function Remove-App([string]$Name, [string[]]$Packages) {
             Write-LogLine "Remove $Name ($package): $($_.Exception.Message)"
         }
     }
+    Clear-LiveLine
     Write-StepResult $ok "Remove $Name" $sw.Elapsed
     return $ok
 }
@@ -505,7 +513,7 @@ if (Get-Command winget.exe -ErrorAction SilentlyContinue) {
     $failed += $InstallList.Count
 }
 Say ''
-if ($failed) { Say "  Done, $failed step(s) failed. Log: $LogFile" 'Yellow' }
-else { Say '  Done.' 'Green' }
+if ($failed) { Say "  $failed step(s) failed. Log: $LogFile" 'Yellow' }
+else { Say '  Apps removed and installed.' 'Green' }
 Say '  Restart Windows to finish.' 'Gray'
 Say ''

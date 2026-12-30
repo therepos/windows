@@ -149,11 +149,17 @@ for f in "${FILES[@]}"; do
         bad "$f" "a menu that returns after each result must end the result with Read-Footer"
     fi
     grep -Fq '[Environment]::Exit' <<<"$o" && bad "$f" "Exit ends the script (break / return) and leaves the PowerShell prompt: no [Environment]::Exit"
-    for b in menukey:'Write-Option|Write-Banner|Read-Footer|Read-Confirm|Read-MenuKey' progress:'Invoke-Step|Wait-WithSpinner|Write-LiveLine'; do
+    for b in menukey:'Write-Option|Write-Banner|Read-Footer|Read-Confirm|Read-MenuKey' progress:'Invoke-Step|Wait-WithSpinner|Write-StepResult'; do
         if grep -Eq "(^|[^-])(${b#*:})\\b" <<<"$o" && ! grep -q "^# >>> ${b%%:*}$" "$f"; then
             bad "$f" "uses the ${b%%:*} block's functions without its markers"
         fi
     done
+    # Status messages: Say adds the tag from the colour, Write-LiveLine draws the one live line
+    grep -Eq '^[^#]*\[( OK |INFO|WARN|FAIL)\]' <<<"$o" && bad "$f" "tag written by hand: Say adds it from the colour (Green, Gray, Yellow, Red)"
+    grep -Eq "(Say|Log) \(?[\"'] *(DONE|Done|FAILED|Failed|SKIPPED|ERROR|Error|WARNING|Warning)( -|:|\.)" <<<"$o" \
+        && bad "$f" "status text repeats its tag (DONE, FAILED, Warning:): say only the result"
+    grep -Eq '"`r|0x2588' <<<"$(grep Write-Host <<<"$o")" && bad "$f" "own live line or bar: use Write-LiveLine and Clear-LiveLine (say block)"
+    grep -q '^# >>> say$' "$f" || bad "$f" "needs the say block"
     LC_ALL=C grep -q '[^[:print:][:space:]]' "$f" && bad "$f" "non-ASCII characters (Windows PowerShell 5.1 misreads them)"
     grep -Eq 'Split-Path [^|;)}]*-LiteralPath[^|;)}]*-(Parent|Leaf|Qualifier|NoQualifier)|Split-Path [^|;)}]*-(Parent|Leaf|Qualifier|NoQualifier)[^|;)}]*-LiteralPath' "$f" && bad "$f" "Split-Path -LiteralPath cannot take -Parent/-Leaf in 5.1: use [IO.Path]::GetDirectoryName / GetFileName"
 done
