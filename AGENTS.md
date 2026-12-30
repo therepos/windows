@@ -85,7 +85,9 @@ One standard here and in therepos/proxmox; change both together.
 
 - Four tags, added by `Say` from the colour: `[ OK ]` (Green) done or as it should be, `[INFO]` (Gray) a neutral fact, a wait,
   `Cancelled.` or `Skipped.`, `[WARN]` (Yellow) take care, or an entry to correct, `[FAIL]` (Red) it did not work.
-- The text says the result without repeating the tag: no `DONE`, `FAILED`, `Error:`, `Warning:` (`3 of 3 updated`). A line that
+- The text says the result without repeating the tag: no `DONE`, `FAILED`, `Error:`, `Warning:`. The last line of a job
+  with several steps or items starts with `Completed:` and gives what worked and what did not (`Completed: 3 updated, 1 failed`),
+  never `3 of 4`, which reads as progress; one plain action does not (`Shortcut removed.`). A line that
   goes on from the one above is indented 9 spaces, under its text, and has no tag.
 - While something runs there is one live line, `[ /  ] 3 of 7  Label  0:15`: the turning `/` sits where the tag comes, no drawn
   bar. It is replaced by `[ OK ] Label  0:15` or `[FAIL]`. Only `Write-LiveLine` draws it.

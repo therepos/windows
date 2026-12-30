@@ -855,7 +855,7 @@ function Copy-Missing([string]$FromName, [string]$ToName, $Source, [string[]]$Mi
             $failed.Add("${rel}: $msg")
         }
     }
-    Say "  $copied of $($Missing.Count) copied into Folder $ToName" $(if ($failed.Count) { 'Yellow' } else { 'Green' })
+    Say "  Completed: $copied copied into Folder $ToName$(if ($failed.Count) { ", $($failed.Count) failed" })" $(if ($failed.Count) { 'Yellow' } else { 'Green' })
     Show-Errors $failed
 }
 
@@ -950,7 +950,7 @@ function Invoke-Update([bool]$AtoB, [bool]$BtoA, $c = $null) {
         }
     }
     foreach ($h in @($holdings.Keys)) { Clear-Holding $h }
-    Say "  $done of $($todo.Count) updated" $(if ($failed.Count) { 'Yellow' } else { 'Green' })
+    Say "  Completed: $done updated$(if ($failed.Count) { ", $($failed.Count) failed" })" $(if ($failed.Count) { 'Yellow' } else { 'Green' })
     if ($script:HoldingN) { Say "  $script:HoldingN older file(s) had paths too long for the Recycle Bin, so they were moved to ~filesync-bin first; restoring them puts them back there." 'Yellow' }
     Show-Errors $failed
 }
@@ -1126,7 +1126,7 @@ function Invoke-Duplicates([string]$Which) {
     }
     Clear-Holding $holding
     $where = if ($bin) { 'sent to the Recycle Bin' } else { 'deleted' }
-    Say "  $done of $($todo.Count) $where$(if ($removed) { ", $removed empty folder(s) removed" })" $(if ($failed.Count) { 'Yellow' } else { 'Green' })
+    Say "  Completed: $done $where$(if ($removed) { ", $removed empty folder(s) removed" })$(if ($failed.Count) { ", $($failed.Count) failed" })" $(if ($failed.Count) { 'Yellow' } else { 'Green' })
     if ($script:HoldingN) { Say "  $script:HoldingN file(s) had paths too long for the Recycle Bin, so they were moved to $holding first; restoring them puts them back there." 'Yellow' }
     Show-Errors $failed
 }
