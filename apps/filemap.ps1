@@ -965,8 +965,8 @@ function Start-Arrange {
     Show-PlanCounts $rows
     $failed = @($rows | Where-Object { $_.Status -like 'Failed*' -or $_.Status -in 'Changed since plan', 'Copy differs' }).Count
     Say ""
-    if ($failed) { Say ("  {0:N0} file(s) not copied correctly: see the log." -f $failed) 'Yellow' }
-    else         { Say ("  {0:N0} file(s) copied and checked. Originals untouched." -f $ready) 'Green' }
+    if ($failed) { Say ("  Completed: {0:N0} file(s) not copied correctly, see the log" -f $failed) 'Yellow' }
+    else         { Say ("  Completed: {0:N0} file(s) copied and checked, originals untouched" -f $ready) 'Green' }
     Say "         Saved to: $dst" 'Gray'
     Say "         Log:      $log" 'Gray'
     Say ""

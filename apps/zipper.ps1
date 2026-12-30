@@ -664,7 +664,7 @@ function Invoke-Zip {
     }
 
     Say ""
-    Say "  $($saved.Count) file(s) saved" 'Green'
+    Say "  Completed: $($saved.Count) file(s) saved" 'Green'
     foreach ($f in $saved) { Say ("         {0}  ({1})" -f $f.FullName, (Format-Size $f.Length)) 'Gray' }
     if ($r.Code -eq 1) { Say "  Some files were skipped. Details: $SevenZipLog" 'Yellow' }
     if ($saved.Count -gt 1) { Say "  Keep all parts together in one folder to unzip." 'Gray' }
@@ -741,7 +741,7 @@ function Invoke-Unzip {
         }
     }
     Say ""
-    Say "  $ok of $($archives.Count) extracted" $(if ($ok -eq $archives.Count) { 'Green' } else { 'Yellow' })
+    Say "  Completed: $ok extracted$(if ($ok -lt $archives.Count) { ", $($archives.Count - $ok) not extracted" })" $(if ($ok -eq $archives.Count) { 'Green' } else { 'Yellow' })
 }
 
 # =====================================================================

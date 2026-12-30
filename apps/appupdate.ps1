@@ -810,7 +810,7 @@ function Invoke-Update {
         if ($script:RebootNeeded) { $summary += ', restart needed' }
         Log "==== Done: $summary ====" -FileOnly
         Say ''
-        Say "  $($summary.Substring(0, 1).ToUpper())$($summary.Substring(1))" $(if ($n.failed) { 'Red' } else { 'Green' })
+        Say "  Completed: $summary" $(if ($n.failed) { 'Red' } else { 'Green' })
         Save-Last $summary
     } catch {
         Log "$($_.Exception.Message)" 'Red'

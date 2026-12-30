@@ -506,8 +506,8 @@ function Invoke-Update {
         }
     }
     Say ''
-    if ($failed) { Say "  $failed of $($names.Count) not updated. Check the connection and try again." 'Yellow' }
-    else { Say "  $($names.Count) updated." 'Green' }
+    if ($failed) { Say "  Completed: $($names.Count - $failed) updated, $failed failed. Check the connection and try again." 'Yellow' }
+    else { Say "  Completed: $($names.Count) updated" 'Green' }
 }
 
 # >>> layout

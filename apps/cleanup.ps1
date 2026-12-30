@@ -634,7 +634,7 @@ function Invoke-Clean([switch]$Deep, [switch]$NoSweep) {
     $text = if ($freed -gt 1MB) { "Freed $(Format-Size $freed) on $env:SystemDrive" } else { "Nothing more to free on $env:SystemDrive" }
     Write-LogLine $text
     Say ''
-    Say "  $text" 'Green'
+    Say "  Completed: $($text.Substring(0, 1).ToLower())$($text.Substring(1))" 'Green'
     if ($oldNote) { Say $oldNote 'Gray' }
     if ($RunMode) { Show-Toast 'Cleanup done' $text }
 }

@@ -158,6 +158,8 @@ for f in "${FILES[@]}"; do
     grep -Eq '^[^#]*\[( OK |INFO|WARN|FAIL)\]' <<<"$o" && bad "$f" "tag written by hand: Say adds it from the colour (Green, Gray, Yellow, Red)"
     grep -Eq "(Say|Log) \(?[\"'] *(DONE|Done|FAILED|Failed|SKIPPED|ERROR|Error|WARNING|Warning)( -|:|\.)" <<<"$o" \
         && bad "$f" "status text repeats its tag (DONE, FAILED, Warning:): say only the result"
+    grep -E "^[^#]*Say .* of \\$.*'(Green|Yellow)'" <<<"$o" | grep -vq 'Page \$' \
+        && bad "$f" "closing line reads as progress (3 of 4): say 'Completed: 3 updated, 1 failed'"
     grep -Eq '"`r|0x2588' <<<"$(grep Write-Host <<<"$o")" && bad "$f" "own live line or bar: use Write-LiveLine and Clear-LiveLine (say block)"
     grep -q '^# >>> say$' "$f" || bad "$f" "needs the say block"
     LC_ALL=C grep -q '[^[:print:][:space:]]' "$f" && bad "$f" "non-ASCII characters (Windows PowerShell 5.1 misreads them)"
