@@ -3,12 +3,54 @@
 One-click Windows scripts for a non-technical user, run straight from GitHub `main`, so `main` must
 always work. Proxmox tools: `therepos/proxmox`; MCP servers: `therepos/mcp`; Claude skills: `therepos/skills`.
 
+<!-- BEGIN shared: only edit in therepos/.github -->
+## Shared rules
+
+These apply in every therepos repo. This repo's own rules, outside this block, win where they differ.
+
+### Owner
+
+- The owner is non-technical. Discuss first and show a plan or mock; change nothing until the owner says "build".
+- Answer with the conclusion in plain words, one to three sentences. Explain only when asked.
+- Say what was verified and what was not, and name what the owner should try: most things cannot be tested from here.
+- When the owner corrects a name, wording or format, apply it everywhere in the same change and record the rule
+  in AGENTS.md, so it is not corrected twice.
+- When a new term comes up, propose a one-line entry for GLOSSARY.md in therepos/.github: it is the owner's learning aid.
+
+### Documents
+
+- Recall notes are written for the owner: README.md, docs/ and guides. Rules are written for assistants: AGENTS.md.
+- History, reasons and plans go in AGENTS.md or log.md, never in recall notes.
+- Recall notes start at `## Usage` with no title, use `##` headings only, and end with References, then Resources.
+- Usage is one line: what it does and where.
+- A tree shows names only, with nothing beside the lines. Notes go under the tree, in its order, as
+  `- **label** - text`.
+- A note is one line, about 100 characters and 180 at most. It opens with a plain word, never code.
+- A note says what the item is for, or the one thing easily forgotten. Leave out what the name already says.
+- `ci-readme.yml` checks recall notes with `.github/scripts/lint-readme.py` from therepos/.github.
+
+### Files
+
+- AGENTS.md sits at the repo root. CLAUDE.md holds only `@AGENTS.md`, so every assistant reads the same rules.
+- Workflows are named `ci-<name>.yml`. Helpers used only by workflows live in `.github/scripts/`.
+- Interface text is for non-technical users: short labels, no jargon, errors that say what to do.
+
+### Safety
+
+- Never commit tokens, passwords, LAN IPs, serial numbers, MAC addresses or personal data: most repos are public.
+  Write `<host-ip>` in examples.
+- No AI model names in commits, comments or docs.
+- Push to `main` only as this repo's own rules say; with no rule, ask first. In some repos a push to `main`
+  publishes a release.
+- Run negative tests on a temp copy, never via `git checkout`, which drops uncommitted edits.
+- Check each edit landed before reporting it.
+- In cloud sessions use `gh api repos/...`: `gh pr` and other GraphQL commands are blocked there.
+<!-- END shared -->
+
 ## Layout
 
 - Root: docs only (`AGENTS.md`, `CLAUDE.md`, `README.md`), plus `apps/`, `references/`, `scripts/`, `.github/`.
-- `README.md`: one-line recall notes in the format of `therepos/proxmox`'s README (rules: Layout > Readmes in its
-  `AGENTS.md`, or the `readme` skill in `therepos/skills`). `ci-readme.yml` checks it with that repo's
-  `scripts/lint-readme.py`. A new block or top-level file gets a line in its tree and a note.
+- `README.md`: recall notes (Shared rules > Documents). A new block or top-level file gets a line in its tree and a note.
 - `references/<name>.html`: standalone explainers (not scripts), copied as-is into the pages site by
   `docgen-pages.py` and linked from `README.md` under References; light/dark via `prefers-color-scheme`, ASCII
   (HTML entities, not raw non-ASCII). Served at `therepos.github.io/windows/references/<name>.html`.
@@ -146,8 +188,7 @@ One standard here and in therepos/proxmox; change both together.
 - `# Usage:` lists commands or menu options only, one line each, descriptions in one column. Explanations
   live here, not in headers. Code comments only where the reason is not obvious, one line each.
 - Concise standard terms (bootstrap, shared block, lint, fence).
-- Refinement: when the owner corrects a name, wording or format, apply it everywhere in the same PR, record
-  the rule here, and add a lint check when it can be checked mechanically.
+- Refinement: a rule recorded after the owner's correction gets a lint check when it can be checked mechanically.
 
 ## PowerShell pitfalls
 
@@ -173,10 +214,9 @@ One standard here and in therepos/proxmox; change both together.
   bootstrap, shared blocks and CRLF; fix the rest by hand. Block or lint changes re-check every script.
 - CI lints every PR and push (all scripts weekly) and pushes safe fixes to the PR branch, never to `main`.
 - Work on a branch and open a PR (`gh api repos/<owner>/<repo>/pulls`; GraphQL `gh pr` commands are blocked here);
-  merge it yourself, without asking, as soon as lint is green. Run negative tests on a temp copy, never via `git checkout` (it drops uncommitted edits), and check each edit landed
-  (`git diff`) before reporting it.
+  merge it yourself, without asking, as soon as lint is green.
 - Scripts cannot be run here: say so and list what to test on Windows.
 - Check quoting (`ConvertTo-Arg` for 7-Zip; `Invoke-Step` arguments with spaces need their own quotes), `-LiteralPath` for user paths, menus via `[Console]::ReadKey`,
   other prompts via `Read-Host`, and that `Test-Path` on user text cannot print an error.
-- The repo is public. Never commit tokens, passwords, LAN IPs, serial numbers, MAC addresses, internal server or share
-  names (lint flags UNC paths other than `\\server\share`) or employer and client names; no AI model names in commits, comments or docs.
+- Also never commit internal server or share names (lint flags UNC paths other than `\\server\share`) or employer
+  and client names.
