@@ -136,6 +136,8 @@ One standard here and in therepos/proxmox; change both together.
   with several steps or items starts with `Completed:` and gives what worked and what did not (`Completed: 3 updated, 1 failed`),
   never `3 of 4`, which reads as progress; one plain action does not (`Shortcut removed.`). A line that
   goes on from the one above is indented 9 spaces, under its text, and has no tag.
+- Every question and typed value starts 9 spaces in, under the text after a tag (lint checks): `Read-Host '         Port'`.
+  `Read-Confirm` and `Read-MenuKey` add the spaces themselves; `Choose 0-N` under a menu keeps its 2 spaces.
 - While something runs there is one live line, `[ /  ] 3 of 7  Label  0:15`: the turning `/` sits where the tag comes, no drawn
   bar. It is replaced by `[ OK ] Label  0:15` or `[FAIL]`. Only `Write-LiveLine` draws it.
 - Lint checks hand-written tags, repeated tags and own live lines.

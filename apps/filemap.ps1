@@ -22,7 +22,7 @@
 #   No PowerShell: chcp 65001, then dir "C:\Folder" /s /b /a-d > "%USERPROFILE%\Downloads\filelist.txt"
 # =============================================================================
 
-$Version   = '2027.01.01'
+$Version   = '2027.01.01.2'
 # Menus here are typed (PowerShell ISE has no keypress), so Back and More keep their keys
 $script:MenuTyped = $true
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/filemap.ps1'
@@ -110,7 +110,9 @@ function Read-MenuKey([string]$Prompt, [string]$Valid, [string]$Default = '') {
         $y = [Console]::CursorTop
         if ($rows.Count -and $y -lt [Console]::BufferHeight - 1 -and $rows[-1].Top -lt $y) { $top = $y }
     } catch {}
-    Write-Host "  $Prompt$(if ($Default) { " [$shown]" }): " -ForegroundColor White -NoNewline
+    # A question starts under the text after a tag; the menu's own prompt under its rows
+    $in = if ($Prompt -match '^Choose\b') { '  ' } else { ' ' * 9 }
+    Write-Host "$in$Prompt$(if ($Default) { " [$shown]" }): " -ForegroundColor White -NoNewline
     if ($top -ge 0 -and $cur -ge 0 -and -not (Write-MenuPick $rows -1 $cur $Prompt $top)) { $top = -1 }
     while ($true) {
         try {
@@ -232,7 +234,7 @@ function Read-Footer([switch]$Typed, [string]$Again, [switch]$Stay) {
 function Say-Cancelled([string]$Text = 'Cancelled.') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
 # Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
 function Read-Confirm([string]$Prompt) {
-    Write-Host "  $Prompt [y/N]: " -ForegroundColor Red -NoNewline
+    Write-Host "         $Prompt [y/N]: " -ForegroundColor Red -NoNewline
     return ("$(Read-Host)".Trim() -in 'y', 'yes')
 }
 # <<< menukey
@@ -363,7 +365,7 @@ function Read-TargetFolder {
     Say ""
     Say "  Which folder? Type or drag it here (a drive like Z:\ works too)." 'Cyan'
     while ($true) {
-        $answer = Read-Host "  Folder [$default]"
+        $answer = Read-Host "         Folder [$default]"
         $path = if ([string]::IsNullOrWhiteSpace($answer)) { $default } else { [Environment]::ExpandEnvironmentVariables($answer.Trim().Trim('"').Trim("'")) }
         if ($path -match '^[A-Za-z]:$') { $path += '\' }
         if (Test-PathQuiet $path 'Container') {
@@ -677,7 +679,7 @@ function ConvertTo-Words([string]$text) {
 function Read-SharePointBase {
     Say ""
     Say "  SharePoint links (optional): open any folder directly inside this one in SharePoint and paste its address." 'Cyan'
-    $url = "$(Read-Host '  SharePoint address (blank = no links)')".Trim()
+    $url = "$(Read-Host '         SharePoint address (blank = no links)')".Trim()
     if (-not $url) { return '' }
     if ($url -match '^(?<base>[^?]+)\?id=(?<id>[^&]+)' -and $Matches['id'].Contains('%2F')) {
         return $Matches['base'] + '?id=' + $Matches['id'].Substring(0, $Matches['id'].LastIndexOf('%2F') + 3)
@@ -798,7 +800,7 @@ function Read-PlanFile {
     Say ""
     Say "  Plan file? A CSV with columns From and To (paths inside the two folders). Type or drag it here." 'Cyan'
     while ($true) {
-        $answer = "$(Read-Host '  Plan (blank = cancel)')".Trim().Trim('"').Trim("'")
+        $answer = "$(Read-Host '         Plan (blank = cancel)')".Trim().Trim('"').Trim("'")
         if (-not $answer) { return '' }
         $path = [Environment]::ExpandEnvironmentVariables($answer)
         if (Test-PathQuiet $path 'Leaf') { return (Resolve-Path -LiteralPath $path).ProviderPath }
@@ -911,7 +913,7 @@ function Start-Arrange {
     Say ""
     Say "  Destination: a new or empty folder for the copies. Type its full path." 'Cyan'
     while ($true) {
-        $dst = [Environment]::ExpandEnvironmentVariables("$(Read-Host '  Destination (blank = cancel)')".Trim().Trim('"').Trim("'"))
+        $dst = [Environment]::ExpandEnvironmentVariables("$(Read-Host '         Destination (blank = cancel)')".Trim().Trim('"').Trim("'"))
         if (-not $dst) { Say-Cancelled; return }
         if (-not [IO.Path]::IsPathRooted($dst)) { Say "  Type the full path, such as C:\Work\Arranged." 'Yellow'; continue }
         $dst = $dst.TrimEnd('\')
@@ -996,7 +998,7 @@ function Read-Choice([int]$Max, [string]$Default = '') {
 }
 function Set-WordSetting([string]$Field, [string]$What, [string]$None) {
     Say ""
-    $answer = "$(Read-Host "  $What, comma-separated (blank = keep, - = $None)")".Trim()
+    $answer = "$(Read-Host "         $What, comma-separated (blank = keep, - = $None)")".Trim()
     if (-not $answer) { Say-Cancelled "$What unchanged."; return }
     $Settings.$Field = if ($answer -eq '-') { '' } else { @(ConvertTo-Words $answer) -join ', ' }
     Save-Settings
@@ -1240,7 +1242,7 @@ if ($choice -eq '1') {
     Say ""
     Say "  Fingerprints show which files have the same content. Slower: every file is read," 'Gray'
     Say "         and cloud-only files are downloaded first." 'Gray'
-    $WithHash = ("$(Read-Host '  Add fingerprints? y/n [n]')".Trim() -in 'y', 'yes')
+    $WithHash = ("$(Read-Host '         Add fingerprints? y/n [n]')".Trim() -in 'y', 'yes')
 }
 $DisplayRoot = Get-DisplayRoot $Target
 $WalkRoot    = Get-WalkRoot $Target

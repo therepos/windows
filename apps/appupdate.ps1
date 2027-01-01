@@ -19,7 +19,7 @@
 # =============================================================================
 
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/appupdate.ps1'
-$Version   = '2027.01.01'
+$Version   = '2027.01.01.2'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'appupdate'
 $LocalCopy = Join-Path $ToolDir 'appupdate.ps1'
 $LogFile   = Join-Path $ToolDir 'update.log'
@@ -150,7 +150,9 @@ function Read-MenuKey([string]$Prompt, [string]$Valid, [string]$Default = '') {
         $y = [Console]::CursorTop
         if ($rows.Count -and $y -lt [Console]::BufferHeight - 1 -and $rows[-1].Top -lt $y) { $top = $y }
     } catch {}
-    Write-Host "  $Prompt$(if ($Default) { " [$shown]" }): " -ForegroundColor White -NoNewline
+    # A question starts under the text after a tag; the menu's own prompt under its rows
+    $in = if ($Prompt -match '^Choose\b') { '  ' } else { ' ' * 9 }
+    Write-Host "$in$Prompt$(if ($Default) { " [$shown]" }): " -ForegroundColor White -NoNewline
     if ($top -ge 0 -and $cur -ge 0 -and -not (Write-MenuPick $rows -1 $cur $Prompt $top)) { $top = -1 }
     while ($true) {
         try {
@@ -272,7 +274,7 @@ function Read-Footer([switch]$Typed, [string]$Again, [switch]$Stay) {
 function Say-Cancelled([string]$Text = 'Cancelled.') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
 # Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
 function Read-Confirm([string]$Prompt) {
-    Write-Host "  $Prompt [y/N]: " -ForegroundColor Red -NoNewline
+    Write-Host "         $Prompt [y/N]: " -ForegroundColor Red -NoNewline
     return ("$(Read-Host)".Trim() -in 'y', 'yes')
 }
 # <<< menukey
@@ -1015,7 +1017,7 @@ function Save-Schedule {
 
 function Set-DaySetting {
     while ($true) {
-        $in = "$(Read-Host "  Day, e.g. Sun or Sunday [$RunDay]")".Trim()
+        $in = "$(Read-Host "         Day, e.g. Sun or Sunday [$RunDay]")".Trim()
         if (-not $in) { Say-Cancelled 'Day unchanged.'; return }
         $match = @($Days | Where-Object { $in.Length -ge 2 -and $_.StartsWith($in, 'OrdinalIgnoreCase') })
         if ($match.Count -eq 1) { break }
@@ -1028,7 +1030,7 @@ function Set-DaySetting {
 
 function Set-TimeSetting {
     while ($true) {
-        $in = "$(Read-Host "  Time, 24-hour HH:mm [$RunAt]")".Trim()
+        $in = "$(Read-Host "         Time, 24-hour HH:mm [$RunAt]")".Trim()
         if (-not $in) { Say-Cancelled 'Time unchanged.'; return }
         if ($in -match '^([01]?\d|2[0-3]):([0-5]\d)$') { break }
         Say "  Not a time: $in (e.g. 23:45)" 'Yellow'

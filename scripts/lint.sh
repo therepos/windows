@@ -208,6 +208,11 @@ for f in sys.argv[1:]:
     for i, line in enumerate(src.split("\n"), 1):
         if re.search(r"Say ['\"]  (Cancelled|Nothing (changed|removed|deleted|erased|copied)|Unchanged|Kept)\b[^'\"]*['\"] 'Gray'", line):
             print(f"{f}|line {i}: a cancelled question: use Say-Cancelled, so the menu shows again at once")
+        if not line.lstrip().startswith("#"):
+            q = re.search(r"Read-Host (?:-Prompt )?(['\"])( *)(?! )(.*)", line)
+            r = re.search(r"Write-Host (['\"])( *)[^ ].*\[y/N.*-NoNewline", line)
+            if (q and len(q.group(2)) != 9 and not q.group(3).startswith("Choose ")) or (r and len(r.group(2)) != 9):
+                print(f"{f}|line {i}: a question starts with 9 spaces, under the text after a tag")
 PY
 )
 
