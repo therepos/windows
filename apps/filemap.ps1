@@ -22,7 +22,7 @@
 #   No PowerShell: chcp 65001, then dir "C:\Folder" /s /b /a-d > "%USERPROFILE%\Downloads\filelist.txt"
 # =============================================================================
 
-$Version   = '2027.01.01.4'
+$Version   = '2027.01.01.5'
 # Menus here are typed (PowerShell ISE has no keypress), so Back and More keep their keys
 $script:MenuTyped = $true
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/filemap.ps1'
@@ -170,7 +170,7 @@ function Read-MenuKey([string]$Prompt, [string]$Valid, [string]$Default = '') {
             Write-Host $c
             # Back, More and on/off rows go straight on; the next menu ignores that Enter instead
             $r = @($rows | Where-Object { $_.Key -eq $c }) | Select-Object -First 1
-            if ($r -and $r.Text -match '^(Back|More)$|\[(on|off)\b[^\]]*\]\s*$') {
+            if ($r -and $r.Text -match '^(Back|More)$|\[(on|off)\b[^\]]*\](  [a-z0-9]+)?\s*$') {
                 $script:MenuHush = [DateTime]::Now.AddMilliseconds(300)
                 return $c
             }
@@ -207,8 +207,8 @@ function Write-Banner([string]$Title) {
     Write-Host ''
 }
 # "  [ 1 ] Text   [value]": key as a DarkGray block (Read-MenuKey turns the key Enter picks White),
-# a trailing [value] in DarkGray ([on ...] in Green); Back, More and Exit dimmed. Back shows < and More >
-# in place of their key (Left/Esc and Right pick them), unless $script:MenuTyped (typed menus keep the key)
+# a trailing [value] in DarkGray ([on ...] in Green), as is a word after a switch ("Shortcut   [on]  zipper");
+# Back, More and Exit dimmed. Back shows < and More > in place of their key (Left/Esc and Right pick them), unless $script:MenuTyped (typed menus keep the key)
 function Write-Option([string]$Key, [string]$Text) {
     $show = $Key
     if (-not $script:MenuTyped) { if ($Text -eq 'Back') { $show = '<' } elseif ($Text -eq 'More') { $show = '>' } }
@@ -219,10 +219,12 @@ function Write-MenuRow([string]$Key, [string]$Text, [bool]$On) {
     Write-Host '  ' -NoNewline
     if ($On) { Write-Host " $Key " -BackgroundColor White -ForegroundColor Black -NoNewline }
     else     { Write-Host " $Key " -BackgroundColor DarkGray -ForegroundColor White -NoNewline }
-    $label = $Text; $value = ''
+    $label = $Text; $value = ''; $word = ''
+    if ($Text -match '^(.*\[(?:on|off)\b[^\]]*\])(  [a-z0-9]+)$') { $label = $Text = $Matches[1]; $word = $Matches[2] }
     if ($Text -match '^(.*?\S)(\s+\[[^\]]*\])\s*$') { $label = $Matches[1]; $value = $Matches[2] }
     Write-Host " $label" -ForegroundColor $(if ($Text -in 'Back', 'More', 'Exit') { 'DarkGray' } else { 'White' }) -NoNewline
-    Write-Host $value -ForegroundColor $(if ($value -match '^\s+\[on\b') { 'Green' } else { 'DarkGray' })
+    Write-Host $value -ForegroundColor $(if ($value -match '^\s+\[on\b') { 'Green' } else { 'DarkGray' }) -NoNewline
+    Write-Host $word -ForegroundColor DarkGray
 }
 # End of a result screen: rule, then 1 = back to the menu (Enter too), 0 = exit. -Again '<Action>' puts the
 # action first: 1 = run it again (Enter too), 2 = menu, 0 = exit. -Typed for PowerShell ISE. -Stay, after a switch or a
@@ -1034,7 +1036,7 @@ function Show-Settings {
         Write-Banner 'FILE MAP > Settings'
         Write-Option '1' "Set Find keywords     [$(Format-Words $Settings.Keywords 'any name')]"
         Write-Option '2' "Set Find file types   [$(Format-Words $Settings.Types 'any type')]"
-        Write-Option '3' "Shortcut 'filemap'    [$short]"
+        Write-Option '3' "Shortcut              [$short]  filemap"
         Write-Option '4' 'Back'
         Write-Option '0' 'Exit'
         Write-Host ''

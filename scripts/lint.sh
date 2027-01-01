@@ -205,6 +205,20 @@ for f in sys.argv[1:]:
             print(f"{f}|line {n}: a menu of switches or settings keeps the picked row highlighted: pass the last key to Read-MenuKey")
         if settings and all(re.search(r"Shortcut|'Back'|'Exit'", r) for r in rows):
             print(f"{f}|line {n}: a Settings menu with only Shortcut: put Shortcut on the main menu")
+    # The [values] of one menu start in one column, 3 spaces after the longest label that has one
+    menus = [[]]
+    for i, line in enumerate(src.split("\n"), 1):
+        if "Write-Banner" in line or line.startswith("function "):
+            menus.append([])
+        if re.match(r"\s*Write-Option\b", line):
+            if re.search(r"Shortcut '", line):
+                print(f"{f}|line {i}: the Shortcut row is \"Shortcut   [$short]  <name>\"")
+            menus[-1] += [(i, len(l), len(gap)) for l, gap in re.findall(r"[\"']([^\"'$\[\]{}]*[^\"'$\[\]{}\s])( +)\[", line)]
+    for menu in menus:
+        column = max((size for _, size, _ in menu), default=0) + 3
+        for i, size, gap in menu:
+            if size + gap != column:
+                print(f"{f}|line {i}: [values] of a menu line up: 3 spaces after its longest label with a value")
     for i, line in enumerate(src.split("\n"), 1):
         if re.search(r"Say ['\"]  (Cancelled|Nothing (changed|removed|deleted|erased|copied)|Unchanged|Kept)\b[^'\"]*['\"] 'Gray'", line):
             print(f"{f}|line {i}: a cancelled question: use Say-Cancelled, so the menu shows again at once")
