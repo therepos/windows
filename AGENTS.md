@@ -134,6 +134,8 @@ One standard here and in therepos/proxmox; change both together.
 - Five tags, each 6 wide. Four are added by `Say` from the colour: `[ OK ]` (Green) done or as it should be, `[INFO]` (Gray) a
   neutral fact, a wait, `Cancelled.` or `Skipped.`, `[WARN]` (Yellow) take care, or an entry to correct, `[FAIL]` (Red) it did
   not work. The fifth, `[ASK?]` (Cyan), comes before a question or a value to type.
+- A screen is 79 wide, or as wide as a narrower window (`Get-ScreenWidth`): the rules of `Write-Banner` and `Read-Footer`
+  are that wide, and `Say` continues a message that is wider under its own text, cut at a space, never a script by hand.
 - The text says the result without repeating the tag: no `DONE`, `FAILED`, `Error:`, `Warning:`. The last line of a job
   with several steps or items starts with `Completed:` and gives what worked and what did not (`Completed: 3 updated, 1 failed`),
   never `3 of 4`, which reads as progress; one plain action does not (`Shortcut removed.`). A line that
