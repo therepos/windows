@@ -225,6 +225,7 @@ One standard here and in therepos/proxmox; change both together.
   is its owner (`GetAncestor(..., GA_ROOTOWNER)`).
 - `Start-Process -Verb RunAs` cannot pass `;` or nested quotes through `wt.exe`: use `-EncodedCommand`.
 - Never close Windows services (session 0) or relaunch helper processes; their own installer or app does.
+- `dism` can hang for good, mostly with a restart pending: check for that first, give it a time limit, never kill it.
 - `[Console]::ReadKey` fails in PowerShell ISE: a script meant to be pasted into ISE (filemap) keeps typed menu answers.
 
 ## Before pushing

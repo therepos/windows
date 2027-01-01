@@ -14,11 +14,12 @@
 #   Public Desktop; a name already there gets " (2)"). Nothing in Downloads is ever deleted
 #   Temp folders: files untouched for a day are deleted (each by its own date), then folders left empty
 #   Windows.old is removed only when older than 10 days, so a new upgrade can still be undone
+#   Deep clean asks for a restart first when Windows has one pending, and waits at most 60 minutes for the component store
 #   Scheduled clean: a hidden Quick clean every 4 weeks (Sunday 13:00, or at next start if missed), without the
 #   sweep and without emptying the Recycle Bin
 # =============================================================================
 
-$Version   = '2027.01.01.4'
+$Version   = '2027.01.01.5'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/cleanup.ps1'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'cleanup'
 $LocalCopy = Join-Path $ToolDir 'cleanup.ps1'
@@ -26,6 +27,7 @@ $LogFile   = Join-Path $ToolDir 'cleanup.log'
 $SettingsFile = Join-Path $ToolDir 'settings.json'
 $TaskName  = 'Cleanup'
 $SageSet   = 77                            # cleanmgr /sagerun number: our own set of ticked categories
+$StoreLimit = 60                           # minutes to wait for the component store
 $RunMode   = ($args -contains '-Run')      # set by the scheduled task
 $script:ProgressHidden = $RunMode          # the task runs hidden: no live line
 
@@ -604,7 +606,47 @@ function Clear-TempFolders {
     }
 }
 
+# An update waiting for a restart, or a dism an earlier run left behind: the component store would wait for it
+function Test-RestartFirst {
+    $cv = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion'
+    (Test-Path -Path "$cv\Component Based Servicing\RebootPending") -or
+    (Test-Path -Path "$cv\WindowsUpdate\Auto Update\RebootRequired") -or
+    [bool](Get-Process -Name 'dism' -ErrorAction SilentlyContinue)
+}
+# dism can hang for good, so it gets $StoreLimit minutes. It is left running, never killed: it may be changing
+# system files. A restart ends it
+function Invoke-ComponentStore {
+    $limit = $StoreLimit
+    $out = [IO.Path]::GetTempFileName()
+    $p = Start-Process -FilePath 'dism.exe' -ArgumentList '/Online', '/Cleanup-Image', '/StartComponentCleanup' `
+        -WindowStyle Hidden -PassThru -RedirectStandardOutput $out -ErrorAction Stop
+    $null = $p.Handle      # keeps the exit code readable after it ends
+    $clock = @{ Last = [DateTime]::UtcNow; Awake = 0.0 }
+    Wait-WithSpinner ({
+        $now = [DateTime]::UtcNow
+        $gap = ($now - $clock.Last).TotalMinutes
+        if ($gap -gt 0 -and $gap -lt 1) { $clock.Awake += $gap }   # a longer gap: the PC was asleep
+        $clock.Last = $now
+        $p.HasExited -or $clock.Awake -ge $limit
+    }.GetNewClosure())
+    $done = $p.HasExited
+    if ($done) { $p.WaitForExit() }
+    Get-Content -LiteralPath $out -ErrorAction SilentlyContinue | Where-Object { "$_".Trim() } |
+        Select-Object -Last 10 | ForEach-Object { Write-LogLine "      $_" }
+    if (-not $done) { throw "stopped waiting after $limit minutes" }
+    Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
+    if ($p.ExitCode -notin 0, 3010) { throw ('error 0x{0:X8}' -f $p.ExitCode) }
+    $script:StoreFailed = $false
+    if ($p.ExitCode -eq 3010) { 'restart Windows to finish' }
+}
+
 function Invoke-Clean([switch]$Deep, [switch]$NoSweep) {
+    if ($Deep -and (Test-RestartFirst)) {
+        Write-LogLine 'Deep clean not started: Windows needs a restart first'
+        Say '  Restart Windows first: an update or an earlier clean is unfinished.' 'Yellow'
+        Say '  Then run Deep clean again. Quick clean works without a restart.' 'Gray'
+        return
+    }
     $before = Get-FreeBytes
     Write-LogLine "==== $(if ($Deep) { 'Deep' } else { 'Quick' }) clean started ($(if ($RunMode) { 'scheduled' } else { 'manual' }), version $Version) ===="
     $categories = $QuickCategories
@@ -616,7 +658,7 @@ function Invoke-Clean([switch]$Deep, [switch]$NoSweep) {
             if ((Get-Item -LiteralPath $oldWin -Force).CreationTime -lt (Get-Date).AddDays(-10)) { $categories += 'Previous Installations' }
             else { $oldNote = '  Windows.old kept: newer than 10 days.' }
         }
-        Say '  Deep clean can take 10 to 30 minutes.' 'Gray'
+        Say '  Deep clean usually takes 10 to 30 minutes.' 'Gray'
         Say ''
     }
     $sweep = $Settings.Sweep -and -not $NoSweep
@@ -644,7 +686,8 @@ function Invoke-Clean([switch]$Deep, [switch]$NoSweep) {
     }
     if ($Deep) {
         $i++; $script:Progress = @{ Index = $i; Total = $total }
-        [void](Invoke-Step 'Component store' 'dism.exe' @('/Online', '/Cleanup-Image', '/StartComponentCleanup') $LogFile)
+        $script:StoreFailed = $true
+        Invoke-Work 'Component store' { Invoke-ComponentStore }
     }
     $script:Progress = $null
     $freed = (Get-FreeBytes) - $before
@@ -653,6 +696,10 @@ function Invoke-Clean([switch]$Deep, [switch]$NoSweep) {
     Say ''
     Say "  Completed: $($text.Substring(0, 1).ToLower())$($text.Substring(1))" 'Green'
     if ($oldNote) { Say $oldNote 'Gray' }
+    if ($Deep -and $script:StoreFailed) {
+        Say '  Component store not finished. Restart Windows, then try again.' 'Yellow'
+        Say "  Log: $LogFile" 'Gray'
+    }
     if ($RunMode) { Show-Toast 'Cleanup done' $text }
 }
 
