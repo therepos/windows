@@ -13,7 +13,7 @@
 #   The Office app must be closed: Excel rewrites its add-in list on closing. Restart it afterwards
 # =============================================================================
 
-$Version   = '2027.01.01.2'
+$Version   = '2027.01.01.3'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/addinsetup.ps1'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'addinsetup'
 $SettingsFile = Join-Path $ToolDir 'settings.json'
@@ -29,6 +29,13 @@ function Say($msg, $color = 'Gray') {
         Write-Host "  [$tag]" -ForegroundColor $color -NoNewline
         Write-Host " $("$msg".Substring(2))"
     } else { Write-Host $msg -ForegroundColor $color }
+}
+# The [ASK?] tag in front of every question and typed value, where the tag of a message comes
+function Write-Ask { Write-Host '  [ASK?]' -ForegroundColor Cyan -NoNewline; Write-Host ' ' -NoNewline }
+# A typed value: the tag, then Read-Host with the prompt
+function Read-Ask([string]$Prompt, [switch]$AsSecureString) {
+    Write-Ask
+    if ($AsSecureString) { Read-Host $Prompt -AsSecureString } else { Read-Host $Prompt }
 }
 function Get-ConsoleWidth { try { [Math]::Max(40, [Console]::WindowWidth - 1) } catch { 79 } }
 function Format-Elapsed([TimeSpan]$Elapsed) { '{0}:{1:00}' -f [int][Math]::Floor($Elapsed.TotalMinutes), $Elapsed.Seconds }
@@ -91,8 +98,9 @@ function Read-MenuKey([string]$Prompt, [string]$Valid, [string]$Default = '') {
         if ($rows.Count -and $y -lt [Console]::BufferHeight - 1 -and $rows[-1].Top -lt $y) { $top = $y }
     } catch {}
     # A question starts under the text after a tag; the menu's own prompt under its rows
-    $in = if ($Prompt -match '^Choose\b') { '  ' } else { ' ' * 9 }
-    Write-Host "$in$Prompt$(if ($Default) { " [$shown]" }): " -ForegroundColor White -NoNewline
+    # A menu's Choose line sits under its rows; any other prompt is a question and gets its tag
+    if ($Prompt -match '^Choose\b') { Write-Host '  ' -NoNewline } else { Write-Ask }
+    Write-Host "$Prompt$(if ($Default) { " [$shown]" }): " -ForegroundColor White -NoNewline
     if ($top -ge 0 -and $cur -ge 0 -and -not (Write-MenuPick $rows -1 $cur $Prompt $top)) { $top = -1 }
     while ($true) {
         try {
@@ -214,7 +222,7 @@ function Read-Footer([switch]$Typed, [string]$Again, [switch]$Stay) {
 function Say-Cancelled([string]$Text = 'Cancelled.') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
 # Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
 function Read-Confirm([string]$Prompt) {
-    Write-Host "         $Prompt [y/N]: " -ForegroundColor Red -NoNewline
+    Write-Ask; Write-Host "$Prompt [y/N]: " -ForegroundColor Red -NoNewline
     return ("$(Read-Host)".Trim() -in 'y', 'yes')
 }
 # <<< menukey
@@ -402,7 +410,7 @@ function Test-Folder([string]$path) {
 function Set-FolderSetting {
     Say ''
     while ($true) {
-        $answer = "$(Read-Host '         Add-in folder (blank = keep, d = Downloads)')".Trim().Trim('"').Trim("'")
+        $answer = "$(Read-Ask 'Add-in folder (blank = keep, d = Downloads)')".Trim().Trim('"').Trim("'")
         if (-not $answer) { Say-Cancelled 'Add-in folder unchanged.'; return }
         if ($answer -eq 'd') { $Settings.Folder = $null; break }
         if (Test-Folder $answer) { $Settings.Folder = $answer; break }

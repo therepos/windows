@@ -209,10 +209,12 @@ for f in sys.argv[1:]:
         if re.search(r"Say ['\"]  (Cancelled|Nothing (changed|removed|deleted|erased|copied)|Unchanged|Kept)\b[^'\"]*['\"] 'Gray'", line):
             print(f"{f}|line {i}: a cancelled question: use Say-Cancelled, so the menu shows again at once")
         if not line.lstrip().startswith("#"):
-            q = re.search(r"Read-Host (?:-Prompt )?(['\"])( *)(?! )(.*)", line)
-            r = re.search(r"Write-Host (['\"])( *)[^ ].*\[y/N.*-NoNewline", line)
-            if (q and len(q.group(2)) != 9 and not q.group(3).startswith("Choose ")) or (r and len(r.group(2)) != 9):
-                print(f"{f}|line {i}: a question starts with 9 spaces, under the text after a tag")
+            # A question or typed value starts with the [ASK?] tag: Read-Ask, or Write-Ask before a prompt of its own
+            q = re.search(r"Read-Host (?:-Prompt )?(['\"]) *(?! )(.*)", line)
+            a = re.search(r"Read-Ask (['\"]) ", line)
+            r = re.search(r"Write-Host (['\"]).*\[y/N.*-NoNewline", line)
+            if (q and not q.group(2).startswith("Choose ")) or a or (r and "Write-Ask;" not in line[:r.start()]):
+                print(f"{f}|line {i}: a question starts with the [ASK?] tag: Read-Ask 'Port', or Write-Ask; before its own prompt")
 PY
 )
 
