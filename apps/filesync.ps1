@@ -24,7 +24,7 @@
 #   Folders are kept only while the window is open (fine on a shared PC). No admin, no downloads
 # =============================================================================
 
-$Version      = '2026.12.30'
+$Version      = '2027.01.01'
 $ToolDir      = Join-Path $env:LOCALAPPDATA 'filesync'
 $ScriptUrl    = 'https://github.com/therepos/windows/raw/main/apps/filesync.ps1'
 $Preview      = 10                      # lines shown before "... and N more"
@@ -38,6 +38,7 @@ $ProgressPreference    = 'SilentlyContinue'
 # >>> say
 function Say($msg, $color = 'Gray') {
     if ($script:SayHidden) { return }
+    if ("$color" -in 'Yellow', 'Red') { $script:SayWarned = $true }
     $tag = @{ Green = ' OK '; Yellow = 'WARN'; Red = 'FAIL'; Gray = 'INFO' }["$color"]
     if ($tag -and "$msg" -match '^  \S') {
         Write-Host "  [$tag]" -ForegroundColor $color -NoNewline
@@ -80,6 +81,8 @@ function Test-PathQuiet([string]$path, [string]$type = 'Any') {
 # >>> menukey
 # Option rows on screen since the banner (key, text, line), for Read-MenuKey's White key
 $script:MenuRows = New-Object System.Collections.ArrayList
+# Until then Read-MenuKey ignores an Enter typed out of habit after a row that leads straight to a menu
+$script:MenuHush = [DateTime]::MinValue
 function Read-MenuKey([string]$Prompt, [string]$Valid, [string]$Default = '') {
     $rows = @($script:MenuRows | Where-Object { $Valid.Contains($_.Key) })
     $script:MenuRows.Clear()
@@ -105,6 +108,7 @@ function Read-MenuKey([string]$Prompt, [string]$Valid, [string]$Default = '') {
     while ($true) {
         try {
             $k = [Console]::ReadKey($true)
+            if ($k.Key -eq 'Enter' -and [DateTime]::Now -lt $script:MenuHush) { continue }
             if ($top -ge 0 -and ($k.Key -eq 'UpArrow' -or $k.Key -eq 'DownArrow')) {
                 $n = $cur
                 if ($k.Key -eq 'UpArrow') { if ($cur -lt 0) { $n = $rows.Count - 1 } elseif ($cur -gt 0) { $n = $cur - 1 } }
@@ -133,6 +137,12 @@ function Read-MenuKey([string]$Prompt, [string]$Valid, [string]$Default = '') {
         }
         if ($c.Length -eq 1 -and $Valid.Contains($c)) {
             Write-Host $c
+            # Back, More and on/off rows go straight on; the next menu ignores that Enter instead
+            $r = @($rows | Where-Object { $_.Key -eq $c }) | Select-Object -First 1
+            if ($r -and $r.Text -match '^(Back|More)$|\[(on|off)\b[^\]]*\]\s*$') {
+                $script:MenuHush = [DateTime]::Now.AddMilliseconds(300)
+                return $c
+            }
             # Swallow an Enter typed out of habit so it does not reach the next prompt
             Start-Sleep -Milliseconds 300
             try { while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) } } catch {}
@@ -157,6 +167,7 @@ function Write-MenuPick($Rows, [int]$Old, [int]$New, [string]$Prompt, [int]$Top)
 }
 function Write-Banner([string]$Title) {
     $script:MenuRows.Clear()
+    $script:SayWarned = $false; $script:MenuStay = $false
     $line = '  ' + ('=' * 45)
     Write-Host ''
     Write-Host $line -ForegroundColor Cyan
@@ -183,8 +194,10 @@ function Write-MenuRow([string]$Key, [string]$Text, [bool]$On) {
     Write-Host $value -ForegroundColor $(if ($value -match '^\s+\[on\b') { 'Green' } else { 'DarkGray' })
 }
 # End of a result screen: rule, then 1 = back to the menu (Enter too), 0 = exit. -Again '<Action>' puts the
-# action first: 1 = run it again (Enter too), 2 = menu, 0 = exit. -Typed for PowerShell ISE.
-function Read-Footer([switch]$Typed, [string]$Again) {
+# action first: 1 = run it again (Enter too), 2 = menu, 0 = exit. -Typed for PowerShell ISE. -Stay, after a switch or a
+# setting: no stop, the menu shows again at once with the new value in its row; only a warning or failure still stops.
+function Read-Footer([switch]$Typed, [string]$Again, [switch]$Stay) {
+    if ($script:MenuStay -or ($Stay -and -not $script:SayWarned)) { return $(if ($Again) { '2' } else { '1' }) }
     $labels = @(if ($Again) { $Again, 'Menu' } else { 'Menu' })
     Write-Host ''
     Write-Host ('  ' + ('-' * 45)) -ForegroundColor DarkGray
@@ -208,6 +221,8 @@ function Read-Footer([switch]$Typed, [string]$Again) {
         if ($a.Length -eq 1 -and $valid.Contains($a)) { return $a }
     }
 }
+# A question answered no, or left blank: says so, and the next Read-Footer shows the menu again at once
+function Say-Cancelled([string]$Text = 'Cancelled.') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
 # Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
 function Read-Confirm([string]$Prompt) {
     Write-Host "  $Prompt [y/N]: " -ForegroundColor Red -NoNewline
@@ -261,17 +276,15 @@ function Format-Size([long]$bytes) {
 # =====================================================================
 $Settings = [pscustomobject]@{ FolderA = $null; FolderB = $null }
 
+# Blank keeps the folder as it is (not set stays not set)
 function Set-FolderSetting([string]$Which) {
     $current = $Settings."Folder$Which"
     $other   = if ($Which -eq 'A') { $Settings.FolderB } else { $Settings.FolderA }
     Say ""
     Say "  Folder ${Which}: type or drag it here (a drive like Z:\ works too)." 'Cyan'
     while ($true) {
-        $answer = Read-Host "  Folder $Which$(if ($current) { " [$current]" })"
-        if ([string]::IsNullOrWhiteSpace($answer)) {
-            if ($current) { Say "  Folder ${Which}: $current" 'Gray'; return }
-            continue
-        }
+        $answer = Read-Host "  Folder $Which$(if ($current) { " [$current]" } else { ' (blank = menu)' })"
+        if ([string]::IsNullOrWhiteSpace($answer)) { $script:SayWarned = $false; return }
         $p = Resolve-Folder $answer
         if (-not $p) { continue }
         if (Test-Overlap $p $other) {
@@ -279,19 +292,21 @@ function Set-FolderSetting([string]$Which) {
             continue
         }
         $Settings."Folder$Which" = $p
-        Say "  Folder ${Which}: $p" 'Green'
+        $script:SayWarned = $false
         return
     }
 }
 
-# The named folders must be set (asked on first use) and reachable right now
+# The named folders must be set (asked on first use) and reachable right now; false = back to the menu
 function Confirm-Folders([string[]]$Which = @('A', 'B')) {
     foreach ($w in $Which) {
         $cur = $Settings."Folder$w"
         if ($cur -and (Test-PathQuiet $cur 'Container')) { continue }
         if ($cur) { Say "  Folder $w is not available right now: $cur" 'Yellow' }
         Set-FolderSetting $w
+        if (-not (Test-PathQuiet $Settings."Folder$w" 'Container')) { Say-Cancelled; return $false }
     }
+    return $true
 }
 
 # >>> shortcut
@@ -350,15 +365,18 @@ function Save-ShortcutCopy($copy) {
     $tmp = "$copy.new"
     $raw = $ScriptUrl -replace '^https://github\.com/([^/]+/[^/]+)/raw/', 'https://raw.githubusercontent.com/$1/'
     foreach ($url in $ScriptUrl, $raw, $ScriptUrl) {
+        Write-LiveLine 'Downloading the latest copy'
         try {
             Invoke-WebRequest -Uri "${url}?$(Get-Random)" -OutFile $tmp -UseBasicParsing -ErrorAction Stop
             if (Select-String -LiteralPath $tmp -SimpleMatch '$ScriptUrl' -Quiet) {
+                Clear-LiveLine
                 Move-Item -LiteralPath $tmp -Destination $copy -Force
                 return $true
             }
         } catch {}
         Start-Sleep -Seconds 2
     }
+    Clear-LiveLine
     Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
     return $false
 }
@@ -379,12 +397,10 @@ function Switch-Shortcut([switch]$KeepCopy) {
             return
         }
         New-Item -ItemType Directory -Path (Split-Path -Path $copy -Parent) -Force | Out-Null
-        $stale = $false; $fetched = $false
+        $stale = $false
         if ($PSCommandPath -and ($PSCommandPath -ne $copy) -and (Test-Path -LiteralPath $PSCommandPath)) {
             Copy-Item -LiteralPath $PSCommandPath -Destination $copy -Force
-        } elseif (Save-ShortcutCopy $copy) {
-            $fetched = $true
-        } else {
+        } elseif (-not (Save-ShortcutCopy $copy)) {
             if ($script:ShortcutKept -and -not (Test-Path -LiteralPath $copy)) { [IO.File]::WriteAllBytes($copy, $script:ShortcutKept) }
             if (-not (Test-Path -LiteralPath $copy)) { throw 'the download failed. Check the connection and try again.' }
             $stale = $true
@@ -397,11 +413,8 @@ function Switch-Shortcut([switch]$KeepCopy) {
         Add-ProfileLine (Get-ShortcutLine)
         $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
         $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
-        if ($fetched)    { Say "  Downloaded the latest copy from GitHub$v." 'Green' }
-        elseif ($stale)  { Say "  Could not download the latest version; kept the previous copy$v." 'Yellow' }
-        else             { Say "  Saved this script as the shortcut copy$v." 'Green' }
-        Say "  Shortcut added. In a new PowerShell window, just type: $name" 'Green'
-        Say "  It runs this saved copy, without downloading; turn the shortcut off and on to update it." 'Gray'
+        if ($stale) { Say "  Could not download the latest version; kept the previous copy$v." 'Yellow' }
+        Say "  Shortcut added$v. In a new PowerShell window, type: $name" 'Green'
         if ((Get-ExecutionPolicy) -in 'Restricted', 'AllSigned') {
             Say "  Windows policy on this PC blocks scripts, so the shortcut may not run. Ask IT to allow RemoteSigned." 'Yellow'
         }
@@ -409,30 +422,11 @@ function Switch-Shortcut([switch]$KeepCopy) {
         Say "  Could not change the shortcut: $($_.Exception.Message)" 'Red'
     }
 }
-# Settings submenu for scripts whose only setting is the shortcut; returns 'back' or 'quit'.
-# $Title is the tool's banner title (e.g. 'FILE MAP').
-function Show-ShortcutSettings([string]$Title, [switch]$KeepCopy) {
-    while ($true) {
-        $short = if (Test-Shortcut) { 'on' } else { 'off' }
-        Clear-Host
-        Write-Banner "$Title > Settings"
-        Write-Option '1' ("Shortcut '{0}'   [{1}]" -f (Get-ShortcutName), $short)
-        Write-Option '2' 'Back'
-        Write-Option '0' 'Exit'
-        Write-Host ''
-        $k = Read-MenuKey 'Choose 0-2' '012'
-        if ($k -eq '2') { return 'back' }
-        if ($k -eq '0') { return 'quit' }
-        Clear-Host
-        Write-Banner "$Title > Settings > Shortcut"
-        Switch-Shortcut -KeepCopy:$KeepCopy
-        if ((Read-Footer) -eq '0') { return 'quit' }
-    }
-}
 # <<< shortcut
 
 function Show-Settings {
     $labels = @{ '1' = 'Set Folder A'; '2' = 'Set Folder B'; '3' = 'Shortcut' }
+    $k = ''
     while ($true) {
         $a     = if ($Settings.FolderA) { $Settings.FolderA } else { 'not set' }
         $b     = if ($Settings.FolderB) { $Settings.FolderB } else { 'not set' }
@@ -445,7 +439,7 @@ function Show-Settings {
         Write-Option '4' 'Back'
         Write-Option '0' 'Exit'
         Write-Host ''
-        $k = Read-MenuKey 'Choose 0-3' '01234'
+        $k = Read-MenuKey 'Choose 0-3' '01234' $k
         if ($k -eq '4') { return 'back' }
         if ($k -eq '0') { return 'quit' }
         Clear-Host
@@ -455,7 +449,7 @@ function Show-Settings {
             '2' { Set-FolderSetting 'B' }
             '3' { Switch-Shortcut }
         }
-        if ((Read-Footer) -eq '0') { return 'quit' }
+        if ((Read-Footer -Stay) -eq '0') { return 'quit' }
     }
 }
 
@@ -704,14 +698,8 @@ function Show-List([string]$title, [string[]]$items, [string]$color, [string]$in
 }
 
 # The whole list, a page at a time. -Banner: each page on its own screen under that title, ending
-# with the footer (returns its key); without it the pages follow on the current screen.
+# with the footer (returns its key; n returns '1', the menu); without it the pages follow on the current screen.
 function Show-Page([string]$title, [string[]]$items, [string]$Banner = '') {
-    if (-not $items.Count) {
-        if ($Banner) { Clear-Host; Write-Banner $Banner } else { Say "" }
-        Say "  $title (0)" 'Cyan'; Say "    none" 'Green'
-        if ($Banner) { return (Read-Footer) }
-        return
-    }
     for ($i = 0; $i -lt $items.Count; $i += $PageSize) {
         $end = [Math]::Min($i + $PageSize, $items.Count)
         if ($Banner) { Clear-Host; Write-Banner $Banner } else { Say "" }
@@ -719,7 +707,10 @@ function Show-Page([string]$title, [string[]]$items, [string]$Banner = '') {
         for ($j = $i; $j -lt $end; $j++) { Say "    $($items[$j])" 'White' }
         if ($end -ge $items.Count) { break }
         Say ""
-        if ((Read-MenuKey "Next $([Math]::Min($PageSize, $items.Count - $end))? y/n" 'ynYN') -notin 'y', 'Y') { break }
+        if ((Read-MenuKey "Next $([Math]::Min($PageSize, $items.Count - $end))? y/n" 'ynYN') -notin 'y', 'Y') {
+            if ($Banner) { return '1' }
+            break
+        }
     }
     if ($Banner) { return (Read-Footer) }
 }
@@ -758,7 +749,7 @@ function Show-Errors([string[]]$errors) {
     Say "         or for OneDrive files choose 'Always keep on this device'." 'DarkGray'
 }
 
-# Everything Compare found, as one text file in Downloads
+# Everything Compare found, as one text file in Downloads; returns its path
 function Save-Report($c, $sections) {
     $name = "Report FileSync $(Get-Date -Format 'yyyyMMdd-HHmm').txt"
     $path = Join-Path (Get-DownloadsFolder) $name
@@ -776,7 +767,7 @@ function Save-Report($c, $sections) {
         foreach ($e in $c.Errors) { $lines.Add("  $e") }
     }
     $lines | Out-File -LiteralPath $path -Encoding UTF8
-    Say "  Saved: $path" 'Green'
+    return $path
 }
 
 # Counts first; each list can be viewed a page at a time or saved as a report
@@ -790,8 +781,10 @@ function Invoke-Compare {
     )
     Show-Errors $c.Errors
     $top = 'FILE SYNC > Compare A and B'
-    $views = @{ '1' = 'Missing from B'; '2' = 'Missing from A'; '3' = 'Same file, different place'; '4' = 'In both but different'; '5' = 'Save report' }
+    $views = @{ '1' = 'Missing from B'; '2' = 'Missing from A'; '3' = 'Same file, different place'; '4' = 'In both but different' }
     $first = $true
+    $saved = ''
+    $k = ''
     while ($true) {
         # The first menu follows the scan on its screen; after a view it gets a fresh one
         if (-not $first) { Clear-Host; Write-Banner $top }
@@ -799,6 +792,7 @@ function Invoke-Compare {
         Say ""
         Say "  A: $($c.A.Map.Count) file(s)    B: $($c.B.Map.Count) file(s)" 'White'
         if (-not $c.MissingA.Count -and -not $c.MissingB.Count -and -not $c.Different.Count) { Say "  A and B have the same files." 'Green' }
+        if ($saved) { Say "  Saved: $saved" 'Green' }
         Say ""
         Write-Option '1' "Missing from B (only in A)   [$($c.MissingB.Count)]"
         Write-Option '2' "Missing from A (only in B)   [$($c.MissingA.Count)]"
@@ -808,20 +802,14 @@ function Invoke-Compare {
         Write-Option '6' 'Back'
         Write-Option '0' 'Exit'
         Write-Host ''
-        $k = Read-MenuKey 'Choose 0-5' '0123456'
+        $k = Read-MenuKey 'Choose 0-5' '0123456' $k
         if ($k -eq '6') { return 'back' }
         if ($k -eq '0') { return 'quit' }
-        $banner = "$top > $($views[$k])"
-        if ($k -eq '5') {
-            Clear-Host
-            Write-Banner $banner
-            Save-Report $c $sections
-            $next = Read-Footer
-        } else {
-            $sec = $sections[[int]$k - 1]
-            $next = Show-Page $sec.Title $sec.Items $banner
-        }
-        if ($next -eq '0') { return 'quit' }
+        # The menu shows the saved path, and [0] on an empty list: no screen of their own
+        if ($k -eq '5') { $saved = Save-Report $c $sections; continue }
+        $sec = $sections[[int]$k - 1]
+        if (-not $sec.Items.Count) { continue }
+        if ((Show-Page $sec.Title $sec.Items "$top > $($views[$k])") -eq '0') { return 'quit' }
     }
 }
 
@@ -829,15 +817,21 @@ function Invoke-Compare {
 #  COPY
 # =====================================================================
 
+# Each step of a job returns 'done' (or has a note to read), 'none' (nothing to do) or 'no' (declined). When a
+# question was answered no and no step did anything, there is no result to read: back to the menu at once
+function Close-Job([string[]]$Steps) {
+    if ($Steps -contains 'no' -and $Steps -notcontains 'done') { Say-Cancelled 'Nothing changed.' }
+}
+
 # Copy the files in $Missing from $Source into Folder $ToName; nothing there is ever replaced
 function Copy-Missing([string]$FromName, [string]$ToName, $Source, [string[]]$Missing) {
     $to = $Settings."Folder$ToName"
     Say ""
-    if (-not $Missing.Count) { Say "  $FromName -> ${ToName}: nothing to copy, $ToName already has every file in $FromName." 'Green'; return }
+    if (-not $Missing.Count) { Say "  $FromName -> ${ToName}: nothing to copy, $ToName already has every file in $FromName." 'Green'; return 'none' }
     $title = "$FromName -> ${ToName}: FILES TO COPY"
     Show-List $title $Missing 'Cyan'
     Say ""
-    if (-not (Confirm-Action "Copy $($Missing.Count) file(s) into Folder ${ToName}?" $title $Missing)) { Say "  Skipped." 'Gray'; return }
+    if (-not (Confirm-Action "Copy $($Missing.Count) file(s) into Folder ${ToName}?" $title $Missing)) { Say "  Skipped." 'Gray'; return 'no' }
 
     $copied = 0; $n = 0
     $failed = New-Object System.Collections.Generic.List[string]
@@ -857,6 +851,7 @@ function Copy-Missing([string]$FromName, [string]$ToName, $Source, [string[]]$Mi
     }
     Say "  Completed: $copied copied into Folder $ToName$(if ($failed.Count) { ", $($failed.Count) failed" })" $(if ($failed.Count) { 'Yellow' } else { 'Green' })
     Show-Errors $failed
+    return 'done'
 }
 
 # Scan errors mean the comparison may be incomplete: say so and let the user decide
@@ -865,7 +860,7 @@ function Confirm-Scan($c) {
     Show-Errors $c.Errors
     Say "  Some items could not be read, so the comparison may be incomplete. Those files are left alone." 'Yellow'
     if ((Read-MenuKey 'Continue anyway? y/n' 'ynYN') -in 'y', 'Y') { return $true }
-    Say "  Cancelled." 'Gray'
+    Say-Cancelled
     return $false
 }
 
@@ -873,8 +868,10 @@ function Invoke-Sync([bool]$AtoB, [bool]$BtoA) {
     $c = Get-Comparison
     if (-not (Confirm-Scan $c)) { return }
     if ($c.Elsewhere.Count) { Say "  $($c.Elsewhere.Count) file(s) already on the other side in a different folder: not copied (see 1 - Compare)." 'Yellow' }
-    if ($AtoB) { Copy-Missing 'A' 'B' $c.A.Map $c.MissingB }
-    if ($BtoA) { Copy-Missing 'B' 'A' $c.B.Map $c.MissingA }
+    Close-Job @(
+        if ($AtoB) { Copy-Missing 'A' 'B' $c.A.Map $c.MissingB }
+        if ($BtoA) { Copy-Missing 'B' 'A' $c.B.Map $c.MissingA }
+    )
 }
 
 # =====================================================================
@@ -905,7 +902,7 @@ function Invoke-Update([bool]$AtoB, [bool]$BtoA, $c = $null) {
         if ($AtoB -and -not $BtoA) { $miss = @{ To = 'B'; N = $c.MissingB.Count; Key = '2' } }
         if ($BtoA -and -not $AtoB) { $miss = @{ To = 'A'; N = $c.MissingA.Count; Key = '3' } }
         if ($miss -and $miss.N) { Say "  $($miss.N) file(s) are missing from $($miss.To); use $($miss.Key) - Add to copy them." 'Yellow' }
-        return
+        return $(if ($tied.Count) { 'done' } else { 'none' })
     }
     $title = 'OLDER COPIES TO REPLACE WITH THE NEWER VERSION'
     $lines = Format-Different $todo
@@ -917,7 +914,7 @@ function Invoke-Update([bool]$AtoB, [bool]$BtoA, $c = $null) {
         if ($bin[$side]) { Say "  Older copies in $side go to the Recycle Bin." 'Gray' }
         else { Say "  NO RECYCLE BIN ON FOLDER ${side}'S DRIVE - OLDER COPIES THERE ARE REPLACED FOR GOOD." 'Yellow' }
     }
-    if (-not (Confirm-Action "Replace $($todo.Count) older file(s)?" $title $lines -Critical)) { Say "  Skipped." 'Gray'; return }
+    if (-not (Confirm-Action "Replace $($todo.Count) older file(s)?" $title $lines -Critical)) { Say "  Skipped." 'Gray'; return 'no' }
 
     Add-Type -AssemblyName Microsoft.VisualBasic
     $script:HoldingN = 0
@@ -953,6 +950,7 @@ function Invoke-Update([bool]$AtoB, [bool]$BtoA, $c = $null) {
     Say "  Completed: $done updated$(if ($failed.Count) { ", $($failed.Count) failed" })" $(if ($failed.Count) { 'Yellow' } else { 'Green' })
     if ($script:HoldingN) { Say "  $script:HoldingN older file(s) had paths too long for the Recycle Bin, so they were moved to ~filesync-bin first; restoring them puts them back there." 'Yellow' }
     Show-Errors $failed
+    return 'done'
 }
 
 # Sync: copy the missing files both ways, then replace older copies with newer ones.
@@ -962,9 +960,11 @@ function Invoke-FullSync {
     $c = Get-Comparison
     if (-not (Confirm-Scan $c)) { return }
     if ($c.Elsewhere.Count) { Say "  $($c.Elsewhere.Count) file(s) already on the other side in a different folder: not copied (see 1 - Compare)." 'Yellow' }
-    Copy-Missing 'A' 'B' $c.A.Map $c.MissingB
-    Copy-Missing 'B' 'A' $c.B.Map $c.MissingA
-    Invoke-Update $true $true $c
+    Close-Job @(
+        Copy-Missing 'A' 'B' $c.A.Map $c.MissingB
+        Copy-Missing 'B' 'A' $c.B.Map $c.MissingA
+        Invoke-Update $true $true $c
+    )
 }
 
 # =====================================================================
@@ -1034,7 +1034,7 @@ function Clear-Holding([string]$Holding) {
 }
 
 function Invoke-Duplicates([string]$Which) {
-    Confirm-Folders @($Which)
+    if (-not (Confirm-Folders @($Which))) { return }
     $root = $Settings."Folder$Which"
     Say ""
     Say "  Reading ${Which}: $root" 'Gray'
@@ -1086,11 +1086,11 @@ function Invoke-Duplicates([string]$Which) {
 
     $bin = Test-RecycleBin $root
     if ($bin) {
-        if (-not (Confirm-Action "Send $($todo.Count) file(s) to the Recycle Bin?" $title $lines -Critical)) { Say "  Skipped." 'Gray'; return }
+        if (-not (Confirm-Action "Send $($todo.Count) file(s) to the Recycle Bin?" $title $lines -Critical)) { Say-Cancelled 'Nothing deleted.'; return }
     } else {
-        if ((Read-MenuKey 'View the full list first? y/n' 'ynYN') -in 'y', 'Y') { Show-Page $title $lines; Say "" }
+        if ($lines.Count -gt $Preview -and (Read-MenuKey 'View the full list first? y/n' 'ynYN') -in 'y', 'Y') { Show-Page $title $lines; Say "" }
         Say "  NO RECYCLE BIN ON THIS DRIVE - DELETING HERE IS PERMANENT AND CANNOT BE UNDONE." 'Yellow'
-        if ((Read-Host "  Type yes to delete $($todo.Count) file(s) permanently, anything else to skip").Trim() -ne 'yes') { Say "  Skipped." 'Gray'; return }
+        if ((Read-Host "  Type yes to delete $($todo.Count) file(s) permanently, anything else to skip").Trim() -ne 'yes') { Say-Cancelled 'Nothing deleted.'; return }
     }
 
     Add-Type -AssemblyName Microsoft.VisualBasic
@@ -1132,23 +1132,26 @@ function Invoke-Duplicates([string]$Which) {
 }
 
 function Show-Duplicates {
-    $a = if ($Settings.FolderA) { $Settings.FolderA } else { 'not set' }
-    $b = if ($Settings.FolderB) { $Settings.FolderB } else { 'not set' }
-    Say "    A  $a" 'DarkGray'
-    Say "    B  $b" 'DarkGray'
-    Say ""
-    Write-Option '1' 'Find in A'
-    Write-Option '2' 'Find in B'
-    Write-Option '3' 'Back'
-    Write-Option '0' 'Exit'
-    Write-Host ''
-    $k = Read-MenuKey 'Choose 0-2' '0123'
-    if ($k -eq '3') { return 'back' }
-    if ($k -eq '0') { return 'quit' }
-    $which = if ($k -eq '1') { 'A' } else { 'B' }
-    Clear-Host
-    Write-Banner "FILE SYNC > Duplicates > Find in $which"
-    Invoke-Duplicates $which
+    $k = ''
+    while ($true) {
+        $a = if ($Settings.FolderA) { $Settings.FolderA } else { 'not set' }
+        $b = if ($Settings.FolderB) { $Settings.FolderB } else { 'not set' }
+        Clear-Host
+        Write-Banner 'FILE SYNC > Duplicates'
+        Write-Option '1' "Find in A   [$a]"
+        Write-Option '2' "Find in B   [$b]"
+        Write-Option '3' 'Back'
+        Write-Option '0' 'Exit'
+        Write-Host ''
+        $k = Read-MenuKey 'Choose 0-2' '0123' $k
+        if ($k -eq '3') { return 'back' }
+        if ($k -eq '0') { return 'quit' }
+        $which = if ($k -eq '1') { 'A' } else { 'B' }
+        Clear-Host
+        Write-Banner "FILE SYNC > Duplicates > Find in $which"
+        Invoke-Duplicates $which
+        if ((Read-Footer) -eq '0') { return 'quit' }
+    }
 }
 
 # =====================================================================
@@ -1336,13 +1339,13 @@ try {
         $nav = @()
         try {
             switch ($choice) {
-                '1' { Confirm-Folders; $nav = @(Invoke-Compare) }
-                '2' { Confirm-Folders; Invoke-Sync $true  $false }
-                '3' { Confirm-Folders; Invoke-Sync $false $true }
-                '4' { Confirm-Folders; Invoke-Sync $true  $true }
-                '5' { Confirm-Folders; Invoke-Update $true  $false }
-                '6' { Confirm-Folders; Invoke-Update $false $true }
-                '7' { Confirm-Folders; Invoke-FullSync }
+                '1' { if (Confirm-Folders) { $nav = @(Invoke-Compare) } }
+                '2' { if (Confirm-Folders) { Invoke-Sync $true  $false } }
+                '3' { if (Confirm-Folders) { Invoke-Sync $false $true } }
+                '4' { if (Confirm-Folders) { Invoke-Sync $true  $true } }
+                '5' { if (Confirm-Folders) { Close-Job @(Invoke-Update $true  $false) } }
+                '6' { if (Confirm-Folders) { Close-Job @(Invoke-Update $false $true) } }
+                '7' { if (Confirm-Folders) { Invoke-FullSync } }
                 '8' { $nav = @(Show-Duplicates) }
             }
         } catch {

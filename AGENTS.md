@@ -83,7 +83,7 @@ These apply in every therepos repo. This repo's own rules, outside this section,
     is a status line and gets its tag (see Status messages); Cyan headings, White lists, DarkGray details and lines indented
     3 or more spaces are printed as they are. `Write-LiveLine <text> [elapsed]` and `Clear-LiveLine` draw the live line.
   - `menukey`: the menu look and input: `Write-Banner`, `Write-Option` (key blocks), `Read-MenuKey` (one keypress;
-    Up/Down move the White key; Left or Esc picks `Back` (`<`), Right picks `More` (`>`), where the menu has them), `Read-Footer` (ends a result screen; `-Again '<Action>'` offers the action again), `Read-Confirm` (critical y/N, needs Enter)
+    Up/Down move the White key; Left or Esc picks `Back` (`<`), Right picks `More` (`>`), where the menu has them), `Read-Footer` (ends a result screen; `-Again '<Action>'` offers the action again; `-Stay` after a switch or a setting: no stop, see Menus), `Say-Cancelled` (a question answered no: back to the menu at once), `Read-Confirm` (critical y/N, needs Enter)
   - `downloads`: `Get-DownloadsFolder`, the real Downloads folder (default output)
   - `elevate`: `if (-not (Test-Admin)) { Start-Elevated $ScriptUrl; return }`, only when admin is needed.
     Re-runs the bootstrap, or the local copy when
@@ -94,11 +94,11 @@ These apply in every therepos repo. This repo's own rules, outside this section,
   - `layout`: `Set-WindowRight` at top level before the first screen (after the elevate check, never in a
     hidden or scheduled run) puts the window on the right half of its screen. `Show-FolderLeft <folder>` after it
     puts File Explorer (the front window, else a new one on `<folder>`) on the left half of that same screen.
-  - `shortcut`: every script with a menu offers Settings > `Shortcut '<name>'  [on/off]`. It saves a local
+  - `shortcut`: every script with a menu offers Settings > `Shortcut '<name>'  [on/off]`, or that row on the main menu
+    (after the actions) when Settings would hold nothing else (lint checks); `Test-Shortcut` and `Switch-Shortcut` do it. It saves a local
     copy in `%LOCALAPPDATA%\<name>` and adds `function <name> { & "$env:LOCALAPPDATA\<name>\<name>.ps1" }`
     to the all-hosts profile (`$PROFILE.CurrentUserAllHosts`, so ISE, Terminal and pwsh share it; the
-    per-host one is still read and cleaned; `Add-ProfileLine` / `Remove-ProfileLine` keep its encoding); nothing is fetched when it runs, and off/on downloads the latest copy (keeping the old one if the download fails) and says which version it saved. Use `Show-ShortcutSettings '<TITLE>'`
-    when the shortcut is the only setting, else `Test-Shortcut` / `Switch-Shortcut` in the script's Settings.
+    per-host one is still read and cleaned; `Add-ProfileLine` / `Remove-ProfileLine` keep its encoding); nothing is fetched when it runs, and off/on downloads the latest copy (keeping the old one, with a warning, if the download fails).
     The block works on `$ScriptUrl`: a function that sets a local `$ScriptUrl` points it at another script (as `shortcuts.ps1` does).
   - `progress`: long steps (installs, downloads, updates) show the live line, `[ /  ] 4 of 7  <label>  1:23` (the count only when
     the total is known; none when `$script:ProgressHidden`). Set `$script:Progress = @{ Index; Total; Label }` per step and wait with
@@ -160,7 +160,14 @@ One standard here and in therepos/proxmox; change both together.
   `Read-Footer -Again '<Action>'` (`1 <Action>`, `2 Menu`, `0 Exit`, Enter runs it again on a fresh screen). One-shot tools
   run once and end at the prompt, with no pause.
 - Settings is a submenu `<TOOL> > Settings`: `Set <thing>   [current value]`, `<  Back`, `0  Exit`, saved between runs;
-  blank keeps the current value. Each change ends with `Read-Footer`.
+  blank keeps the current value.
+- As few keys as possible: a switch or a setting is one pick and the same menu shows again at once, on any menu and at any
+  depth, as in therepos/proxmox. Its row shows the result (`[on]`/`[off]` or the new value), so its branch ends with
+  `Read-Footer -Stay`, which stops only after a warning or failure; the menu keeps the picked row highlighted (pass the
+  last key to `Read-MenuKey`), so Space or Enter flips it back (lint checks). A question answered no or left blank ends with
+  `Say-Cancelled 'Nothing removed.'`, which shows the menu again at once too. Only a result to read that the menu does not
+  show stops with a plain `Read-Footer`. What a switch does goes in its name, never in a message after it. Turning
+  something on or off asks first only when the same key does not bring it straight back.
 - Critical y/N (replace, delete, Recycle Bin, uninstall) uses `Read-Confirm` (red, typed, needs Enter; blank is no).
   Other y/n questions stay one keypress.
 - Status and instruction lines are terse: no filler such as "the copy of" or "then Enter" (`Restore paperless 2026-12-01`,

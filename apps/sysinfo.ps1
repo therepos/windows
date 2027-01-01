@@ -6,7 +6,7 @@
 #   2 = Android phone (USB cable needed)
 #   3 = Both
 #   4 = Agents (monitoring software)
-#   5 = Settings
+#   5 = Shortcut 'sysinfo' on or off (runs a local copy in %LOCALAPPDATA%\sysinfo)
 #   0 = Exit
 #
 # Output:
@@ -17,7 +17,7 @@
 # =============================================================================
 
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/sysinfo.ps1'
-$Version   = '2026.12.30'
+$Version   = '2027.01.01'
 
 # >>> elevate
 function Test-Admin {
@@ -73,6 +73,7 @@ $Stamp = Get-Date -Format 'yyyyMMdd-HHmm'
 # >>> say
 function Say($msg, $color = 'Gray') {
     if ($script:SayHidden) { return }
+    if ("$color" -in 'Yellow', 'Red') { $script:SayWarned = $true }
     $tag = @{ Green = ' OK '; Yellow = 'WARN'; Red = 'FAIL'; Gray = 'INFO' }["$color"]
     if ($tag -and "$msg" -match '^  \S') {
         Write-Host "  [$tag]" -ForegroundColor $color -NoNewline
@@ -105,6 +106,8 @@ function Clear-LiveLine {
 # >>> menukey
 # Option rows on screen since the banner (key, text, line), for Read-MenuKey's White key
 $script:MenuRows = New-Object System.Collections.ArrayList
+# Until then Read-MenuKey ignores an Enter typed out of habit after a row that leads straight to a menu
+$script:MenuHush = [DateTime]::MinValue
 function Read-MenuKey([string]$Prompt, [string]$Valid, [string]$Default = '') {
     $rows = @($script:MenuRows | Where-Object { $Valid.Contains($_.Key) })
     $script:MenuRows.Clear()
@@ -130,6 +133,7 @@ function Read-MenuKey([string]$Prompt, [string]$Valid, [string]$Default = '') {
     while ($true) {
         try {
             $k = [Console]::ReadKey($true)
+            if ($k.Key -eq 'Enter' -and [DateTime]::Now -lt $script:MenuHush) { continue }
             if ($top -ge 0 -and ($k.Key -eq 'UpArrow' -or $k.Key -eq 'DownArrow')) {
                 $n = $cur
                 if ($k.Key -eq 'UpArrow') { if ($cur -lt 0) { $n = $rows.Count - 1 } elseif ($cur -gt 0) { $n = $cur - 1 } }
@@ -158,6 +162,12 @@ function Read-MenuKey([string]$Prompt, [string]$Valid, [string]$Default = '') {
         }
         if ($c.Length -eq 1 -and $Valid.Contains($c)) {
             Write-Host $c
+            # Back, More and on/off rows go straight on; the next menu ignores that Enter instead
+            $r = @($rows | Where-Object { $_.Key -eq $c }) | Select-Object -First 1
+            if ($r -and $r.Text -match '^(Back|More)$|\[(on|off)\b[^\]]*\]\s*$') {
+                $script:MenuHush = [DateTime]::Now.AddMilliseconds(300)
+                return $c
+            }
             # Swallow an Enter typed out of habit so it does not reach the next prompt
             Start-Sleep -Milliseconds 300
             try { while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) } } catch {}
@@ -182,6 +192,7 @@ function Write-MenuPick($Rows, [int]$Old, [int]$New, [string]$Prompt, [int]$Top)
 }
 function Write-Banner([string]$Title) {
     $script:MenuRows.Clear()
+    $script:SayWarned = $false; $script:MenuStay = $false
     $line = '  ' + ('=' * 45)
     Write-Host ''
     Write-Host $line -ForegroundColor Cyan
@@ -208,8 +219,10 @@ function Write-MenuRow([string]$Key, [string]$Text, [bool]$On) {
     Write-Host $value -ForegroundColor $(if ($value -match '^\s+\[on\b') { 'Green' } else { 'DarkGray' })
 }
 # End of a result screen: rule, then 1 = back to the menu (Enter too), 0 = exit. -Again '<Action>' puts the
-# action first: 1 = run it again (Enter too), 2 = menu, 0 = exit. -Typed for PowerShell ISE.
-function Read-Footer([switch]$Typed, [string]$Again) {
+# action first: 1 = run it again (Enter too), 2 = menu, 0 = exit. -Typed for PowerShell ISE. -Stay, after a switch or a
+# setting: no stop, the menu shows again at once with the new value in its row; only a warning or failure still stops.
+function Read-Footer([switch]$Typed, [string]$Again, [switch]$Stay) {
+    if ($script:MenuStay -or ($Stay -and -not $script:SayWarned)) { return $(if ($Again) { '2' } else { '1' }) }
     $labels = @(if ($Again) { $Again, 'Menu' } else { 'Menu' })
     Write-Host ''
     Write-Host ('  ' + ('-' * 45)) -ForegroundColor DarkGray
@@ -233,6 +246,8 @@ function Read-Footer([switch]$Typed, [string]$Again) {
         if ($a.Length -eq 1 -and $valid.Contains($a)) { return $a }
     }
 }
+# A question answered no, or left blank: says so, and the next Read-Footer shows the menu again at once
+function Say-Cancelled([string]$Text = 'Cancelled.') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
 # Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
 function Read-Confirm([string]$Prompt) {
     Write-Host "  $Prompt [y/N]: " -ForegroundColor Red -NoNewline
@@ -1327,15 +1342,18 @@ function Save-ShortcutCopy($copy) {
     $tmp = "$copy.new"
     $raw = $ScriptUrl -replace '^https://github\.com/([^/]+/[^/]+)/raw/', 'https://raw.githubusercontent.com/$1/'
     foreach ($url in $ScriptUrl, $raw, $ScriptUrl) {
+        Write-LiveLine 'Downloading the latest copy'
         try {
             Invoke-WebRequest -Uri "${url}?$(Get-Random)" -OutFile $tmp -UseBasicParsing -ErrorAction Stop
             if (Select-String -LiteralPath $tmp -SimpleMatch '$ScriptUrl' -Quiet) {
+                Clear-LiveLine
                 Move-Item -LiteralPath $tmp -Destination $copy -Force
                 return $true
             }
         } catch {}
         Start-Sleep -Seconds 2
     }
+    Clear-LiveLine
     Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
     return $false
 }
@@ -1356,12 +1374,10 @@ function Switch-Shortcut([switch]$KeepCopy) {
             return
         }
         New-Item -ItemType Directory -Path (Split-Path -Path $copy -Parent) -Force | Out-Null
-        $stale = $false; $fetched = $false
+        $stale = $false
         if ($PSCommandPath -and ($PSCommandPath -ne $copy) -and (Test-Path -LiteralPath $PSCommandPath)) {
             Copy-Item -LiteralPath $PSCommandPath -Destination $copy -Force
-        } elseif (Save-ShortcutCopy $copy) {
-            $fetched = $true
-        } else {
+        } elseif (-not (Save-ShortcutCopy $copy)) {
             if ($script:ShortcutKept -and -not (Test-Path -LiteralPath $copy)) { [IO.File]::WriteAllBytes($copy, $script:ShortcutKept) }
             if (-not (Test-Path -LiteralPath $copy)) { throw 'the download failed. Check the connection and try again.' }
             $stale = $true
@@ -1374,36 +1390,13 @@ function Switch-Shortcut([switch]$KeepCopy) {
         Add-ProfileLine (Get-ShortcutLine)
         $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
         $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
-        if ($fetched)    { Say "  Downloaded the latest copy from GitHub$v." 'Green' }
-        elseif ($stale)  { Say "  Could not download the latest version; kept the previous copy$v." 'Yellow' }
-        else             { Say "  Saved this script as the shortcut copy$v." 'Green' }
-        Say "  Shortcut added. In a new PowerShell window, just type: $name" 'Green'
-        Say "  It runs this saved copy, without downloading; turn the shortcut off and on to update it." 'Gray'
+        if ($stale) { Say "  Could not download the latest version; kept the previous copy$v." 'Yellow' }
+        Say "  Shortcut added$v. In a new PowerShell window, type: $name" 'Green'
         if ((Get-ExecutionPolicy) -in 'Restricted', 'AllSigned') {
             Say "  Windows policy on this PC blocks scripts, so the shortcut may not run. Ask IT to allow RemoteSigned." 'Yellow'
         }
     } catch {
         Say "  Could not change the shortcut: $($_.Exception.Message)" 'Red'
-    }
-}
-# Settings submenu for scripts whose only setting is the shortcut; returns 'back' or 'quit'.
-# $Title is the tool's banner title (e.g. 'FILE MAP').
-function Show-ShortcutSettings([string]$Title, [switch]$KeepCopy) {
-    while ($true) {
-        $short = if (Test-Shortcut) { 'on' } else { 'off' }
-        Clear-Host
-        Write-Banner "$Title > Settings"
-        Write-Option '1' ("Shortcut '{0}'   [{1}]" -f (Get-ShortcutName), $short)
-        Write-Option '2' 'Back'
-        Write-Option '0' 'Exit'
-        Write-Host ''
-        $k = Read-MenuKey 'Choose 0-2' '012'
-        if ($k -eq '2') { return 'back' }
-        if ($k -eq '0') { return 'quit' }
-        Clear-Host
-        Write-Banner "$Title > Settings > Shortcut"
-        Switch-Shortcut -KeepCopy:$KeepCopy
-        if ((Read-Footer) -eq '0') { return 'quit' }
     }
 }
 # <<< shortcut
@@ -1928,8 +1921,10 @@ if (Test-Path -LiteralPath $MarkerFile -ErrorAction SilentlyContinue) {
     Remove-Item -LiteralPath $MarkerFile -Force -ErrorAction SilentlyContinue
 }
 $labels = @{ '1' = 'This Windows laptop'; '2' = 'Android phone'; '3' = 'Both'; '4' = 'Agents' }
+$last = '1'
 while ($true) {
     if ($pending) { $choice = $pending; break }
+    $short = if (Test-Shortcut) { 'on' } else { 'off' }
     Write-Banner 'SYSTEM INFO COLLECTOR'
     Say "  Version $Version" 'Gray'
     Write-Host ''
@@ -1937,10 +1932,10 @@ while ($true) {
     Write-Option '2' 'Android phone (USB cable needed)'
     Write-Option '3' 'Both'
     Write-Option '4' 'Agents (monitoring software)'
-    Write-Option '5' 'Settings'
+    Write-Option '5' "Shortcut 'sysinfo'   [$short]"
     Write-Option '0' 'Exit'
     Write-Host ''
-    $choice = Read-MenuKey 'Choose 0-5' '012345' '1'
+    $choice = Read-MenuKey 'Choose 0-5' '012345' $last
     if ($choice -eq '0') { return }
     if (($choice -in '1', '3') -and -not (Test-Admin)) {
         try {
@@ -1953,7 +1948,11 @@ while ($true) {
         return
     }
     if ($choice -ne '5') { break }
-    if (@(Show-ShortcutSettings 'SYSTEM INFO COLLECTOR') -contains 'quit') { return }
+    $last = $choice
+    Clear-Host
+    Write-Banner 'SYSTEM INFO COLLECTOR > Shortcut'
+    Switch-Shortcut
+    if ((Read-Footer -Stay) -eq '0') { return }
     Clear-Host
 }
 Clear-Host

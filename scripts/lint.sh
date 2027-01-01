@@ -122,8 +122,8 @@ for f in "${FILES[@]}"; do
         { grep -q '^# >>> layout$' "$f" && grep -q '^Set-WindowRight$' "$f"; } \
             || bad "$f" "needs the layout block and a top-level 'Set-WindowRight' call before the first screen"
         if grep -q "Choose 0-" <<<"$(own "$f")"; then
-            { grep -q '^# >>> shortcut$' "$f" && grep -Eq 'Show-ShortcutSettings|Switch-Shortcut' "$f"; } \
-                || bad "$f" "a script with a menu needs the shortcut block and Settings > Shortcut"
+            { grep -q '^# >>> shortcut$' "$f" && grep -Eq 'Switch-Shortcut' "$f"; } \
+                || bad "$f" "a script with a menu needs the shortcut block and a Shortcut row"
         fi
     elif [[ "$l1" != '# pwsh -File '* ]]; then
         bad "$f" "line 1 must be the bootstrap ('# irm ... | iex' or '# pwsh -File ...')"
@@ -177,6 +177,39 @@ PWSH
     while IFS= read -r msg; do [[ -n "$msg" ]] && bad "${msg%%|*}" "${msg#*|}"; done < <(pwsh -NoProfile -File "$PARSE" "${PS[@]}")
     rm -f "$PARSE"
 fi
+
+# --- Switches and settings show their menu again at once (Read-Footer -Stay), at any depth ---
+while IFS='|' read -r f msg; do [[ -z "$f" ]] || bad "$f" "$msg"; done < <(python3 - "${PS[@]}" <<'PY'
+import re, sys
+block = re.compile(r"^# >>> (\w+)\n.*?^# <<< \1$", re.S | re.M)
+for f in sys.argv[1:]:
+    src = open(f, encoding="utf-8").read().replace("\r", "")
+    src = block.sub(lambda m: "\n" * m.group(0).count("\n"), src)
+    # Names whose value is on or off: variables set to 'on'/'off', functions that return them
+    onoff = lambda text: re.search(r"'on\b[^']*'", text) and re.search(r"'off'", text)
+    funcs = dict(re.findall(r"^function ([\w-]+)(.*?^\}|.*?\}$)", src, re.S | re.M))
+    for m in re.finditer(r"^( *)(?::\w+ )?while \(.*?\) \{\n(.*?)^\1\}", src, re.S | re.M):
+        body, n = m.group(2), src[:m.start()].count("\n") + 1
+        rows = re.findall(r"^\s*Write-Option .*", body, re.M)
+        if not rows:
+            continue
+        switches = [r for r in rows if "[on]" in r or "[off]" in r
+                    or any(onoff(l) for v in re.findall(r"\$(\w+)", r) for l in re.findall(r"^\s*\$" + v + r" *=.*", body, re.M))
+                    or any(onoff(funcs.get(c, "")) for c in re.findall(r"\(([A-Z]\w+-\w+)", r))]
+        settings = re.search(r"Write-Banner ['\"][^'\"]*> Settings['\"]", body)
+        if settings and re.search(r"Read-Footer(?! -Stay| -Typed -Stay)", body):
+            print(f"{f}|line {n}: a setting stops on its own screen: end it with Read-Footer -Stay, the menu row shows the result")
+        elif switches and "Read-Footer -Stay" not in body and "Read-Footer -Typed -Stay" not in body and "Read-Footer" in body:
+            print(f"{f}|line {n}: an on/off row stops on its own screen: end its branch with Read-Footer -Stay")
+        if (settings or switches) and re.search(r"Read-MenuKey (?:'[^']*'|\"[^\"]*\"|\$\w+) (?:'[^']*'|\$\w+)\)?\s*(?:$|\))", body, re.M):
+            print(f"{f}|line {n}: a menu of switches or settings keeps the picked row highlighted: pass the last key to Read-MenuKey")
+        if settings and all(re.search(r"Shortcut|'Back'|'Exit'", r) for r in rows):
+            print(f"{f}|line {n}: a Settings menu with only Shortcut: put Shortcut on the main menu")
+    for i, line in enumerate(src.split("\n"), 1):
+        if re.search(r"Say ['\"]  (Cancelled|Nothing (changed|removed|deleted|erased|copied)|Unchanged|Kept)\b[^'\"]*['\"] 'Gray'", line):
+            print(f"{f}|line {i}: a cancelled question: use Say-Cancelled, so the menu shows again at once")
+PY
+)
 
 # --- Batch -------------------------------------------------------------------
 for f in "${FILES[@]}"; do
