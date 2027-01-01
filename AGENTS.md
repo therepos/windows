@@ -95,7 +95,7 @@ These apply in every therepos repo. This repo's own rules, outside this section,
   - `layout`: `Set-WindowRight` at top level before the first screen (after the elevate check, never in a
     hidden or scheduled run) puts the window on the right half of its screen. `Show-FolderLeft <folder>` after it
     puts File Explorer (the front window, else a new one on `<folder>`) on the left half of that same screen.
-  - `shortcut`: every script with a menu offers Settings > `Shortcut '<name>'  [on/off]`, or that row on the main menu
+  - `shortcut`: every script with a menu offers Settings > `Shortcut   [on]  <name>` (the command to type, dimmed), or that row on the main menu
     (after the actions) when Settings would hold nothing else (lint checks); `Test-Shortcut` and `Switch-Shortcut` do it. It saves a local
     copy in `%LOCALAPPDATA%\<name>` and adds `function <name> { & "$env:LOCALAPPDATA\<name>\<name>.ps1" }`
     to the all-hosts profile (`$PROFILE.CurrentUserAllHosts`, so ISE, Terminal and pwsh share it; the
@@ -166,6 +166,8 @@ One standard here and in therepos/proxmox; change both together.
   (`Choose 0-N [1]`); navigation (Settings, Back) skips the footer. An action the user repeats (zipper's Zip, Unzip) ends with
   `Read-Footer -Again '<Action>'` (`1 <Action>`, `2 Menu`, `0 Exit`, Enter runs it again on a fresh screen). One-shot tools
   run once and end at the prompt, with no pause.
+- The `[values]` of a menu start in one column, 3 spaces after the longest label that has one (lint checks; a list built
+  while running pads its names with `PadRight`).
 - Settings is a submenu `<TOOL> > Settings`: `Set <thing>   [current value]`, `<  Back`, `0  Exit`, saved between runs;
   blank keeps the current value.
 - As few keys as possible: a switch or a setting is one pick and the same menu shows again at once, on any menu and at any

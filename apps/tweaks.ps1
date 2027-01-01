@@ -6,7 +6,7 @@
 #   2 = Network drive cache   off = mapped drives refresh at once; on = Windows default (applies after a restart)
 #   3 = Display               laptop screen only, or extended to the other screens
 #   4 = Erase USB             wipe a USB drive and format it as one empty partition
-#   5 = Shortcut 'tweaks'     on or off (runs a local copy in %LOCALAPPDATA%\tweaks)
+#   5 = Shortcut              on or off (runs a local copy in %LOCALAPPDATA%\tweaks)
 #   6 = Restart now           only while a network drive cache change waits for a restart
 #   0 = Exit
 #
@@ -17,7 +17,7 @@
 #   Replaces hibernate and DisplayToggle: their shortcut becomes 'tweaks' and their files are removed
 # =============================================================================
 
-$Version   = '2027.01.01.4'
+$Version   = '2027.01.01.5'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/tweaks.ps1'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'tweaks'
 $LogFile   = Join-Path $ToolDir 'tweaks.log'
@@ -181,7 +181,7 @@ function Read-MenuKey([string]$Prompt, [string]$Valid, [string]$Default = '') {
             Write-Host $c
             # Back, More and on/off rows go straight on; the next menu ignores that Enter instead
             $r = @($rows | Where-Object { $_.Key -eq $c }) | Select-Object -First 1
-            if ($r -and $r.Text -match '^(Back|More)$|\[(on|off)\b[^\]]*\]\s*$') {
+            if ($r -and $r.Text -match '^(Back|More)$|\[(on|off)\b[^\]]*\](  [a-z0-9]+)?\s*$') {
                 $script:MenuHush = [DateTime]::Now.AddMilliseconds(300)
                 return $c
             }
@@ -218,8 +218,8 @@ function Write-Banner([string]$Title) {
     Write-Host ''
 }
 # "  [ 1 ] Text   [value]": key as a DarkGray block (Read-MenuKey turns the key Enter picks White),
-# a trailing [value] in DarkGray ([on ...] in Green); Back, More and Exit dimmed. Back shows < and More >
-# in place of their key (Left/Esc and Right pick them), unless $script:MenuTyped (typed menus keep the key)
+# a trailing [value] in DarkGray ([on ...] in Green), as is a word after a switch ("Shortcut   [on]  zipper");
+# Back, More and Exit dimmed. Back shows < and More > in place of their key (Left/Esc and Right pick them), unless $script:MenuTyped (typed menus keep the key)
 function Write-Option([string]$Key, [string]$Text) {
     $show = $Key
     if (-not $script:MenuTyped) { if ($Text -eq 'Back') { $show = '<' } elseif ($Text -eq 'More') { $show = '>' } }
@@ -230,10 +230,12 @@ function Write-MenuRow([string]$Key, [string]$Text, [bool]$On) {
     Write-Host '  ' -NoNewline
     if ($On) { Write-Host " $Key " -BackgroundColor White -ForegroundColor Black -NoNewline }
     else     { Write-Host " $Key " -BackgroundColor DarkGray -ForegroundColor White -NoNewline }
-    $label = $Text; $value = ''
+    $label = $Text; $value = ''; $word = ''
+    if ($Text -match '^(.*\[(?:on|off)\b[^\]]*\])(  [a-z0-9]+)$') { $label = $Text = $Matches[1]; $word = $Matches[2] }
     if ($Text -match '^(.*?\S)(\s+\[[^\]]*\])\s*$') { $label = $Matches[1]; $value = $Matches[2] }
     Write-Host " $label" -ForegroundColor $(if ($Text -in 'Back', 'More', 'Exit') { 'DarkGray' } else { 'White' }) -NoNewline
-    Write-Host $value -ForegroundColor $(if ($value -match '^\s+\[on\b') { 'Green' } else { 'DarkGray' })
+    Write-Host $value -ForegroundColor $(if ($value -match '^\s+\[on\b') { 'Green' } else { 'DarkGray' }) -NoNewline
+    Write-Host $word -ForegroundColor DarkGray
 }
 # End of a result screen: rule, then 1 = back to the menu (Enter too), 0 = exit. -Again '<Action>' puts the
 # action first: 1 = run it again (Enter too), 2 = menu, 0 = exit. -Typed for PowerShell ISE. -Stay, after a switch or a
@@ -560,10 +562,13 @@ function Invoke-EraseUsb {
     Say '  Everything on the chosen drive is erased.' 'Yellow'
     Write-Host ''
     $valid = '0'
+    $names = @(foreach ($d in $disks) {
+        $vols = Get-DiskVolumes $d
+        "$("$($d.FriendlyName)".Trim())$(if ($vols) { "  $vols" })"
+    })
+    $wide = ($names | Measure-Object -Property Length -Maximum).Maximum
     for ($i = 0; $i -lt $disks.Count; $i++) {
-        $vols = Get-DiskVolumes $disks[$i]
-        $extra = if ($vols) { "  $vols" } else { '' }
-        Write-Option "$($i + 1)" ("{0}{1}   [{2}]" -f "$($disks[$i].FriendlyName)".Trim(), $extra, (Format-Size $disks[$i].Size))
+        Write-Option "$($i + 1)" ('{0}   [{1}]' -f $names[$i].PadRight($wide), (Format-Size $disks[$i].Size))
         $valid += "$($i + 1)"
     }
     $back = "$($disks.Count + 1)"
@@ -775,7 +780,7 @@ while ($true) {
     Write-Option '2' "Network drive cache (off = no delay)   [$smb]"
     Write-Option '3' "Display                                [$disp]"
     Write-Option '4' 'Erase USB'
-    Write-Option '5' "Shortcut 'tweaks'                      [$short]"
+    Write-Option '5' "Shortcut                               [$short]  tweaks"
     if ($restart) { Write-Option '6' 'Restart now' }
     Write-Option '0' 'Exit'
     Write-Host ''
