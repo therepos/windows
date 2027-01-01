@@ -82,6 +82,7 @@ These apply in every therepos repo. This repo's own rules, outside this section,
   - `say`: status messages and the live line. `Say '  <text>' <colour>`: a line indented 2 spaces in Green, Gray, Yellow or Red
     is a status line and gets its tag (see Status messages); Cyan headings, White lists, DarkGray details and lines indented
     3 or more spaces are printed as they are. `Write-LiveLine <text> [elapsed]` and `Clear-LiveLine` draw the live line.
+    `Write-Ask` prints the `[ASK?]` tag and `Read-Ask <prompt>` reads a typed value after it.
   - `menukey`: the menu look and input: `Write-Banner`, `Write-Option` (key blocks), `Read-MenuKey` (one keypress;
     Up/Down move the White key; Left or Esc picks `Back` (`<`), Right picks `More` (`>`), where the menu has them), `Read-Footer` (ends a result screen; `-Again '<Action>'` offers the action again; `-Stay` after a switch or a setting: no stop, see Menus), `Say-Cancelled` (a question answered no: back to the menu at once), `Read-Confirm` (critical y/N, needs Enter)
   - `downloads`: `Get-DownloadsFolder`, the real Downloads folder (default output)
@@ -130,14 +131,16 @@ These apply in every therepos repo. This repo's own rules, outside this section,
 
 One standard here and in therepos/proxmox; change both together.
 
-- Four tags, added by `Say` from the colour: `[ OK ]` (Green) done or as it should be, `[INFO]` (Gray) a neutral fact, a wait,
-  `Cancelled.` or `Skipped.`, `[WARN]` (Yellow) take care, or an entry to correct, `[FAIL]` (Red) it did not work.
+- Five tags, each 6 wide. Four are added by `Say` from the colour: `[ OK ]` (Green) done or as it should be, `[INFO]` (Gray) a
+  neutral fact, a wait, `Cancelled.` or `Skipped.`, `[WARN]` (Yellow) take care, or an entry to correct, `[FAIL]` (Red) it did
+  not work. The fifth, `[ASK?]` (Cyan), comes before a question or a value to type.
 - The text says the result without repeating the tag: no `DONE`, `FAILED`, `Error:`, `Warning:`. The last line of a job
   with several steps or items starts with `Completed:` and gives what worked and what did not (`Completed: 3 updated, 1 failed`),
   never `3 of 4`, which reads as progress; one plain action does not (`Shortcut removed.`). A line that
   goes on from the one above is indented 9 spaces, under its text, and has no tag.
-- Every question and typed value starts 9 spaces in, under the text after a tag (lint checks): `Read-Host '         Port'`.
-  `Read-Confirm` and `Read-MenuKey` add the spaces themselves; `Choose 0-N` under a menu keeps its 2 spaces.
+- Every question and typed value starts with the `[ASK?]` tag, so its text lines up with the messages and the tag column is
+  never empty (lint checks): `Read-Ask 'Port'` (`-AsSecureString` for a password), or `Write-Ask;` before a prompt of its
+  own (`say` block). `Read-Confirm` and `Read-MenuKey` add the tag themselves; `Choose 0-N` under a menu keeps its 2 spaces.
 - While something runs there is one live line, `[ /  ] 3 of 7  Label  0:15`: the turning `/` sits where the tag comes, no drawn
   bar. It is replaced by `[ OK ] Label  0:15` or `[FAIL]`. Only `Write-LiveLine` draws it.
 - Lint checks hand-written tags, repeated tags and own live lines.
@@ -179,7 +182,7 @@ One standard here and in therepos/proxmox; change both together.
   Space marks the highlighted row (arrows move, Shift+arrows a range); Enter or `Done` goes on with the marked ones.
   Nothing but a critical y/N needs Enter after a typed answer.
 - Colours (16 console colours, the same in therepos/proxmox): banner Cyan, info Gray, warnings Yellow, errors Red,
-  done Green, rules and dimmed options DarkGray.
+  done Green, `[ASK?]` Cyan, rules and dimmed options DarkGray.
 - Output files: `<Kind> <Subject> yyyyMMdd-HHmm`, device model names as one word with dashes; a second file in the
   same minute gets ` (2)`. Exceptions: zipper archives are `yyyyMMdd-HHmmss` (the transfer-archive name), and
   filesync keeps folders A and B for the session only (shared PCs).
@@ -231,6 +234,6 @@ One standard here and in therepos/proxmox; change both together.
   merge it yourself, without asking, as soon as lint is green.
 - Scripts cannot be run here: say so and list what to test on Windows.
 - Check quoting (`ConvertTo-Arg` for 7-Zip; `Invoke-Step` arguments with spaces need their own quotes), `-LiteralPath` for user paths, menus via `[Console]::ReadKey`,
-  other prompts via `Read-Host`, and that `Test-Path` on user text cannot print an error.
+  other prompts via `Read-Ask`, and that `Test-Path` on user text cannot print an error.
 - Also never commit internal server or share names (lint flags UNC paths other than `\\server\share`) or employer
   and client names.

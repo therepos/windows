@@ -24,7 +24,7 @@
 #   Folders are kept only while the window is open (fine on a shared PC). No admin, no downloads
 # =============================================================================
 
-$Version      = '2027.01.01.2'
+$Version      = '2027.01.01.3'
 $ToolDir      = Join-Path $env:LOCALAPPDATA 'filesync'
 $ScriptUrl    = 'https://github.com/therepos/windows/raw/main/apps/filesync.ps1'
 $Preview      = 10                      # lines shown before "... and N more"
@@ -44,6 +44,13 @@ function Say($msg, $color = 'Gray') {
         Write-Host "  [$tag]" -ForegroundColor $color -NoNewline
         Write-Host " $("$msg".Substring(2))"
     } else { Write-Host $msg -ForegroundColor $color }
+}
+# The [ASK?] tag in front of every question and typed value, where the tag of a message comes
+function Write-Ask { Write-Host '  [ASK?]' -ForegroundColor Cyan -NoNewline; Write-Host ' ' -NoNewline }
+# A typed value: the tag, then Read-Host with the prompt
+function Read-Ask([string]$Prompt, [switch]$AsSecureString) {
+    Write-Ask
+    if ($AsSecureString) { Read-Host $Prompt -AsSecureString } else { Read-Host $Prompt }
 }
 function Get-ConsoleWidth { try { [Math]::Max(40, [Console]::WindowWidth - 1) } catch { 79 } }
 function Format-Elapsed([TimeSpan]$Elapsed) { '{0}:{1:00}' -f [int][Math]::Floor($Elapsed.TotalMinutes), $Elapsed.Seconds }
@@ -104,8 +111,9 @@ function Read-MenuKey([string]$Prompt, [string]$Valid, [string]$Default = '') {
         if ($rows.Count -and $y -lt [Console]::BufferHeight - 1 -and $rows[-1].Top -lt $y) { $top = $y }
     } catch {}
     # A question starts under the text after a tag; the menu's own prompt under its rows
-    $in = if ($Prompt -match '^Choose\b') { '  ' } else { ' ' * 9 }
-    Write-Host "$in$Prompt$(if ($Default) { " [$shown]" }): " -ForegroundColor White -NoNewline
+    # A menu's Choose line sits under its rows; any other prompt is a question and gets its tag
+    if ($Prompt -match '^Choose\b') { Write-Host '  ' -NoNewline } else { Write-Ask }
+    Write-Host "$Prompt$(if ($Default) { " [$shown]" }): " -ForegroundColor White -NoNewline
     if ($top -ge 0 -and $cur -ge 0 -and -not (Write-MenuPick $rows -1 $cur $Prompt $top)) { $top = -1 }
     while ($true) {
         try {
@@ -227,7 +235,7 @@ function Read-Footer([switch]$Typed, [string]$Again, [switch]$Stay) {
 function Say-Cancelled([string]$Text = 'Cancelled.') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
 # Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
 function Read-Confirm([string]$Prompt) {
-    Write-Host "         $Prompt [y/N]: " -ForegroundColor Red -NoNewline
+    Write-Ask; Write-Host "$Prompt [y/N]: " -ForegroundColor Red -NoNewline
     return ("$(Read-Host)".Trim() -in 'y', 'yes')
 }
 # <<< menukey
@@ -285,7 +293,7 @@ function Set-FolderSetting([string]$Which) {
     Say ""
     Say "  Folder ${Which}: type or drag it here (a drive like Z:\ works too)." 'Cyan'
     while ($true) {
-        $answer = Read-Host "         Folder $Which$(if ($current) { " [$current]" } else { ' (blank = menu)' })"
+        $answer = Read-Ask "Folder $Which$(if ($current) { " [$current]" } else { ' (blank = menu)' })"
         if ([string]::IsNullOrWhiteSpace($answer)) { $script:SayWarned = $false; return }
         $p = Resolve-Folder $answer
         if (-not $p) { continue }
@@ -722,7 +730,7 @@ function Show-Page([string]$title, [string[]]$items, [string]$Banner = '') {
 function Confirm-Action([string]$Prompt, [string]$Title, [string[]]$Items, [switch]$Critical) {
     while ($true) {
         if ($Critical) {
-            Write-Host "         $Prompt [y/N, v = view list]: " -ForegroundColor Red -NoNewline
+            Write-Ask; Write-Host "$Prompt [y/N, v = view list]: " -ForegroundColor Red -NoNewline
             $k = "$(Read-Host)".Trim().ToLower()
             if ($k -eq 'yes') { $k = 'y' }
         } else {
@@ -1092,7 +1100,7 @@ function Invoke-Duplicates([string]$Which) {
     } else {
         if ($lines.Count -gt $Preview -and (Read-MenuKey 'View the full list first? y/n' 'ynYN') -in 'y', 'Y') { Show-Page $title $lines; Say "" }
         Say "  NO RECYCLE BIN ON THIS DRIVE - DELETING HERE IS PERMANENT AND CANNOT BE UNDONE." 'Yellow'
-        if ((Read-Host "         Type yes to delete $($todo.Count) file(s) permanently, anything else to skip").Trim() -ne 'yes') { Say-Cancelled 'Nothing deleted.'; return }
+        if ((Read-Ask "Type yes to delete $($todo.Count) file(s) permanently, anything else to skip").Trim() -ne 'yes') { Say-Cancelled 'Nothing deleted.'; return }
     }
 
     Add-Type -AssemblyName Microsoft.VisualBasic
