@@ -16,7 +16,7 @@
 #   No admin. The list is apps/index.json in the repo (built by scripts/docgen-pages.py)
 # =============================================================================
 
-$Version   = '2027.01.01.3'
+$Version   = '2027.01.01.4'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/shortcuts.ps1'
 $IndexUrl  = 'https://github.com/therepos/windows/raw/main/apps/index.json'
 $PageSize  = 20
@@ -32,8 +32,22 @@ function Say($msg, $color = 'Gray') {
     $tag = @{ Green = ' OK '; Yellow = 'WARN'; Red = 'FAIL'; Gray = 'INFO' }["$color"]
     if ($tag -and "$msg" -match '^  \S') {
         Write-Host "  [$tag]" -ForegroundColor $color -NoNewline
-        Write-Host " $("$msg".Substring(2))"
+        # Text wider than the screen goes on under itself, cut at a space
+        $text = "$msg".Substring(2); $w = (Get-ScreenWidth) - 9
+        while ($text.Length -gt $w) {
+            $cut = $text.Substring(0, $w + 1); $at = $cut.LastIndexOf(' ')
+            if ($at -gt 0) { $cut = $cut.Substring(0, $at) } else { $cut = $text.Substring(0, $w) }
+            Write-Host " $cut"; Write-Host (' ' * 8) -NoNewline
+            $text = $text.Substring($cut.Length).TrimStart(' ')
+        }
+        Write-Host " $text"
     } else { Write-Host $msg -ForegroundColor $color }
+}
+# A screen is 79 wide, or as wide as a narrower window: titles, rules and messages all keep to it
+function Get-ScreenWidth {
+    $w = try { [Console]::WindowWidth - 1 } catch { 79 }
+    if ($w -lt 40 -or $w -gt 79) { $w = 79 }
+    $w
 }
 # The [ASK?] tag in front of every question and typed value, where the tag of a message comes
 function Write-Ask { Write-Host '  [ASK?]' -ForegroundColor Cyan -NoNewline; Write-Host ' ' -NoNewline }
@@ -158,7 +172,7 @@ function Write-MenuPick($Rows, [int]$Old, [int]$New, [string]$Prompt, [int]$Top)
 function Write-Banner([string]$Title) {
     $script:MenuRows.Clear()
     $script:SayWarned = $false; $script:MenuStay = $false
-    $line = '  ' + ('=' * 45)
+    $line = '  ' + ('=' * ((Get-ScreenWidth) - 2))
     Write-Host ''
     Write-Host $line -ForegroundColor Cyan
     Write-Host "        $Title" -ForegroundColor Cyan
@@ -190,7 +204,7 @@ function Read-Footer([switch]$Typed, [string]$Again, [switch]$Stay) {
     if ($script:MenuStay -or ($Stay -and -not $script:SayWarned)) { return $(if ($Again) { '2' } else { '1' }) }
     $labels = @(if ($Again) { $Again, 'Menu' } else { 'Menu' })
     Write-Host ''
-    Write-Host ('  ' + ('-' * 45)) -ForegroundColor DarkGray
+    Write-Host ('  ' + ('-' * ((Get-ScreenWidth) - 2))) -ForegroundColor DarkGray
     Write-Host '  ' -NoNewline
     for ($i = 0; $i -lt $labels.Count; $i++) {
         if ($i -eq 0) { Write-Host ' 1 ' -BackgroundColor White -ForegroundColor Black -NoNewline }
