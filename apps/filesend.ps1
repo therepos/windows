@@ -15,7 +15,7 @@
 #   PC only connects out, so a locked-down PC can Send and Fetch even when it cannot open a port
 # =============================================================================
 
-$Version   = '2027.01.01'
+$Version   = '2027.01.01.2'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/filesend.ps1'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'filesend'
 $Port      = 53318
@@ -108,7 +108,9 @@ function Read-MenuKey([string]$Prompt, [string]$Valid, [string]$Default = '') {
         $y = [Console]::CursorTop
         if ($rows.Count -and $y -lt [Console]::BufferHeight - 1 -and $rows[-1].Top -lt $y) { $top = $y }
     } catch {}
-    Write-Host "  $Prompt$(if ($Default) { " [$shown]" }): " -ForegroundColor White -NoNewline
+    # A question starts under the text after a tag; the menu's own prompt under its rows
+    $in = if ($Prompt -match '^Choose\b') { '  ' } else { ' ' * 9 }
+    Write-Host "$in$Prompt$(if ($Default) { " [$shown]" }): " -ForegroundColor White -NoNewline
     if ($top -ge 0 -and $cur -ge 0 -and -not (Write-MenuPick $rows -1 $cur $Prompt $top)) { $top = -1 }
     while ($true) {
         try {
@@ -230,7 +232,7 @@ function Read-Footer([switch]$Typed, [string]$Again, [switch]$Stay) {
 function Say-Cancelled([string]$Text = 'Cancelled.') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
 # Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
 function Read-Confirm([string]$Prompt) {
-    Write-Host "  $Prompt [y/N]: " -ForegroundColor Red -NoNewline
+    Write-Host "         $Prompt [y/N]: " -ForegroundColor Red -NoNewline
     return ("$(Read-Host)".Trim() -in 'y', 'yes')
 }
 # <<< menukey
@@ -325,10 +327,10 @@ function Export-Settings {
 
 function Read-NewCode([string]$Prompt) {
     while ($true) {
-        $s = Read-Host "  $Prompt" -AsSecureString
+        $s = Read-Host "         $Prompt" -AsSecureString
         if ($s.Length -eq 0) { return $null }
         if ($s.Length -lt 10) { Say "  Too short: 10 characters or more." 'Yellow'; continue }
-        if ((ConvertFrom-Secure (Read-Host '  Confirm code' -AsSecureString)) -cne (ConvertFrom-Secure $s)) {
+        if ((ConvertFrom-Secure (Read-Host '         Confirm code' -AsSecureString)) -cne (ConvertFrom-Secure $s)) {
             Say "  Codes differ, try again." 'Yellow'
             continue
         }
@@ -372,7 +374,7 @@ function Get-SaveDir([switch]$Quiet) {
 function Set-SaveDirSetting {
     Say ""
     while ($true) {
-        $answer = Read-Host "  Save received files to (blank = Downloads)"
+        $answer = Read-Host "         Save received files to (blank = Downloads)"
         if ([string]::IsNullOrWhiteSpace($answer)) { $Settings.SaveDir = $null; $script:SayWarned = $false; return }
         $path = [Environment]::ExpandEnvironmentVariables($answer.Trim().Trim('"').Trim("'"))
         New-Item -ItemType Directory -Path $path -Force -ErrorAction SilentlyContinue | Out-Null
@@ -548,7 +550,7 @@ function Read-DroppedPaths([string]$What, [switch]$AllowEmpty) {
     Say ""
     Say "  Drop $What here, one or many, then a blank line$(if (-not $AllowEmpty) { ' (blank = menu)' }):" 'Cyan'
     while ($true) {
-        Write-Host '  > ' -NoNewline
+        Write-Host '         > ' -NoNewline
         $line = [Console]::ReadLine()
         # Blank with nothing dropped returns an empty list: back to the menu, or Receive without sharing
         if ([string]::IsNullOrWhiteSpace($line)) { return $items.ToArray() }
@@ -987,7 +989,7 @@ function Select-Host([string]$Action, [string]$Summary, [switch]$Pull) {
         if ($k -eq $n + 2) { continue }
         if ($k -le $n) { return $found[$k - 1] }
         Write-Host ''
-        $a = "$(Read-Host '  PC name or address (blank = back)')".Trim()
+        $a = "$(Read-Host '         PC name or address (blank = back)')".Trim()
         if ($a) { return [pscustomobject]@{ Name = $a; Address = $a; Shared = 0 } }
         # Blank: the same list again at once, without another search
         $search = $false

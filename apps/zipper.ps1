@@ -12,7 +12,7 @@
 #   Uses an installed 7-Zip, else downloads 7za.exe into %LOCALAPPDATA%\zipper (no admin)
 # =============================================================================
 
-$Version         = '2027.01.01'
+$Version         = '2027.01.01.2'
 $DefaultSplitMB  = 500
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/zipper.ps1'
 $ToolDir         = Join-Path $env:LOCALAPPDATA 'zipper'
@@ -181,7 +181,9 @@ function Read-MenuKey([string]$Prompt, [string]$Valid, [string]$Default = '') {
         $y = [Console]::CursorTop
         if ($rows.Count -and $y -lt [Console]::BufferHeight - 1 -and $rows[-1].Top -lt $y) { $top = $y }
     } catch {}
-    Write-Host "  $Prompt$(if ($Default) { " [$shown]" }): " -ForegroundColor White -NoNewline
+    # A question starts under the text after a tag; the menu's own prompt under its rows
+    $in = if ($Prompt -match '^Choose\b') { '  ' } else { ' ' * 9 }
+    Write-Host "$in$Prompt$(if ($Default) { " [$shown]" }): " -ForegroundColor White -NoNewline
     if ($top -ge 0 -and $cur -ge 0 -and -not (Write-MenuPick $rows -1 $cur $Prompt $top)) { $top = -1 }
     while ($true) {
         try {
@@ -303,7 +305,7 @@ function Read-Footer([switch]$Typed, [string]$Again, [switch]$Stay) {
 function Say-Cancelled([string]$Text = 'Cancelled.') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
 # Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
 function Read-Confirm([string]$Prompt) {
-    Write-Host "  $Prompt [y/N]: " -ForegroundColor Red -NoNewline
+    Write-Host "         $Prompt [y/N]: " -ForegroundColor Red -NoNewline
     return ("$(Read-Host)".Trim() -in 'y', 'yes')
 }
 # <<< menukey
@@ -346,9 +348,9 @@ function Get-Password([switch]$Confirm) {
     Say ""
     Say "  Your zip password is needed once. It will be remembered." 'Cyan'
     while ($true) {
-        $s = Read-Host '  Zip password (blank = menu)' -AsSecureString
+        $s = Read-Host '         Zip password (blank = menu)' -AsSecureString
         if ($s.Length -eq 0) { return $null }
-        if ($Confirm -and (ConvertFrom-Secure (Read-Host '  Confirm password' -AsSecureString)) -cne (ConvertFrom-Secure $s)) {
+        if ($Confirm -and (ConvertFrom-Secure (Read-Host '         Confirm password' -AsSecureString)) -cne (ConvertFrom-Secure $s)) {
             Say "  Passwords differ, try again." 'Yellow'
             continue
         }
@@ -382,9 +384,9 @@ function Get-OutputDir([string]$source) {
 function Set-PasswordSetting {
     Say ""
     while ($true) {
-        $s = Read-Host '  New password (blank = keep current)' -AsSecureString
+        $s = Read-Host '         New password (blank = keep current)' -AsSecureString
         if ($s.Length -eq 0) { Say-Cancelled 'Password unchanged.'; return }
-        $c = Read-Host '  Confirm password' -AsSecureString
+        $c = Read-Host '         Confirm password' -AsSecureString
         if ((ConvertFrom-Secure $c) -ceq (ConvertFrom-Secure $s)) {
             $Settings.Password = $s | ConvertFrom-SecureString
             $script:SayWarned = $false
@@ -397,7 +399,7 @@ function Set-PasswordSetting {
 function Set-OutDirSetting {
     Say ""
     while ($true) {
-        $answer = Read-Host "  Save to folder (blank = same folder as the file)"
+        $answer = Read-Host "         Save to folder (blank = same folder as the file)"
         if ([string]::IsNullOrWhiteSpace($answer)) { $Settings.OutDir = $null; $script:SayWarned = $false; return }
         $path = [Environment]::ExpandEnvironmentVariables($answer.Trim().Trim('"').Trim("'"))
         New-Item -ItemType Directory -Path $path -Force -ErrorAction SilentlyContinue | Out-Null
@@ -413,7 +415,7 @@ function Set-OutDirSetting {
 function Set-SplitSetting {
     Say ""
     while ($true) {
-        $answer = "$(Read-Host "  Split into parts of how many MB? (0 = never split, blank = $DefaultSplitMB)")".Trim()
+        $answer = "$(Read-Host "         Split into parts of how many MB? (0 = never split, blank = $DefaultSplitMB)")".Trim()
         if (-not $answer) { $answer = "$DefaultSplitMB" }
         $mb = 0
         if ([int]::TryParse($answer, [ref]$mb) -and $mb -ge 0) {
@@ -587,7 +589,7 @@ function Read-DroppedPaths([string]$What, [scriptblock]$Resolve) {
     Say ""
     Say "  Drop $What here, one or many, then a blank line (blank = menu):" 'Cyan'
     while ($true) {
-        Write-Host '  > ' -NoNewline
+        Write-Host '         > ' -NoNewline
         $line = [Console]::ReadLine()
         # Blank with nothing dropped returns an empty list: back to the menu
         if ([string]::IsNullOrWhiteSpace($line)) { return $items.ToArray() }
@@ -729,7 +731,7 @@ function Invoke-Unzip {
                 break
             }
             if ($r.Error -notmatch 'password' -or $attempt -eq 4) { Say "  $stem not extracted: $($r.Error)" 'Red'; break }
-            $s = Read-Host "  Wrong password, try again ($attempt/3, blank = skip)" -AsSecureString
+            $s = Read-Host "         Wrong password, try again ($attempt/3, blank = skip)" -AsSecureString
             if ($s.Length -eq 0) { $skipped++; Say "  Skipped $stem" 'Gray'; break }
             $password = ConvertFrom-Secure $s
         }
