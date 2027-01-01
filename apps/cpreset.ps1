@@ -7,11 +7,12 @@
 # =============================================================================
 
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/cpreset.ps1'
-$Version   = '2026.12.30'
+$Version   = '2027.01.01'
 
 # >>> say
 function Say($msg, $color = 'Gray') {
     if ($script:SayHidden) { return }
+    if ("$color" -in 'Yellow', 'Red') { $script:SayWarned = $true }
     $tag = @{ Green = ' OK '; Yellow = 'WARN'; Red = 'FAIL'; Gray = 'INFO' }["$color"]
     if ($tag -and "$msg" -match '^  \S') {
         Write-Host "  [$tag]" -ForegroundColor $color -NoNewline
@@ -43,6 +44,8 @@ function Clear-LiveLine {
 # >>> menukey
 # Option rows on screen since the banner (key, text, line), for Read-MenuKey's White key
 $script:MenuRows = New-Object System.Collections.ArrayList
+# Until then Read-MenuKey ignores an Enter typed out of habit after a row that leads straight to a menu
+$script:MenuHush = [DateTime]::MinValue
 function Read-MenuKey([string]$Prompt, [string]$Valid, [string]$Default = '') {
     $rows = @($script:MenuRows | Where-Object { $Valid.Contains($_.Key) })
     $script:MenuRows.Clear()
@@ -68,6 +71,7 @@ function Read-MenuKey([string]$Prompt, [string]$Valid, [string]$Default = '') {
     while ($true) {
         try {
             $k = [Console]::ReadKey($true)
+            if ($k.Key -eq 'Enter' -and [DateTime]::Now -lt $script:MenuHush) { continue }
             if ($top -ge 0 -and ($k.Key -eq 'UpArrow' -or $k.Key -eq 'DownArrow')) {
                 $n = $cur
                 if ($k.Key -eq 'UpArrow') { if ($cur -lt 0) { $n = $rows.Count - 1 } elseif ($cur -gt 0) { $n = $cur - 1 } }
@@ -96,6 +100,12 @@ function Read-MenuKey([string]$Prompt, [string]$Valid, [string]$Default = '') {
         }
         if ($c.Length -eq 1 -and $Valid.Contains($c)) {
             Write-Host $c
+            # Back, More and on/off rows go straight on; the next menu ignores that Enter instead
+            $r = @($rows | Where-Object { $_.Key -eq $c }) | Select-Object -First 1
+            if ($r -and $r.Text -match '^(Back|More)$|\[(on|off)\b[^\]]*\]\s*$') {
+                $script:MenuHush = [DateTime]::Now.AddMilliseconds(300)
+                return $c
+            }
             # Swallow an Enter typed out of habit so it does not reach the next prompt
             Start-Sleep -Milliseconds 300
             try { while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) } } catch {}
@@ -120,6 +130,7 @@ function Write-MenuPick($Rows, [int]$Old, [int]$New, [string]$Prompt, [int]$Top)
 }
 function Write-Banner([string]$Title) {
     $script:MenuRows.Clear()
+    $script:SayWarned = $false; $script:MenuStay = $false
     $line = '  ' + ('=' * 45)
     Write-Host ''
     Write-Host $line -ForegroundColor Cyan
@@ -146,8 +157,10 @@ function Write-MenuRow([string]$Key, [string]$Text, [bool]$On) {
     Write-Host $value -ForegroundColor $(if ($value -match '^\s+\[on\b') { 'Green' } else { 'DarkGray' })
 }
 # End of a result screen: rule, then 1 = back to the menu (Enter too), 0 = exit. -Again '<Action>' puts the
-# action first: 1 = run it again (Enter too), 2 = menu, 0 = exit. -Typed for PowerShell ISE.
-function Read-Footer([switch]$Typed, [string]$Again) {
+# action first: 1 = run it again (Enter too), 2 = menu, 0 = exit. -Typed for PowerShell ISE. -Stay, after a switch or a
+# setting: no stop, the menu shows again at once with the new value in its row; only a warning or failure still stops.
+function Read-Footer([switch]$Typed, [string]$Again, [switch]$Stay) {
+    if ($script:MenuStay -or ($Stay -and -not $script:SayWarned)) { return $(if ($Again) { '2' } else { '1' }) }
     $labels = @(if ($Again) { $Again, 'Menu' } else { 'Menu' })
     Write-Host ''
     Write-Host ('  ' + ('-' * 45)) -ForegroundColor DarkGray
@@ -171,6 +184,8 @@ function Read-Footer([switch]$Typed, [string]$Again) {
         if ($a.Length -eq 1 -and $valid.Contains($a)) { return $a }
     }
 }
+# A question answered no, or left blank: says so, and the next Read-Footer shows the menu again at once
+function Say-Cancelled([string]$Text = 'Cancelled.') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
 # Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
 function Read-Confirm([string]$Prompt) {
     Write-Host "  $Prompt [y/N]: " -ForegroundColor Red -NoNewline
@@ -383,7 +398,7 @@ if (-not (Test-Path -LiteralPath $data)) {
     return
 }
 
-if (-not (Read-Confirm "Reset Copilot? You'll need to sign in again")) { Say '  Nothing changed.' 'Gray'; return }
+if (-not (Read-Confirm "Reset Copilot? You'll need to sign in again")) { Say-Cancelled 'Nothing changed.'; return }
 Say ''
 
 if ($running.Count) {
