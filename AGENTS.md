@@ -88,12 +88,15 @@ These apply in every therepos repo. This repo's own rules, outside this section,
 - Shared blocks: code between `# >>> <name>` and `# <<< <name>` is copied from `scripts/sync-codes.sh`.
   Never edit inside the markers; edit the block, then run `scripts/lint.sh --fix`. Shared look and
   behaviour belongs in a block. Blocks:
-  - `say`: status messages and the live line. `Say '  <text>' <colour>`: a line indented 2 spaces in Green, Gray, Yellow or Red
-    is a status line and gets its tag (see Status messages); `Say-More '<text>' <colour>`: any
-    other line, under the text of the messages (Cyan headings, White lists, DarkGray details). `Write-LiveLine <text> [elapsed]` and `Clear-LiveLine` draw the live line.
+  - `say`: status messages and the live line. `Say '  <text>' <colour>`: a line written with 2 spaces in front, in Green, Gray,
+    Yellow or Red, is a status line: its tag takes their place (see Status messages); `Say-More '<text>'`: any
+    other line, under the text of the messages, without a colour. `Write-LiveLine <text> [elapsed]` and `Clear-LiveLine` draw the live line.
     `Write-Ask` prints the `[ASK?]` tag and `Read-Ask <prompt>` reads a typed value after it.
-  - `menukey`: the menu look and input: `Write-Banner`, `Write-Option` (key blocks), `Read-MenuKey` (one keypress;
-    Up/Down move the White key; Left or Esc picks `Back` (`<`), Right picks `More` (`>`), where the menu has them), `Read-Footer` (ends a result screen; `-Again '<Action>'` offers the action again; `-Stay` after a switch or a setting: no stop, see Menus), `Say-Cancelled` (a question answered no: back to the menu at once), `Read-Confirm` (critical y/N, needs Enter)
+  - `menukey`: the menu look and input, the same as the `menu` block in therepos/proxmox: `Write-Banner` (title), `Write-Option` (one row),
+    `Read-Menu <last key>` (draws the rows, `Esc`, `0` and the prompt, and returns the key picked), `Get-MenuPage` (rows of a long
+    list that fit a page), `Read-Footer` (ends a result screen; `-Again '<Action>'` offers the action again; `-Stay` after a switch
+    or a setting: no stop, see Menus), `Say-Cancelled` (a question answered no: back to the menu at once), `Read-Key` (a one-key
+    question), `Read-Confirm` (critical y/N, needs Enter)
   - `downloads`: `Get-DownloadsFolder`, the real Downloads folder (default output)
   - `elevate`: `if (-not (Test-Admin)) { Start-Elevated $ScriptUrl; return }`, only when admin is needed.
     Re-runs the bootstrap, or the local copy when
@@ -124,8 +127,8 @@ These apply in every therepos repo. This repo's own rules, outside this section,
     `$script:ReportSkipped`.
     Also `ConvertTo-OneWord`, `Get-LaptopModelName`, `Select-OutputFolder`, `$SystemMapSection`. A script adds its own
     section helpers with `$RsInit += "`n" + @'...'@`.
-- `$Version = 'yyyy.MM.dd'` near the top (`.2` for a second change that day), bumped with every change, shown as a Gray
-  `Version <v>` info line under the main menu banner, so the user can tell which copy runs (lint checks both).
+- `$Version = 'yyyy.MM.dd.n'` near the top (`n` counts up within a day), bumped with every change. The title of the main menu
+  shows it dimmed (`Zipper  v2027.01.02.3`), so the user can tell which copy runs; never a line of its own (lint checks both).
 - Per-tool files (tools, settings, logs, local copy) go in `%LOCALAPPDATA%\<name>`, fetched without admin.
 - The admin prompt can be approved with another account; the admin window then has that account's
   `%LOCALAPPDATA%`, `$PROFILE` and Downloads. A hand-over between the two windows goes through `%ProgramData%\<name>`
@@ -138,25 +141,30 @@ These apply in every therepos repo. This repo's own rules, outside this section,
 
 ## Status messages
 
-One standard here and in therepos/proxmox; change both together.
+All screens look the same here and in therepos/proxmox, and proxmox sets the look: messages, titles, menus, results,
+colours and spacing. A rule that differs here says why; anything else that differs is a mistake.
 
 - Five tags, each 6 wide. Four are added by `Say` from the colour: `[ OK ]` (Green) done or as it should be, `[INFO]` (Gray) a
   neutral fact, a wait, `Cancelled.` or `Skipped.`, `[WARN]` (Yellow) take care, or an entry to correct, `[FAIL]` (Red) it did
   not work. The fifth, `[ASK?]` (Magenta), comes before a question or a value to type.
-- A screen is 79 wide, or as wide as a narrower window (`Get-ScreenWidth`): the rules of `Write-Banner` and `Read-Footer`
+- A screen starts at the left edge and is 79 wide, or as wide as a narrower window (`Get-ScreenWidth`): the rules of `Write-Banner` and `Read-Footer`
   are that wide, and `Say` continues a message that is wider under its own text, cut at a space, never a script by hand.
+- A message or question is one line of at most 72 characters, its values left out (lint checks): a summary. What goes on
+  from it is a `Say-More` line.
 - The text says the result without repeating the tag: no `DONE`, `FAILED`, `Error:`, `Warning:`. The last line of a job
   with several steps or items starts with `Completed:` and gives what worked and what did not (`Completed: 3 updated, 1 failed`),
   never `3 of 4`, which reads as progress; one plain action does not (`Shortcut removed.`).
 - All other text on a screen (a line that goes on, a list, a heading above a question, a path) has no tag and starts under
-  the message text, 9 in (the 2 in front of the tag, the 6 of the tag and a space; 7 in therepos/proxmox, whose tags start at
-  the edge), through `Say-More`, never typed spaces (lint checks): `Say-More '  - item' 'White'` for a list, `-Whole` for a path
-  or command to copy.
+  the message text, 7 in (the 6 of the tag and a space), through `Say-More`, never typed spaces and never in a colour (lint
+  checks): `Say-More '  - item'` for a list, `-Whole` for a path or command to copy. A result starts right under its title and
+  the rule of `Read-Footer` right under the result, with no blank line between them (the blocks see to it).
 - Every question and typed value starts with the `[ASK?]` tag, so its text lines up with the messages and the tag column is
   never empty (lint checks): `Read-Ask 'Port'` (`-AsSecureString` for a password), or `Write-Ask;` before a prompt of its
-  own (`say` block). `Read-Confirm` and `Read-MenuKey` add the tag themselves; `Choose 0-N` under a menu keeps its 2 spaces.
+  own (`say` block). `Read-Confirm` and `Read-Key` add the tag themselves; `Choose 0-N` under a menu keeps its 2 spaces. A y/n question
+  shows its default, which Enter picks: `[y/N]` or `[Y/n]` (lint checks).
 - While something runs there is one live line, `[ /  ] 3 of 7  Label  0:15`: the turning `/` sits where the tag comes, no drawn
-  bar. It is replaced by `[ OK ] Label  0:15` or `[FAIL]`. Only `Write-LiveLine` draws it.
+  bar. It is replaced by `[ OK ] Label  0:15` or `[FAIL]`. Only `Write-LiveLine` draws it, and the next message clears it. A
+  wait is never a message ending in dots (lint checks); before a program that shows lines of its own, say what follows without dots.
 - On-screen text has no "you", "your", "yours" or "yourself" (lint checks), menus, questions, reports and the
   `# Purpose:` line (shown by `shortcuts.ps1`) included: name the thing instead (`Zip password needed once`, not
   `Your zip password is needed once`). Comments and docs are not covered. A word the script matches, or text quoted from
@@ -165,40 +173,47 @@ One standard here and in therepos/proxmox; change both together.
 
 ## Menus (see zipper.ps1)
 
-- `Clear-Host`, `Write-Banner '<TOOL NAME IN CAPS>'`, then `Write-Option '1' 'Zip'` per option (short labels; the key is a
-  DarkGray block, a trailing `[value]` DarkGray, `[on]` Green), `Write-Option '0' 'Exit'` last; Exit ends the script and
-  leaves the PowerShell prompt (`break` / `return`, never `[Environment]::Exit`; lint checks).
-  Back, More and Exit labels are dimmed. The key Enter picks (the default) is a White block; Up/Down move it, Space or
-  Enter picks it; Left arrow or Esc picks `Back` and Right arrow `More` (nothing on a menu without them), the same as the menu helper in therepos/proxmox.
-  `Back` and `More` show `<` and `>` in their key block, not a number, and the prompt leaves them out (`Choose 0-4`
-  with Back as a fifth row); their hidden key does nothing. Typed menus (`$script:MenuTyped`, filemap) keep the number. A list continues past `9` with keys `a`, `b`, `c` ...
-  (prompt `Choose 0-9, a-d`); only one too long for one screen (over 20 rows) pages with `More`
-  (next page) and `Back` (previous page), `Page 1 of 2` on the status line, as `choose_long` there.
-- Prompt `Choose 0-N`, one keypress. Never write "press Enter"; defaults show as `[value]` or `(blank = ...)`.
-- One title per screen. Choosing an action clears the screen and shows `Write-Banner '<TOOL> > <Option>'` above
+- `Clear-Host`, `Write-Banner '<Tool Name>'` (Title Case; lint checks), then `Write-Option '1' 'Zip'` per option and
+  `$k = Read-Menu $k`, which returns the key. A row is a short label, or `'label|value'` (`'Port|8080'`): the helper starts the values in one column,
+  2 spaces after the longest label, and dims them, with no brackets. Only a switch has them, `[on]` (Green) or `[off]`, with
+  what belongs to it behind it (`'Shortcut|[on]  zipper'`). A row with a value is named for the thing (`Day`, not `Set day`; lint checks).
+- The helper draws a blank line, the rows, `Esc Main menu` on a menu with `Back`, `0 Exit` last and the prompt; a script never draws
+  them itself (lint checks). Exit ends the script and leaves the PowerShell prompt (`break` / `return`, never
+  `[Environment]::Exit`; lint checks).
+- Four keys are the same on every screen: `<` or Left is `Back`, `>` or Right is `More` (drawn last, `More` above `Back`; neither has a
+  number), Esc goes to the main menu and `0` exits. Every menu but the main one has `Back`. After Esc, every menu with
+  `Back` picks it at once, without drawing, until the main menu shows, so a submenu's Back must leave its loop.
+- Each key is a DarkGray block 5 wide; Back, More, Main menu and Exit labels are dimmed. The key Enter picks (the default, the last
+  choice) is a White block; Up/Down move it, Space or Enter picks it. The prompt `Choose 0-N [x]` is made from the rows; one
+  keypress picks. Never write "press Enter"; defaults show as `[value]` or `(blank = ...)`.
+- Fixed options come first, in numbers. The rows of a list that grows (add-ins, PCs, drives, scripts) come after them, in letters:
+  `Write-Option '--' 'PCs'` in front of them, then keys `a`, `b`, `c` ..., `'>' 'More'` and `'<' 'Back'`. It draws the heading
+  and a line, or nothing when no fixed option comes before. The prompt is then `Choose 0-2 or a-c`. A list too long for the
+  window pages by `Get-MenuPage`, with `Page 1 of 2` at the end of its status line.
+- A menu screen is the title, a status line if it needs one, then the menu: no text between the rows and the prompt.
+- One title per screen. Choosing an action clears the screen and shows `Write-Banner '<Tool> > <Option>'` above
   its result; the action prints no title of its own. Log markers (`==== Update started ====`) go to the log file only;
-  a menu value such as `[last: 2026-12-21 23:45]` shows the date and time only, counts stay in the log. Repeated-use tools
-  then end the result with `Read-Footer` (`1 Menu`, `0 Exit`, Enter is Menu) and redraw the menu with the last choice as default
-  (`Choose 0-N [1]`); navigation (Settings, Back) skips the footer. An action the user repeats (zipper's Zip, Unzip) ends with
-  `Read-Footer -Again '<Action>'` (`1 <Action>`, `2 Menu`, `0 Exit`, Enter runs it again on a fresh screen). One-shot tools
+  a menu value such as `last: 2026-12-21 23:45` shows the date and time only, counts stay in the log.
+- Repeated-use tools end the result with `Read-Footer`: a rule, then `< Back`, `Esc Main menu` and `0 Exit` (always all three), Back
+  highlighted, so Enter, Left or `<` shows the menu it came from with the last choice as default (`1` too, from habit). Navigation
+  (Settings, Back) skips it. An action the user repeats (zipper's Zip, Unzip) ends with `Read-Footer -Again '<Action>'`, which
+  puts `1 <Action>` above them, and Enter runs it again on a fresh screen: the one row that therepos/proxmox does not have. One-shot tools
   run once and end at the prompt, with no pause.
-- The `[values]` of a menu start in one column, 3 spaces after the longest label that has one (lint checks; a list built
-  while running pads its names with `PadRight`).
-- Settings is a submenu `<TOOL> > Settings`: `Set <thing>   [current value]`, `<  Back`, `0  Exit`, saved between runs;
-  blank keeps the current value.
+- PowerShell ISE reads no single key, so there the same rows are answered by typing (`<` and Enter is Back) and `Esc` is left out.
+- Settings is a submenu `<Tool> > Settings`, saved between runs; blank keeps the current value.
 - As few keys as possible: a switch or a setting is one pick and the same menu shows again at once, on any menu and at any
   depth, as in therepos/proxmox. Its row shows the result (`[on]`/`[off]` or the new value), so its branch ends with
   `Read-Footer -Stay`, which stops only after a warning or failure; the menu keeps the picked row highlighted (pass the
-  last key to `Read-MenuKey`), so Space or Enter flips it back (lint checks). A question answered no or left blank ends with
+  last key to `Read-Menu`), so Space or Enter flips it back (lint checks). A question answered no or left blank ends with
   `Say-Cancelled 'Nothing removed.'`, which shows the menu again at once too. Only a result to read that the menu does not
   show stops with a plain `Read-Footer`. What a switch does goes in its name, never in a message after it. Turning
   something on or off asks first only when the same key does not bring it straight back.
-- Critical y/N (replace, delete, Recycle Bin, uninstall) uses `Read-Confirm` (red, typed, needs Enter; blank is no).
-  Other y/n questions stay one keypress.
+- Critical y/N (replace, delete, Recycle Bin, uninstall) uses `Read-Confirm` (typed, needs Enter; blank is no).
+  Other y/n questions stay one keypress (`Read-Key`).
 - Status and instruction lines are terse: no filler such as "the copy of" or "then Enter" (`Restore paperless 2026-12-01`,
   `A key opens an item. Space marks several`).
-- A list where several items can be chosen (as Restore in `setup-backup.sh`, therepos/proxmox): rows `name  [on]` (Green)/`[off]`,
-  then `All`, `None`, `Done`, `Back`, with `More` for the next page of a long list. A key opens that one item at once;
+- A list where several items can be chosen (as Restore in `setup-recovery.sh`, therepos/proxmox): `All`, `None` and `Done` as 1, 2
+  and 3, then the items as letters, `name  [on]` (Green)/`[off]`, with `More` for the next page of a long list. A key opens that one item at once;
   Space marks the highlighted row (arrows move, Shift+arrows a range); Enter or `Done` goes on with the marked ones.
   Nothing but a critical y/N needs Enter after a typed answer.
 - Colours (16 console colours, the same in therepos/proxmox): banner Cyan, info Gray, warnings Yellow, errors Red,
@@ -245,7 +260,7 @@ One standard here and in therepos/proxmox; change both together.
 - `Start-Process -Verb RunAs` cannot pass `;` or nested quotes through `wt.exe`: use `-EncodedCommand`.
 - Never close Windows services (session 0) or relaunch helper processes; their own installer or app does.
 - `dism` can hang for good, mostly with a restart pending: check for that first, give it a time limit, never kill it.
-- `[Console]::ReadKey` fails in PowerShell ISE: a script meant to be pasted into ISE (filemap) keeps typed menu answers.
+- `[Console]::ReadKey` fails in PowerShell ISE: `Read-Menu` and `Read-Key` take typed answers there (filemap is meant to be pasted into it).
 
 ## Before pushing
 
@@ -255,7 +270,7 @@ One standard here and in therepos/proxmox; change both together.
 - Work on a branch and open a PR (`gh api repos/<owner>/<repo>/pulls`; GraphQL `gh pr` commands are blocked here);
   merge it yourself, without asking, as soon as lint is green.
 - Scripts cannot be run here: say so and list what to test on Windows.
-- Check quoting (`ConvertTo-Arg` for 7-Zip; `Invoke-Step` arguments with spaces need their own quotes), `-LiteralPath` for user paths, menus via `[Console]::ReadKey`,
+- Check quoting (`ConvertTo-Arg` for 7-Zip; `Invoke-Step` arguments with spaces need their own quotes), `-LiteralPath` for user paths, menus via `Read-Menu`,
   other prompts via `Read-Ask`, and that `Test-Path` on user text cannot print an error.
 - Also never commit internal server or share names (lint flags UNC paths other than `\\server\share`) or employer
   and client names.

@@ -15,7 +15,7 @@
 #   PC only connects out, so a locked-down PC can Send and Fetch even when it cannot open a port
 # =============================================================================
 
-$Version   = '2027.01.02.2'
+$Version   = '2027.01.02.3'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/filesend.ps1'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'filesend'
 $Port      = 53318
@@ -29,25 +29,28 @@ $ProgressPreference = 'SilentlyContinue'
 # >>> say
 function Say($msg, $color = 'Gray') {
     if ($script:SayHidden) { return }
+    if ($script:LiveOn) { Clear-LiveLine }
+    # A result starts right under its title, with no blank line between them
+    if ("$msg" -eq '' -and $script:TitleEnd) { try { if ([Console]::CursorTop -eq $script:TitleEnd) { return } } catch {} }
     if ("$color" -in 'Yellow', 'Red') { $script:SayWarned = $true }
     $tag = @{ Green = ' OK '; Yellow = 'WARN'; Red = 'FAIL'; Gray = 'INFO' }["$color"]
     if ($tag -and "$msg" -match '^  \S') {
-        Write-Host "  [$tag] " -ForegroundColor $color -NoNewline
+        Write-Host "[$tag] " -ForegroundColor $color -NoNewline
         Write-Under "$msg".Substring(2)
     } else { Write-Host $msg -ForegroundColor $color }
 }
 # A line that goes on from the message above it, under its text: Say '  3 drives found' 'Green'; Say-More 'Largest: D:'. A
-# list or a heading beside messages too (Say-More '  - D:' 'White'). -Whole: never cut, for a path or command to copy
-function Say-More($msg, $color = 'Gray', [switch]$Whole, [switch]$NoNewline) {
+# list or a heading beside messages too (Say-More '  - D:'). -Whole: never cut, for a path or command to copy
+function Say-More($msg, [switch]$Whole, [switch]$NoNewline) {
     if ($script:SayHidden) { return }
-    if ("$color" -in 'Yellow', 'Red') { $script:SayWarned = $true }
-    Write-Host (' ' * 9) -NoNewline
-    if ($Whole -or $NoNewline) { Write-Host $msg -ForegroundColor $color -NoNewline:$NoNewline } else { Write-Under "$msg" $color }
+    if ($script:LiveOn) { Clear-LiveLine }
+    Write-Host (' ' * 7) -NoNewline
+    if ($Whole -or $NoNewline) { Write-Host $msg -NoNewline:$NoNewline } else { Write-Under "$msg" }
 }
-# Text that starts under a message's text, 9 in. Wider than the screen it goes on under itself, cut at a space: past the
+# Text that starts under a message's text, 7 in. Wider than the screen it goes on under itself, cut at a space: past the
 # spaces in front of it and the "1. " or "- " of a list. A line of its own in the text starts there too.
-function Write-Under([string]$Text, $color = $null) {
-    $w = (Get-ScreenWidth) - 9; $look = @{}; if ($color) { $look.ForegroundColor = $color }
+function Write-Under([string]$Text) {
+    $w = (Get-ScreenWidth) - 7
     $gap = ''
     foreach ($line in ($Text -split '\r?\n')) {
         $line = $line.TrimEnd(' '); $in = ' ' * ([regex]::Match($line, '^ *(\d+\. +|- +)?').Length)
@@ -55,10 +58,10 @@ function Write-Under([string]$Text, $color = $null) {
         while ($line.Length -gt $w) {
             $at = $line.Substring(0, $w + 1).LastIndexOf(' ')
             $cut = $line.Substring(0, $(if ($at -gt $in.Length) { $at } else { $w }))
-            Write-Host "$gap$cut" @look; $gap = ' ' * 9
+            Write-Host "$gap$cut"; $gap = ' ' * 7
             $line = $in + $line.Substring($cut.Length).TrimStart(' ')
         }
-        Write-Host "$gap$line" @look; $gap = ' ' * 9
+        Write-Host "$gap$line"; $gap = ' ' * 7
     }
 }
 # A screen is 79 wide, or as wide as a narrower window: titles, rules and messages all keep to it
@@ -68,7 +71,7 @@ function Get-ScreenWidth {
     $w
 }
 # The [ASK?] tag in front of every question and typed value, where the tag of a message comes
-function Write-Ask { Write-Host '  [ASK?]' -ForegroundColor Magenta -NoNewline; Write-Host ' ' -NoNewline }
+function Write-Ask { if ($script:LiveOn) { Clear-LiveLine }; Write-Host '[ASK?]' -ForegroundColor Magenta -NoNewline; Write-Host ' ' -NoNewline }
 # A typed value: the tag, then Read-Host with the prompt
 function Read-Ask([string]$Prompt, [switch]$AsSecureString) {
     Write-Ask
@@ -76,22 +79,23 @@ function Read-Ask([string]$Prompt, [switch]$AsSecureString) {
 }
 function Get-ConsoleWidth { try { [Math]::Max(40, [Console]::WindowWidth - 1) } catch { 79 } }
 function Format-Elapsed([TimeSpan]$Elapsed) { '{0}:{1:00}' -f [int][Math]::Floor($Elapsed.TotalMinutes), $Elapsed.Seconds }
-# The one live line, redrawn in place while something runs: "[ /  ] 3 of 7  Label  0:15"
-$script:LiveFrame = 0
+# The one live line, redrawn in place while something runs: "[ /  ] 3 of 7  Label  0:15". The next message clears it
+$script:LiveFrame = 0; $script:LiveOn = $false
 # Not in a hidden run, nor in PowerShell ISE, which cannot redraw a line
 function Test-LiveLine { -not ($script:SayHidden -or $script:ProgressHidden -or $Host.Name -like '*ISE*') }
 function Write-LiveLine([string]$Text, $Elapsed = $null) {
     if (-not (Test-LiveLine)) { return }
     $spin = ('|', '/', '-', '\')[$script:LiveFrame % 4]
-    $script:LiveFrame++
+    $script:LiveFrame++; $script:LiveOn = $true
     $time = if ($null -ne $Elapsed) { '  ' + (Format-Elapsed $Elapsed) } else { '' }
-    $room = (Get-ConsoleWidth) - 9 - $time.Length
+    $room = (Get-ConsoleWidth) - 7 - $time.Length
     if ($Text.Length -gt $room) { $Text = $Text.Substring(0, $room) }
-    Write-Host "`r  [ $spin  ] " -ForegroundColor Cyan -NoNewline
+    Write-Host "`r[ $spin  ] " -ForegroundColor Cyan -NoNewline
     Write-Host $Text -NoNewline
     Write-Host ($time + (' ' * ($room - $Text.Length))) -ForegroundColor DarkGray -NoNewline
 }
 function Clear-LiveLine {
+    $script:LiveOn = $false
     if (-not (Test-LiveLine)) { return }
     Write-Host ("`r" + (' ' * (Get-ConsoleWidth)) + "`r") -NoNewline
 }
@@ -122,158 +126,210 @@ function Test-PathQuiet([string]$path, [string]$type = 'Any') {
 }
 
 # >>> menukey
-# Option rows on screen since the banner (key, text, line), for Read-MenuKey's White key
+# The menu being built by Write-Option; Read-Menu draws it
 $script:MenuRows = New-Object System.Collections.ArrayList
-# Until then Read-MenuKey ignores an Enter typed out of habit after a row that leads straight to a menu
+$script:MenuHead = $null
+# Until then a menu ignores an Enter typed out of habit after a row that leads straight to it
 $script:MenuHush = [DateTime]::MinValue
-function Read-MenuKey([string]$Prompt, [string]$Valid, [string]$Default = '') {
-    $rows = @($script:MenuRows | Where-Object { $Valid.Contains($_.Key) })
-    $script:MenuRows.Clear()
-    # Back and More show < and > instead of their key, so the prompt leaves their keys out: 'Choose 0-5' -> 'Choose 0-4'
-    $navKeys = @($rows | Where-Object { $_.Show -ne $_.Key } | ForEach-Object { $_.Key.ToLower() })
-    if ($navKeys.Count -and $Prompt -match '^Choose (\d)-') {
-        $from = $Matches[1]
-        $ks = @($Valid.ToLower().ToCharArray() | ForEach-Object { "$_" } | Where-Object { $_ -ne $from -and $navKeys -notcontains $_ } | Select-Object -Unique | Sort-Object)
-        $d = @($ks | Where-Object { $_ -match '\d' }); $l = @($ks | Where-Object { $_ -match '[a-z]' })
-        $Prompt = "Choose $from$(if ($d.Count) { "-$($d[-1])" })$(if ($l.Count) { ", a-$($l[-1])" })"
+# Esc was pressed: every menu with Back then picks Back at once, without drawing, until the main menu shows
+$script:MenuHome = $false
+# PowerShell ISE reads no single key: answers are typed there, and Esc is not offered
+$script:MenuTyped = $Host.Name -like '*ISE*'
+# The title of a screen. The main menu's (the one without ' > ') shows the version after it
+function Write-Banner([string]$Title) {
+    $script:MenuRows.Clear(); $script:MenuHead = $null
+    $script:SayWarned = $false; $script:MenuStay = $false
+    $line = '=' * (Get-ScreenWidth)
+    Write-Host ''
+    Write-Host $line -ForegroundColor Cyan
+    Write-Host "  $Title" -ForegroundColor Cyan -NoNewline
+    Write-Host $(if ($Version -and $Title -notmatch ' > ') { "  v$Version" }) -ForegroundColor DarkGray
+    Write-Host $line -ForegroundColor Cyan
+    $script:TitleEnd = try { [Console]::CursorTop } catch { 0 }
+}
+# One row of a menu: 'Update', or 'label|value' ('Port|8080', 'Shortcut|[on]  zipper'). Key '--' is a heading for the
+# rows after it, which are keyed a, b, c ...; with no row before it, it is not drawn
+function Write-Option([string]$Key, [string]$Text) {
+    if ($Key -eq '--') { $script:MenuHead = $Text; return }
+    $label, $value = $Text.Split([char[]]'|', 2)
+    $show = switch ($label) { 'Back' { '<' } 'More' { '>' } default { $Key } }
+    [void]$script:MenuRows.Add([pscustomobject]@{ Key = $Key; Show = $show; Text = $label; Value = "$value"; Head = $script:MenuHead; Up = 0 })
+    $script:MenuHead = $null
+}
+# The keys a menu takes, as its prompt says them: 0-4, 0-9, a-c, and 0-2 or a-f with lettered rows under a heading
+function Get-MenuRange($Rows) {
+    $keys = @($Rows | Where-Object { $_.Show -eq $_.Key } | ForEach-Object { $_.Key })
+    $num = @($keys | Where-Object { $_ -match '\d' }); $abc = @($keys | Where-Object { $_ -match '[a-z]' })
+    $range = if ($num.Count) { "0-$($num[-1])" } else { '0' }
+    if ($abc.Count) {
+        $range += if (@($Rows | Where-Object { $null -ne $_.Head }).Count) { ' or a' } else { ', a' }
+        if ($abc.Count -gt 1) { $range += "-$($abc[-1])" }
     }
-    $shown = $Default; foreach ($r in $rows) { if ($r.Key -eq $Default) { $shown = $r.Show } }
-    $cur = -1
-    for ($i = 0; $i -lt $rows.Count; $i++) { if ($rows[$i].Key -eq $Default) { $cur = $i } }
-    # The rows can be redrawn only while none has scrolled: the cursor is above the last line
-    $top = -1
-    try {
-        $y = [Console]::CursorTop
-        if ($rows.Count -and $y -lt [Console]::BufferHeight - 1 -and $rows[-1].Top -lt $y) { $top = $y }
-    } catch {}
-    # A question starts under the text after a tag; the menu's own prompt under its rows
-    # A menu's Choose line sits under its rows; any other prompt is a question and gets its tag
-    if ($Prompt -match '^Choose\b') { Write-Host '  ' -NoNewline } else { Write-Ask }
-    Write-Host "$Prompt$(if ($Default) { " [$shown]" }): " -ForegroundColor White -NoNewline
-    if ($top -ge 0 -and $cur -ge 0 -and -not (Write-MenuPick $rows -1 $cur $Prompt $top)) { $top = -1 }
-    while ($true) {
-        try {
-            $k = [Console]::ReadKey($true)
-            if ($k.Key -eq 'Enter' -and [DateTime]::Now -lt $script:MenuHush) { continue }
-            if ($top -ge 0 -and ($k.Key -eq 'UpArrow' -or $k.Key -eq 'DownArrow')) {
-                $n = $cur
-                if ($k.Key -eq 'UpArrow') { if ($cur -lt 0) { $n = $rows.Count - 1 } elseif ($cur -gt 0) { $n = $cur - 1 } }
-                elseif ($cur -lt $rows.Count - 1) { $n = $cur + 1 }
-                if ($n -ne $cur) {
-                    if (Write-MenuPick $rows $cur $n $Prompt $top) { $cur = $n; $Default = $rows[$n].Key } else { $top = -1 }
-                }
-                continue
+    $range
+}
+# How many rows of a long list fit on one page beside that many other rows: 5 to 26, one letter each
+function Get-MenuPage([int]$Others) {
+    $h = try { [Console]::WindowHeight } catch { 0 }
+    if ($h -le 0) { return 26 }
+    [Math]::Max(5, [Math]::Min(26, $h - 10 - $Others))
+}
+# Key as a block 5 wide (White on the row that Enter picks, else DarkGray), label, then the value: [on] Green, the rest dimmed
+function Write-MenuRow([string]$Show, [string]$Text, [string]$Value = '', [bool]$On = $false) {
+    $key = if ($Show.Length -gt 1) { " $Show " } else { "  $Show  " }
+    if ($On) { Write-Host $key -BackgroundColor White -ForegroundColor Black -NoNewline }
+    else     { Write-Host $key -BackgroundColor DarkGray -ForegroundColor White -NoNewline }
+    $label = if ($Value) { $Text.PadRight($script:MenuWidth) } else { $Text }
+    Write-Host " $label" -ForegroundColor $(if ($Text -in 'Back', 'More', 'Main menu', 'Exit') { 'DarkGray' } else { 'White' }) -NoNewline
+    if ($Value) { Write-Host '  ' -NoNewline }
+    if ($Value.StartsWith('[on]')) { Write-Host '[on]' -ForegroundColor Green -NoNewline; $Value = $Value.Substring(4) }
+    Write-Host $Value -ForegroundColor DarkGray
+}
+# Draws the rows, then Esc (on a menu with Back) and 0. Up: how far above the prompt a row starts, to redraw it in place
+function Show-Menu($Rows, [int]$Cur) {
+    $script:MenuWidth = ($Rows | ForEach-Object { $_.Text.Length } | Measure-Object -Maximum).Maximum
+    $wide = try { [Math]::Max(1, [Console]::BufferWidth) } catch { 79 }
+    $n = 0; $gap = $false
+    for ($i = 0; $i -lt $Rows.Count; $i++) {
+        $r = $Rows[$i]
+        if ($null -ne $r.Head) {
+            $gap = $true
+            if ($i) {
+                Write-Host ''; Write-Host "  $($r.Head)" -ForegroundColor Cyan; Write-Host ('-' * (Get-ScreenWidth)) -ForegroundColor DarkGray
+                $n += 3
             }
-            # Left arrow or Esc picks the Back row, Right arrow the More row; ignored where the menu has none
-            $nav = @{ LeftArrow = 'Back'; Escape = 'Back'; RightArrow = 'More' }["$($k.Key)"]
-            if ($nav) {
-                $r = @($rows | Where-Object { $_.Text -eq $nav }) | Select-Object -First 1
-                if (-not $r) { continue }
-                $c = $r.Key
-            } else {
-                $c = if ($k.Key -eq 'Enter') { $Default } elseif ($k.Key -eq 'Spacebar' -and $cur -ge 0) { $rows[$cur].Key } else { "$($k.KeyChar)" }
-                # The hidden key of Back or More does nothing; only the arrows, Esc, Enter or Space pick them
-                if ($k.Key -notin 'Enter', 'Spacebar' -and $navKeys -contains $c.ToLower()) { continue }
-            }
-        } catch {
-            # No keyboard (input redirected): fall back to a typed line
-            $line = [Console]::ReadLine()
-            if ($null -eq $line) { throw 'No keyboard input available' }
-            $c = $line.Trim(); if (-not $c) { $c = $Default }
-        }
-        if ($c.Length -eq 1 -and $Valid.Contains($c)) {
-            Write-Host $c
-            # Back, More and on/off rows go straight on; the next menu ignores that Enter instead
-            $r = @($rows | Where-Object { $_.Key -eq $c }) | Select-Object -First 1
-            if ($r -and $r.Text -match '^(Back|More)$|\[(on|off)\b[^\]]*\](  [a-z0-9]+)?\s*$') {
-                $script:MenuHush = [DateTime]::Now.AddMilliseconds(300)
-                return $c
-            }
-            # Swallow an Enter typed out of habit so it does not reach the next prompt
-            Start-Sleep -Milliseconds 300
-            try { while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) } } catch {}
-            return $c
-        }
+        } elseif ($gap -and $r.Text -in 'Back', 'More') { Write-Host ''; $n++; $gap = $false }
+        $r.Up = $n
+        Write-MenuRow $r.Show $r.Text $r.Value ($i -eq $Cur)
+        $len = 6 + $(if ($r.Value) { $script:MenuWidth + 2 + $r.Value.Length } else { $r.Text.Length })
+        $n += [Math]::Floor(($len - 1) / $wide) + 1
     }
+    if (-not $script:MenuTyped -and @($Rows | Where-Object { $_.Text -eq 'Back' }).Count) { Write-MenuRow 'Esc' 'Main menu'; $n++ }
+    Write-MenuRow '0' 'Exit'
+    Write-Host ''
+    foreach ($r in $Rows) { $r.Up = $n + 2 - $r.Up }
 }
 # Moves the White key from row Old to row New (-1 = none) and shows New's key in the prompt; false if the console cannot
-function Write-MenuPick($Rows, [int]$Old, [int]$New, [string]$Prompt, [int]$Top) {
+function Move-MenuPick($Rows, [int]$Old, [int]$New, [string]$Prompt) {
     try {
+        $y = [Console]::CursorTop
+        if ($y -lt $Rows[$New].Up) { return $false }
         foreach ($i in $Old, $New) {
-            if ($i -lt 0) { continue }
-            [Console]::SetCursorPosition(0, $Rows[$i].Top)
-            Write-MenuRow $Rows[$i].Show $Rows[$i].Text ($i -eq $New)
+            if ($i -lt 0 -or $y -lt $Rows[$i].Up) { continue }
+            [Console]::SetCursorPosition(0, $y - $Rows[$i].Up)
+            Write-MenuRow $Rows[$i].Show $Rows[$i].Text $Rows[$i].Value ($i -eq $New)
         }
-        $text = "  $Prompt [$($Rows[$New].Show)]: "
-        [Console]::SetCursorPosition(0, $Top)
-        Write-Host $text -ForegroundColor White -NoNewline
-        [Console]::SetCursorPosition($text.Length, $Top)
+        [Console]::SetCursorPosition(0, $y)
+        Write-Host "  $Prompt [$($Rows[$New].Show)]: " -ForegroundColor White -NoNewline
         return $true
     } catch { return $false }
 }
-function Write-Banner([string]$Title) {
-    $script:MenuRows.Clear()
-    $script:SayWarned = $false; $script:MenuStay = $false
-    $line = '  ' + ('=' * ((Get-ScreenWidth) - 2))
-    Write-Host ''
-    Write-Host $line -ForegroundColor Cyan
-    Write-Host "        $Title" -ForegroundColor Cyan
-    Write-Host $line -ForegroundColor Cyan
-    Write-Host ''
-}
-# "  [ 1 ] Text   [value]": key as a DarkGray block (Read-MenuKey turns the key Enter picks White),
-# a trailing [value] in DarkGray ([on ...] in Green), as is a word after a switch ("Shortcut   [on]  zipper");
-# Back, More and Exit dimmed. Back shows < and More > in place of their key (Left/Esc and Right pick them), unless $script:MenuTyped (typed menus keep the key)
-function Write-Option([string]$Key, [string]$Text) {
-    $show = $Key
-    if (-not $script:MenuTyped) { if ($Text -eq 'Back') { $show = '<' } elseif ($Text -eq 'More') { $show = '>' } }
-    try { if ($Key -ne '0') { [void]$script:MenuRows.Add([pscustomobject]@{ Key = $Key; Show = $show; Text = $Text; Top = [Console]::CursorTop }) } } catch {}
-    Write-MenuRow $show $Text $false
-}
-function Write-MenuRow([string]$Key, [string]$Text, [bool]$On) {
-    Write-Host '  ' -NoNewline
-    if ($On) { Write-Host " $Key " -BackgroundColor White -ForegroundColor Black -NoNewline }
-    else     { Write-Host " $Key " -BackgroundColor DarkGray -ForegroundColor White -NoNewline }
-    $label = $Text; $value = ''; $word = ''
-    if ($Text -match '^(.*\[(?:on|off)\b[^\]]*\])(  [a-z0-9]+)$') { $label = $Text = $Matches[1]; $word = $Matches[2] }
-    if ($Text -match '^(.*?\S)(\s+\[[^\]]*\])\s*$') { $label = $Matches[1]; $value = $Matches[2] }
-    Write-Host " $label" -ForegroundColor $(if ($Text -in 'Back', 'More', 'Exit') { 'DarkGray' } else { 'White' }) -NoNewline
-    Write-Host $value -ForegroundColor $(if ($value -match '^\s+\[on\b') { 'Green' } else { 'DarkGray' }) -NoNewline
-    Write-Host $word -ForegroundColor DarkGray
-}
-# End of a result screen: rule, then 1 = back to the menu (Enter too), 0 = exit. -Again '<Action>' puts the
-# action first: 1 = run it again (Enter too), 2 = menu, 0 = exit. -Typed for PowerShell ISE. -Stay, after a switch or a
-# setting: no stop, the menu shows again at once with the new value in its row; only a warning or failure still stops.
-function Read-Footer([switch]$Typed, [string]$Again, [switch]$Stay) {
-    if ($script:MenuStay -or ($Stay -and -not $script:SayWarned)) { return $(if ($Again) { '2' } else { '1' }) }
-    $labels = @(if ($Again) { $Again, 'Menu' } else { 'Menu' })
-    Write-Host ''
-    Write-Host ('  ' + ('-' * ((Get-ScreenWidth) - 2))) -ForegroundColor DarkGray
-    Write-Host '  ' -NoNewline
-    for ($i = 0; $i -lt $labels.Count; $i++) {
-        if ($i -eq 0) { Write-Host ' 1 ' -BackgroundColor White -ForegroundColor Black -NoNewline }
-        else          { Write-Host " $($i + 1) " -BackgroundColor DarkGray -ForegroundColor White -NoNewline }
-        Write-Host " $($labels[$i])   " -ForegroundColor White -NoNewline
+# Draws the menu that Write-Option built and returns the key of the row picked, '0' for Exit. $Default: the key Enter picks
+function Read-Menu([string]$Default = '', [switch]$Footer) {
+    $rows = @($script:MenuRows)
+    $script:MenuRows.Clear(); $script:MenuHead = $null
+    $back = @($rows | Where-Object { $_.Text -eq 'Back' }) | Select-Object -First 1
+    $more = @($rows | Where-Object { $_.Text -eq 'More' }) | Select-Object -First 1
+    if ($script:MenuHome) {
+        if ($back) { return $back.Key }
+        $script:MenuHome = $false
     }
-    Write-Host ' 0 ' -BackgroundColor DarkGray -ForegroundColor White -NoNewline
-    Write-Host ' Exit' -ForegroundColor DarkGray
-    Write-Host ''
-    # Keys pressed while the result was coming would skip it
-    try { while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) } } catch {}
-    $max = $labels.Count
-    $valid = '012'.Substring(0, $max + 1)
-    if (-not $Typed) { return (Read-MenuKey "Choose 0-$max" $valid '1') }
+    $cur = -1
+    for ($i = 0; $i -lt $rows.Count; $i++) { if ($rows[$i].Key -eq $Default) { $cur = $i } }
+    # A result's rows follow its rule; a menu's rows follow a blank line
+    if (-not $Footer) { Write-Host '' }
+    Show-Menu $rows $cur
+    $prompt = "Choose $(Get-MenuRange $rows)"
+    $typed = $script:MenuTyped
+    if (-not $typed) { Write-Host "  $prompt$(if ($cur -ge 0) { " [$($rows[$cur].Show)]" }): " -ForegroundColor White -NoNewline }
     while ($true) {
-        $a = "$(Read-Host "  Choose 0-$max [1]")".Trim()
-        if (-not $a) { $a = '1' }
-        if ($a.Length -eq 1 -and $valid.Contains($a)) { return $a }
+        $pick = $null; $quick = $false
+        if (-not $typed) {
+            try { $k = [Console]::ReadKey($true) } catch { $typed = $true }   # no keyboard (input redirected)
+        }
+        if ($typed) {
+            $line = if ($script:MenuTyped) { Read-Host "  $prompt$(if ($cur -ge 0) { " [$($rows[$cur].Show)]" })" } else { [Console]::ReadLine() }
+            if ($null -eq $line) { throw 'No keyboard input available' }
+            $line = $line.Trim()
+            if ($line -eq '0') { return '0' }
+            $pick = if (-not $line) { if ($cur -ge 0) { $rows[$cur] } } else { @($rows | Where-Object { $line -in $_.Show, $_.Key }) | Select-Object -First 1 }
+            if ($pick) { return $pick.Key }
+            continue
+        }
+        $ch = "$($k.KeyChar)".ToLower()
+        if ($k.Key -in 'UpArrow', 'DownArrow') {
+            $n = if ($k.Key -eq 'UpArrow') { if ($cur -lt 0) { $rows.Count - 1 } else { [Math]::Max(0, $cur - 1) } }
+                 else { [Math]::Min($rows.Count - 1, $cur + 1) }
+            if ($n -ne $cur -and (Move-MenuPick $rows $cur $n $prompt)) { $cur = $n }
+            continue
+        }
+        if ($ch -eq '0') { $show = '0' }
+        elseif ($k.Key -eq 'Enter') {
+            if ([DateTime]::Now -lt $script:MenuHush -or $cur -lt 0) { continue }
+            $pick = $rows[$cur]
+        }
+        elseif ($k.Key -eq 'Spacebar') { if ($cur -lt 0) { continue }; $pick = $rows[$cur]; $quick = $true }
+        elseif ($k.Key -in 'LeftArrow', 'Escape' -or $ch -eq '<') {
+            if (-not $back) { continue }
+            $pick = $back
+            if ($k.Key -eq 'Escape') { $script:MenuHome = $true }
+        }
+        elseif ($k.Key -eq 'RightArrow' -or $ch -eq '>') { $pick = $more }
+        # Back and More have no key of their own, but on a result the number typed out of habit is Back
+        else { $pick = @($rows | Where-Object { $_.Key -eq $ch -and ($Footer -or $_.Show -eq $_.Key) }) | Select-Object -First 1 }
+        if (-not $pick -and $ch -ne '0') { continue }
+        if ($pick) { $show = $pick.Show }
+        Write-Host $(if ($script:MenuHome) { '' } else { $show })
+        if (-not $pick) { return '0' }
+        # Back, More, Space and on/off rows go straight on; the next menu ignores an Enter typed out of habit instead
+        if ($quick -or $pick.Text -in 'Back', 'More' -or $pick.Value -match '^\[(on|off)\]') { $script:MenuHush = [DateTime]::Now.AddMilliseconds(300) }
+        else { Clear-TypedKeys }
+        return $pick.Key
     }
+}
+# Drops an Enter typed out of habit, so it does not reach the next prompt
+function Clear-TypedKeys([int]$Wait = 300) {
+    Start-Sleep -Milliseconds $Wait
+    try { while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) } } catch {}
+}
+# A question answered with one key: Read-Key 'Continue anyway? [y/N]' 'yn' 'n'. Returns it in lower case; Enter is $Default
+function Read-Key([string]$Prompt, [string]$Valid, [string]$Default = '') {
+    $script:MenuHome = $false
+    $typed = $script:MenuTyped
+    Write-Ask
+    if (-not $typed) { Write-Host "${Prompt}: " -NoNewline }
+    while ($true) {
+        if (-not $typed) {
+            try { $k = [Console]::ReadKey($true); $c = if ($k.Key -eq 'Enter') { $Default } else { "$($k.KeyChar)".ToLower() } } catch { $typed = $true }
+        }
+        if ($typed) {
+            $line = if ($script:MenuTyped) { Read-Host $Prompt } else { [Console]::ReadLine() }
+            if ($null -eq $line) { throw 'No keyboard input available' }
+            $c = $line.Trim().ToLower(); if (-not $c) { $c = $Default }
+        }
+        if ($c.Length -ne 1 -or -not $Valid.Contains($c)) { continue }
+        if (-not $typed) { Write-Host $c; Clear-TypedKeys }
+        return $c
+    }
+}
+# End of a result: a rule, then < Back (Enter too), Esc Main menu and 0 Exit, so the result stays on screen. Returns '0'
+# for Exit. -Again '<Action>' puts the action first: '1' runs it again (Enter too), '2' is Back. -Stay, after a switch or
+# a setting: no stop, the menu shows again at once with the new value in its row; only a warning or failure still stops.
+function Read-Footer([string]$Again, [switch]$Stay) {
+    $back = if ($Again) { '2' } else { '1' }
+    if ($script:MenuHome -or $script:MenuStay -or ($Stay -and -not $script:SayWarned)) { return $back }
+    Write-Host ('-' * (Get-ScreenWidth)) -ForegroundColor DarkGray
+    $script:MenuRows.Clear()
+    if ($Again) { Write-Option '1' $Again }
+    Write-Option $back 'Back'
+    # Keys pressed while the result was coming would skip it
+    Clear-TypedKeys 0
+    Read-Menu '1' -Footer
 }
 # A question answered no, or left blank: says so, and the next Read-Footer shows the menu again at once
 function Say-Cancelled([string]$Text = 'Cancelled.') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
 # Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
 function Read-Confirm([string]$Prompt) {
-    Write-Ask; Write-Host "$Prompt [y/N]: " -ForegroundColor Red -NoNewline
+    Write-Ask; Write-Host "$Prompt [y/N]: " -NoNewline
     return ("$(Read-Host)".Trim() -in 'y', 'yes')
 }
 # <<< menukey
@@ -298,7 +354,7 @@ function Wait-WithSpinner([scriptblock]$IsDone, [string]$Label = '') {
 # "[ OK ] <label>  m:ss" or "[FAIL] <label>  m:ss"
 function Write-StepResult([bool]$Ok, [string]$Label, [TimeSpan]$Elapsed) {
     if ($script:ProgressHidden) { return }
-    if ($Ok) { Write-Host '  [ OK ]' -ForegroundColor Green -NoNewline } else { Write-Host '  [FAIL]' -ForegroundColor Red -NoNewline }
+    if ($Ok) { Write-Host '[ OK ]' -ForegroundColor Green -NoNewline } else { Write-Host '[FAIL]' -ForegroundColor Red -NoNewline }
     Write-Host (' {0,-34} ' -f $Label) -NoNewline
     Write-Host (Format-Elapsed $Elapsed) -ForegroundColor DarkGray
 }
@@ -329,7 +385,7 @@ function Invoke-Step([string]$Label, [string]$FilePath, [string[]]$ArgumentList,
     if (-not $script:ProgressHidden) {
         Write-StepResult $ok $Label $sw.Elapsed
         if (-not $ok) {
-            $lines | Select-Object -Last 10 | ForEach-Object { Say-More "$_" 'Gray' }
+            $lines | Select-Object -Last 8 | ForEach-Object { Say-More "$_" }
             Say "  Full log: $LogPath" 'Gray'
         }
     }
@@ -384,8 +440,7 @@ function Get-Code {
     if ($Settings.Code) {
         try { return ConvertFrom-Secure ($Settings.Code | ConvertTo-SecureString) } catch {}
     }
-    Say ""
-    Say-More "A transfer code is needed once. Use the same code on both PCs." 'Cyan'
+    Say-More "A transfer code is needed once. Use the same code on both PCs."
     $s = Read-NewCode 'Transfer code (10 or more characters, blank = menu)'
     if (-not $s) { return $null }
     $Settings.Code = $s | ConvertFrom-SecureString
@@ -394,7 +449,6 @@ function Get-Code {
 }
 
 function Set-CodeSetting {
-    Say ""
     Say "  Use the same code on both PCs." 'Gray'
     $s = Read-NewCode 'New code (blank = keep current)'
     $script:SayWarned = $false
@@ -413,7 +467,6 @@ function Get-SaveDir([switch]$Quiet) {
 }
 
 function Set-SaveDirSetting {
-    Say ""
     while ($true) {
         $answer = Read-Ask "Save received files to (blank = Downloads)"
         if ([string]::IsNullOrWhiteSpace($answer)) { $Settings.SaveDir = $null; $script:SayWarned = $false; return }
@@ -535,7 +588,7 @@ function Switch-Shortcut([switch]$KeepCopy) {
         if ($stale) { Say "  Could not download the latest version; kept the previous copy$v." 'Yellow' }
         Say "  Shortcut added$v. In a new PowerShell window, type: $name" 'Green'
         if ((Get-ExecutionPolicy) -in 'Restricted', 'AllSigned') {
-            Say "  Windows policy on this PC blocks scripts, so the shortcut may not run. Ask IT to allow RemoteSigned." 'Yellow'
+            Say "  Windows policy blocks scripts here. Ask IT to allow RemoteSigned." 'Yellow'
         }
     } catch {
         Say "  Could not change the shortcut: $($_.Exception.Message)" 'Red'
@@ -544,7 +597,7 @@ function Switch-Shortcut([switch]$KeepCopy) {
 # <<< shortcut
 
 function Show-Settings {
-    $labels = @{ '1' = 'Set code'; '2' = 'Set save location'; '3' = 'Shortcut' }
+    $labels = @{ '1' = 'Code'; '2' = 'Save location'; '3' = 'Shortcut' }
     $before = $Settings.Code
     $k = ''
     while ($true) {
@@ -552,18 +605,16 @@ function Show-Settings {
         $save  = if ($Settings.SaveDir) { $Settings.SaveDir } else { 'Downloads' }
         $short = if (Test-Shortcut) { 'on' } else { 'off' }
         Clear-Host
-        Write-Banner 'FILESEND > Settings'
-        Write-Option '1' "Set code            [$code]"
-        Write-Option '2' "Set save location   [$save]"
-        Write-Option '3' "Shortcut            [$short]  filesend"
+        Write-Banner 'Filesend > Settings'
+        Write-Option '1' "Code|$code"
+        Write-Option '2' "Save location|$save"
+        Write-Option '3' "Shortcut|[$short]  filesend"
         Write-Option '4' 'Back'
-        Write-Option '0' 'Exit'
-        Write-Host ''
-        $k = Read-MenuKey 'Choose 0-3' '01234' $k
+        $k = Read-Menu $k
         if ($k -eq '4') { return 'back' }
         if ($k -eq '0') { return 'quit' }
         Clear-Host
-        Write-Banner "FILESEND > Settings > $($labels[$k])"
+        Write-Banner "Filesend > Settings > $($labels[$k])"
         switch ($k) {
             '1' { Set-CodeSetting;    Export-Settings }
             '2' { Set-SaveDirSetting; Export-Settings }
@@ -588,8 +639,7 @@ function Split-Dropped([string]$line) {
 
 function Read-DroppedPaths([string]$What, [switch]$AllowEmpty) {
     $items = New-Object System.Collections.Generic.List[string]
-    Say ""
-    Say-More "Drop $What here, one or many, then a blank line$(if (-not $AllowEmpty) { ' (blank = menu)' }):" 'Cyan'
+    Say-More "Drop $What here, one or many, then a blank line$(if (-not $AllowEmpty) { ' (blank = menu)' }):"
     while ($true) {
         Write-Ask; Write-Host '> ' -NoNewline
         $line = [Console]::ReadLine()
@@ -598,8 +648,8 @@ function Read-DroppedPaths([string]$What, [switch]$AllowEmpty) {
         foreach ($raw in Split-Dropped $line) {
             $p = [Environment]::ExpandEnvironmentVariables($raw)
             $p = if (Test-PathQuiet $p) { (Resolve-Path -LiteralPath $p).ProviderPath } else { $null }
-            if (-not $p) { Say-More "  not found: $raw" 'Red' }
-            elseif ($items -notcontains $p) { $items.Add($p); Say-More "  + $([IO.Path]::GetFileName($p.TrimEnd('\', '/')))" 'Green' }
+            if (-not $p) { Say "  Not found: $raw" 'Yellow' }
+            elseif ($items -notcontains $p) { $items.Add($p); Say-More "  + $([IO.Path]::GetFileName($p.TrimEnd('\', '/')))" }
         }
     }
 }
@@ -715,7 +765,8 @@ function Test-PublicNetwork {
 # Adds the inbound rule from a hidden admin PowerShell, so this window stays a normal one (files can be dropped on it)
 function Enable-Firewall {
     if (Test-Firewall) { return }
-    Say "  Receiving needs a firewall rule, added once. Requesting administrator rights..." 'Gray'
+    Say '  Receiving needs a firewall rule, added once.' 'Gray'
+    Write-LiveLine 'Waiting for administrator rights'
     $cmd = "Remove-NetFirewallRule -DisplayName '$RuleName' -ErrorAction SilentlyContinue; " +
            "foreach (`$p in 'TCP', 'UDP') { New-NetFirewallRule -DisplayName '$RuleName' -Direction Inbound -Action Allow " +
            "-Protocol `$p -LocalPort $Port -RemoteAddress LocalSubnet -Profile Private,Domain | Out-Null }"
@@ -995,41 +1046,38 @@ function Select-Host([string]$Action, [string]$Summary, [switch]$Pull) {
     while ($true) {
         if ($search) {
             Clear-Host
-            Write-Banner "FILESEND > $Action"
+            Write-Banner "Filesend > $Action"
             Say "  $Summary" 'Gray'
-            Say "  Searching..." 'Gray'
+            Write-LiveLine 'Searching'
             $found = @(Find-Receivers $Settings.Peers | Select-Object -First 6)
         }
         Clear-Host
-        Write-Banner "FILESEND > $Action"
+        Write-Banner "Filesend > $Action"
         Say "  $Summary" 'Gray'
         if (-not $found.Count) {
             Say "  No PC found. Open Receive on the other PC." 'Yellow'
         } elseif ($Pull -and -not @($found | Where-Object { $_.Shared -gt 0 }).Count) {
-            Say "  No PC is sharing files. On the other PC choose Receive and drop files to share." 'Yellow'
+            Say "  No PC is sharing files. Choose Receive there and drop files to share." 'Yellow'
         }
-        Write-Host ''
-        $n = 0
-        $wide = ($found | ForEach-Object { "$($_.Name)".Length } | Measure-Object -Maximum).Maximum
-        foreach ($f in $found) {
-            $n++
+        $keys = 'abcdef'
+        Write-Option '1' 'Type address'
+        Write-Option '2' 'Search again'
+        Write-Option '--' 'PCs'
+        for ($n = 0; $n -lt $found.Count; $n++) {
+            $f = $found[$n]
             $tag = if ($Pull) {
                 if ($f.Shared -gt 0) { '{0} file{1}' -f $f.Shared, $(if ($f.Shared -ne 1) { 's' }) } else { 'nothing shared' }
             } else { $f.Address }
-            Write-Option "$n" ('{0}   [{1}]' -f "$($f.Name)".PadRight($wide), $tag)
+            Write-Option "$($keys[$n])" "$($f.Name)|$tag"
         }
-        Write-Option "$($n + 1)" 'Type address'
-        Write-Option "$($n + 2)" 'Search again'
-        Write-Option "$($n + 3)" 'Back'
-        Write-Option '0' 'Exit'
-        Write-Host ''
-        $default = if (-not $search) { "$($n + 1)" } elseif ($n) { '1' } else { "$($n + 2)" }
+        Write-Option '<' 'Back'
+        $default = if (-not $search) { '1' } elseif ($n) { 'a' } else { '2' }
         $search = $true
-        $k = [int](Read-MenuKey "Choose 0-$($n + 2)" (-join (0..($n + 3))) $default)
-        if ($k -eq 0) { return 'quit' }
-        if ($k -eq $n + 3) { return 'back' }
-        if ($k -eq $n + 2) { continue }
-        if ($k -le $n) { return $found[$k - 1] }
+        $k = Read-Menu $default
+        if ($k -eq '0') { return 'quit' }
+        if ($k -eq '<') { return 'back' }
+        if ($k -eq '2') { continue }
+        if ($k -ne '1') { return $found[$keys.IndexOf($k)] }
         Write-Host ''
         $a = "$(Read-Ask 'PC name or address (blank = back)')".Trim()
         if ($a) { return [pscustomobject]@{ Name = $a; Address = $a; Shared = 0 } }
@@ -1040,8 +1088,8 @@ function Select-Host([string]$Action, [string]$Summary, [switch]$Pull) {
 
 # Files the sending PC skipped (in use, no access, or changed while sent), as it reported them
 function Write-Skipped($r) {
-    foreach ($s in @($r.Skipped | Select-Object -First 10)) { Say-More "skipped (in use or no access): $s" 'Yellow' }
-    if ($r.SkippedCount -gt 10) { Say-More "and $($r.SkippedCount - 10) more skipped" 'Yellow' }
+    foreach ($s in @($r.Skipped | Select-Object -First 10)) { Say-More "skipped (in use or no access): $s" }
+    if ($r.SkippedCount -gt 10) { Say-More "and $($r.SkippedCount - 10) more skipped" }
 }
 
 function Save-Peer([string]$Address) {
@@ -1068,7 +1116,7 @@ function Invoke-Send {
     $to = Select-Host 'Send' $summary
     if ($to -is [string]) { return $to }
     Clear-Host
-    Write-Banner 'FILESEND > Send'
+    Write-Banner 'Filesend > Send'
     Say "  $summary -> $($to.Name)" 'Gray'
     Write-Host ''
     $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -1083,7 +1131,7 @@ function Invoke-Send {
         $r = Write-Items $ch $items
         $name = Format-PeerName ([string]$reply.name)
         Write-StepResult $true ('{0} file{1} to {2}, {3}' -f $r.Count, $(if ($r.Count -ne 1) { 's' }), $name, (Format-Size $r.Bytes)) $sw.Elapsed
-        foreach ($s in $r.Skipped) { Say-More "skipped (in use or no access): $s" 'Yellow' }
+        foreach ($s in $r.Skipped) { Say-More "skipped (in use or no access): $s" }
         Save-Peer $to.Address
     } catch {
         Write-StepResult $false "Not sent to $($to.Name)" $sw.Elapsed
@@ -1105,7 +1153,7 @@ function Invoke-Fetch {
     $from = Select-Host 'Fetch' 'Pull files from a PC that has Receive open and shared' -Pull
     if ($from -is [string]) { return $from }
     Clear-Host
-    Write-Banner 'FILESEND > Fetch'
+    Write-Banner 'Filesend > Fetch'
     Say "  From $($from.Name)   Save to $dir" 'Gray'
     Write-Host ''
     $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -1121,8 +1169,8 @@ function Invoke-Fetch {
         $r = Read-Items $ch $dir ([long]$reply.total)
         $name = Format-PeerName ([string]$reply.name)
         Write-StepResult $true ('{0} file{1} from {2}, {3}' -f $r.Count, $(if ($r.Count -ne 1) { 's' }), $name, (Format-Size $r.Bytes)) $sw.Elapsed
-        foreach ($s in @($r.Saved | Select-Object -First 10)) { Say-More $s 'Gray' }
-        if ($r.Saved.Count -gt 10) { Say-More "and $($r.Saved.Count - 10) more" 'Gray' }
+        foreach ($s in @($r.Saved | Select-Object -First 10)) { Say-More $s }
+        if ($r.Saved.Count -gt 10) { Say-More "and $($r.Saved.Count - 10) more" }
         Write-Skipped $r
         Save-Peer $from.Address
     } catch {
@@ -1223,11 +1271,11 @@ function Invoke-Receive {
     if (-not $code) { return 'back' }
     $dir  = Get-SaveDir
     Say ""
-    Say-More "Files for the other PC to Fetch: drop them here, or a blank line to only receive." 'Cyan'
+    Say-More "Files for the other PC to Fetch: drop them here, or a blank line to only receive."
     $dropped = @(Read-DroppedPaths 'files to share' -AllowEmpty)
     $shareItems = @(); if ($dropped.Count) { $shareItems = @(Get-SendItems $dropped) }
     Enable-Firewall
-    if (Test-PublicNetwork) { Say "  This network is set to Public: Receive works on Private only (Settings > Network & internet > network name > Private)." 'Yellow' }
+    if (Test-PublicNetwork) { Say "  Receive works on a Private network only, and this one is Public." 'Yellow'; Say-More "Change it in Settings > Network & internet > network name." }
     $listener = New-Object Net.Sockets.TcpListener ([Net.IPAddress]::Any, $Port)
     try { $listener.Start() }
     catch { Say "  Port $Port is busy: Receive is already open in another window." 'Red'; return }
@@ -1235,7 +1283,7 @@ function Invoke-Receive {
     try { $udp = New-Object Net.Sockets.UdpClient $Port } catch {}
     $addresses = (@(Get-LocalAddresses | ForEach-Object { $_.Address }) -join ', ')
     Say ""
-    Say-More "This PC   $([Environment]::MachineName)   $addresses" 'White'
+    Say-More "This PC   $([Environment]::MachineName)   $addresses"
     Say "  Save to   $dir" 'Gray'
     if (@($shareItems).Count) {
         $st = [long]0; foreach ($it in $shareItems) { $st += $it.Size }
@@ -1274,16 +1322,16 @@ function Invoke-Receive {
                     Say "  $($r.Peer) tried to Fetch, but nothing is shared." 'Yellow'
                 } elseif ($r.Kind -eq 'sent') {
                     Write-StepResult $true ('{0} file{1} to {2} (fetched), {3}' -f $r.Count, $(if ($r.Count -ne 1) { 's' }), $r.Peer, (Format-Size $r.Bytes)) $sw.Elapsed
-                    foreach ($s in $r.Skipped) { Say-More "skipped (in use or no access): $s" 'Yellow' }
+                    foreach ($s in $r.Skipped) { Say-More "skipped (in use or no access): $s" }
                 } else {
                     Write-StepResult $true ('{0} file{1} from {2}, {3}' -f $r.Count, $(if ($r.Count -ne 1) { 's' }), $r.Peer, (Format-Size $r.Bytes)) $sw.Elapsed
-                    foreach ($s in @($r.Saved | Select-Object -First 10)) { Say-More $s 'Gray' }
-                    if ($r.Saved.Count -gt 10) { Say-More "and $($r.Saved.Count - 10) more" 'Gray' }
+                    foreach ($s in @($r.Saved | Select-Object -First 10)) { Say-More $s }
+                    if ($r.Saved.Count -gt 10) { Say-More "and $($r.Saved.Count - 10) more" }
                     Write-Skipped $r
                 }
             } catch {
                 Write-StepResult $false "From $who" $sw.Elapsed
-                Say-More $_.Exception.Message 'Red'
+                Say-More $_.Exception.Message
             } finally { $client.Close() }
             # Keys pressed during the transfer would stop the wait
             try { while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) } } catch {}
@@ -1452,16 +1500,12 @@ $Settings = Import-Settings
 Show-FolderLeft (Get-SaveDir -Quiet)
 $labels = @{ '1' = 'Send'; '2' = 'Fetch'; '3' = 'Receive' }
 while ($true) {
-    Write-Banner 'FILESEND'
-    Say "  Version $Version" 'Gray'
-    Write-Host ''
+    Write-Banner 'Filesend'
     Write-Option '1' 'Send'
     Write-Option '2' 'Fetch'
     Write-Option '3' 'Receive'
     Write-Option '4' 'Settings'
-    Write-Option '0' 'Exit'
-    Write-Host ''
-    $choice = Read-MenuKey 'Choose 0-4' '01234' $last
+    $choice = Read-Menu $last
     if ($choice -eq '0') { break }
     if ($choice -eq '4') {
         if (@(Show-Settings) -contains 'quit') { break }
@@ -1473,7 +1517,7 @@ while ($true) {
     do {
         $again = $false
         Clear-Host
-        Write-Banner "FILESEND > $($labels[$choice])"
+        Write-Banner "Filesend > $($labels[$choice])"
         $nav = switch ($choice) { '1' { @(Invoke-Send) } '2' { @(Invoke-Fetch) } '3' { @(Invoke-Receive) } }
         if ($nav -contains 'quit') { return }
         if ($nav -contains 'back') { break }
