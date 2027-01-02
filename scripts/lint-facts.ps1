@@ -65,9 +65,9 @@ function Body($block, $ast) {
     if ($s -is [ReturnStatementAst]) { $s = $s.Pipeline }
     if ($s) { Texts $s } else { Value $ast }
 }
-# A value as it stands inside a longer text: one mark for each text it can be
+# A value as it stands inside a longer text: one mark for each text it can be. A cut text keeps its .Substring(...)
 function Inside($ast) {
-    @(foreach ($t in Texts $ast) { if ($t -eq '<<,>>') { $t } elseif ($t -match '<<') { Value $ast } else { Value $ast $t } }) | Select-Object -Unique -First 4
+    @(foreach ($t in Texts $ast) { if ($t -eq '<<,>>' -or $t -match '^<<[^<]*\.Substring\([^<]*>>$') { $t } elseif ($t -match '<<') { Value $ast } else { Value $ast $t } }) | Select-Object -Unique -First 4
 }
 function Plain([string]$Text) { $Text.Replace('""', '"').Replace('`"', '"').Replace('`$', '$').Replace('`n', "`n").Replace('`r', "`r").Replace('`t', ' ') }
 function Expand($ast) {
@@ -124,7 +124,7 @@ function Next-Loop($ast) {
 }
 
 # The commands and methods that lint-screens.py asks about, next to the functions of the script
-$Watch = '^(Say|Say-.*|Log|Write-.*|Read-.*|Switch-Shortcut|echo|Out-Host|Out-File|Set-Content|Add-Content|Get-Credential|pause|choice(\.exe)?|Split-Path|Stop-Process|Invoke-Step|Wait-WithSpinner)$'
+$Watch = '^(Say|Say-.*|Log|Write-.*|Read-.*|Switch-Shortcut|echo|Out-Host|Out-File|Set-Content|Add-Content|Get-Credential|pause|choice(\.exe)?|Split-Path|Stop-Process|Invoke-Step|Wait-WithSpinner|cmd(\.exe)?)$'
 $WatchMethod = '^\[console\]::|^\$host\.ui\.write|^\[(io\.)?file\]::(write|append)all|\.(readkey|readline|promptforchoice|setshouldexit)$|^\[environment\]::exit$'
 
 function Get-Unit([string]$File, [string]$Block, [string]$Src, [string]$Full) {

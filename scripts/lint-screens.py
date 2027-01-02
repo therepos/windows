@@ -123,7 +123,7 @@ class Unit:
         if re.match(r"\[(?: OK |INFO|WARN|FAIL|ASK\?|[A-Z]{2,7}|[!*+xi-])\]", plain):
             return None if drawn else says("tag written by hand: Say adds it from the colour (Green, Gray, Yellow, Red)")
         # The text does not repeat the tag
-        if re.match(r"(?:done|failed|success|successful|successfully|info|note|ok)(?: -|:|\.|!|$)|(?:an )?error(?: has)? occurr?ed", plain, re.I) \
+        if re.match(r"(?:done|failed|success|successful|successfully|info|note|ok)(?: -|:|\.|!|$)|(?:failed to|successfully|error -|warning -) |(?:an )?error(?: has)? occurr?ed", plain, re.I) \
                 or re.search(r"\b(?:error|warning):", plain, re.I) or re.search(r"\b(?:DONE|FAILED|SKIPPED|ERROR|WARNING)\b", plain):
             says("status text repeats its tag (DONE, FAILED, Warning:): say only the result")
         long = len(words(s.raw).strip())
@@ -145,19 +145,19 @@ class Unit:
         # Progress and results
         if kind != "ask" and (self.counter(s) or re.match(r"\[\d+/\d+\]|\(?Step \d+ ?(?:/|of) ?\d+", plain)):
             says("a job counter printed as lines: the one live line shows it (Write-LiveLine '3 of 40  Copying')")
-        elif kind == "say" and re.search(rf"[{V}\d] of [{V}\d]+(?:\.?$|(?: \S+){{0,2}} (?:\w+ed|done|sent|ok)\b)", plain) and "Page " not in plain:
+        elif kind == "say" and re.search(rf"[{V}\d] of [{V}\d]+(?:\.?$|(?: \S+){{0,2}} (?:(?!used\b)\w+ed|done|sent|ok)\b)", plain) and "Page " not in plain:
             says("closing line reads as progress (3 of 4): say 'Completed: 3 updated, 1 failed'")
         if re.match(rf"\w[^:{V}{NAMES}]*: +{NAMES}[.)]?$", plain):
             says(LIST)
         if kind == "say" and (re.match(r"Cancelled\b", plain) or s.colour in ("gray", "") and re.match(
-                r"Nothing (?:was )?(?:changed|removed|deleted|erased|copied|saved)\b|(?:Unchanged|Kept)\.?$|[^.]* unchanged\.?$", plain)):
+                r"Nothing (?:was )?(?:changed|removed|deleted|erased|copied|saved)(?:\.|$)|(?:Unchanged|Kept)\.?$|[^.]* unchanged\.?$", plain)):
             says("a cancelled question: use Say-Cancelled, so the menu shows again at once")
         # What the helpers draw or say
         if re.match(r"(?:\d +- +(?!\d)|\[\d\] +|\d\) +|0 +Exit\b)", plain):
             says("menu options use Write-Option '<key>' '<label>|<value>' (menukey block)")
         if re.match(rf"(?:(?:Choose|Choice|Select|Pick)(?: an? option| a number)?\b[ (\[]*(?:\d|:|{V} ?[-:]|$)|(?:Your choice|Option)(?: \d-\d)?:?$)", plain, re.I):
             says("Read-Menu draws the prompt under a menu and reads the key")
-        if re.search(r"\b(?:blank|empty|nothing)\b[^).]*\b(?:menu|(?:go|goes) back|= back|cancels?|= exit)\b", plain, re.I):
+        if re.search(r"\b(?:blank|empty|nothing)\b[^).]*(?:\b(?:menu|(?:go|goes) back|cancels?)|= ?(?:back|exit))\b|\b(?:blank|empty) to return\b", plain, re.I):
             says(CANCEL)
 
     def counter(self, s):
@@ -179,10 +179,11 @@ class Unit:
                 self.bad(c, "a one-key question shows its default: Read-Key 'Continue anyway? [y/N]' 'yn' 'n'")
             elif picks in ("y", "n") and picks != ("n" if default[1] else "y"):
                 self.bad(c, "the default shown is the one Enter picks: [y/N] with 'n', [Y/n] with 'y'")
-        if c["name"] == "read-ask" and re.search(r"\by/n\b", plain):
+        if c["name"] == "read-ask" and re.search(r"\b(?:y/n|Y/N)\b", plain):
             self.bad(c, "a y/n question shows its default: Read-Key 'Continue anyway? [y/N]' 'yn' 'n'")
         one_key = c["name"] == "read-key" and "y" in keys or "critical" in self.funcs.get(c["name"], {}).get("switches", ()) and "critical" not in c["named"]
-        if one_key and re.search(r"\b(?:delete|erase|replace|overwrite|uninstall|remove|wipe|format|empty the)\b", plain, re.I):
+        # A removable drive is no removal, and looking at what was removed changes nothing
+        if one_key and re.search(r"\b(?:delet|eras|replac|overwrit|uninstall|remov(?!abl)|wip[ei])|\bempty the\b", plain, re.I) and not re.match("(?:Show|View|List) ", plain):
             self.bad(c, "a critical question (delete, replace, erase, uninstall) needs Enter: Read-Confirm")
 
     def headings(self):
@@ -199,8 +200,10 @@ class Unit:
         for c in self.calls:
             name, src = c["name"], c["src"]
             method = name.rpartition(".")[2].rpartition("::")[2]
+            console = name.startswith(("[console]::", "$host."))            # not the ReadLine of a file
             if name in ("read-host", "write-ask", "get-credential", "pause", "choice", "choice.exe", "-confirm") \
-                    or method in ("readline", "promptforchoice") or method in ("readkey", "read") and not c["unused"]:       # unused: it only ends a wait
+                    or name in ("cmd", "cmd.exe") and re.search(r"/c\W+(?:pause|choice)\b", src, re.I) \
+                    or console and (method in ("readline", "promptforchoice") or method in ("readkey", "read") and not c["unused"]):       # unused: it only ends a wait
                 self.bad(c, "ask with Read-Ask, Read-Confirm or Read-Key (menukey block): they show Esc Back")
             if name == "write-progress" or KINDS.get(name) == "host" and "0x2588" in src:
                 self.bad(c, LIVE)
@@ -209,7 +212,8 @@ class Unit:
             if (name == "exit" or method in ("exit", "setshouldexit") or name == "stop-process" and re.search(r"\$PID\b", src, re.I)) \
                     and c["func"] not in CLOSES_WINDOW:
                 self.bad(c, "Exit ends the script (break / return) and leaves the PowerShell prompt")
-            if (name in ("set-content", "add-content", "out-file", ">") or method.startswith(("writeall", "appendall")) and len(c["args"]) < 3) and "$profile" in (src + str(c["args"]) + str(c["named"])).lower():
+            if (name in ("set-content", "add-content", "out-file", ">") or method.startswith(("writeall", "appendall")) and len(c["args"]) < 3) \
+                    and re.search(r"\$profile\b", src + str(c["args"]) + str(c["named"]), re.I):
                 self.bad(c, "never write a profile like this (5.1 changes its encoding): Add-ProfileLine and Remove-ProfileLine (shortcut block)")
             if name == "split-path" and "literalpath" in c["named"] and len(c["named"]) > 1:
                 self.bad(c, "Split-Path -LiteralPath cannot take -Parent/-Leaf in 5.1: use [IO.Path]::GetDirectoryName / GetFileName")
@@ -361,7 +365,7 @@ class Unit:
 
 
 YOU = re.compile(r"\b(you|your|yours|yourself|yourselves)\b", re.I)
-PRESS = re.compile(r"\b(?:press|hit|push) (?:any key|a key|enter|return|space)\b|\bthen enter\b", re.I)
+PRESS = re.compile(r"\b(?:press|hit|push) (?:the )?\W?(?:any key|a key|enter|return|space)\b|(?-i:\bthen Enter\b)|\bthen enter\b(?! \w)", re.I)
 NO_YOU = "text on screen has no 'you' or 'your': name the thing ('Zip password needed once')"
 
 

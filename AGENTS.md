@@ -195,7 +195,7 @@ colours and spacing. A rule that differs here says why; anything else that diffe
   2 spaces after the longest label, and dims them, with no brackets. Only a switch has them, `[on]` (Green) or `[off]`, with
   what belongs to it behind it (`'Shortcut|[on]  zipper'`). A row with a value is named for the thing (`Day`, not `Set day`; lint checks).
 - The helper draws a blank line, the rows, Back as ` Esc  Back`, `0 Exit` last and the prompt; a script never draws
-  them itself (lint checks). Exit ends the script and leaves the PowerShell prompt (`break` / `return`, never
+  them itself (lint checks numbered rows, an Exit row and the prompt). Exit ends the script and leaves the PowerShell prompt (`break` / `return`, never
   `[Environment]::Exit`; lint checks).
 - Three keys are the same on every screen: Esc is `Back`, one screen at a time, `>` or Right is `More` (drawn last, `More` above `Back`;
   neither has a number) and `0` exits. In a menu `<` and Left go back too, without being shown. Every menu but the main one has `Back` (lint checks);
@@ -214,7 +214,7 @@ colours and spacing. A rule that differs here says why; anything else that diffe
   its result, `<Option>` as its row says it (lint checks); the action prints no title of its own. Log markers (`==== Update started ====`) go to the log file only;
   a menu value such as `last: 2026-12-21 23:45` shows the date and time only, counts stay in the log.
 - Repeated-use tools end the result with `Read-Footer`: a rule, then ` Esc  Back` and `0 Exit`, Back
-  highlighted, so Enter shows the menu it came from with the last choice as default (lint checks; `1` too, from habit). Navigation
+  highlighted, so Enter shows the menu it came from with the last choice as default (lint checks that `Read-Menu` gets a key; `1` too, from habit). Navigation
   (Settings, Back) skips it. An action the user repeats (zipper's Zip, Unzip) ends with `Read-Footer -Again '<Action>'`, which
   puts `1 <Action>` above them, and Enter runs it again on a fresh screen: the one row that therepos/proxmox does not have. One-shot tools
   run once and end at the prompt, with no pause.
@@ -292,5 +292,5 @@ colours and spacing. A rule that differs here says why; anything else that diffe
 - Scripts cannot be run here: say so and list what to test on Windows.
 - Check quoting (`ConvertTo-Arg` for 7-Zip; `Invoke-Step` arguments with spaces need their own quotes), `-LiteralPath` for user paths, menus via `Read-Menu`,
   other prompts via `Read-Ask`, and that `Test-Path` on user text cannot print an error.
-- Also never commit internal server or share names (lint flags UNC paths other than `\\server\share`) or employer
+- Also never commit internal server or share names (lint flags UNC paths other than `\\server\share`, and LAN addresses) or employer
   and client names.
