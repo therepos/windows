@@ -12,7 +12,7 @@
 #   Uses an installed 7-Zip, else downloads 7za.exe into %LOCALAPPDATA%\zipper (no admin)
 # =============================================================================
 
-$Version         = '2027.01.02.4'
+$Version         = '2027.01.02.5'
 $DefaultSplitMB  = 500
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/zipper.ps1'
 $ToolDir         = Join-Path $env:LOCALAPPDATA 'zipper'
@@ -193,6 +193,13 @@ function Get-DownloadsFolder {
         if (Test-Path -LiteralPath $path) { return $path }
     }
     return (Join-Path $env:USERPROFILE 'Downloads')
+}
+# The path to write an output file to: a second file in the same minute gets ' (2)' instead of replacing the first
+function Get-FreeFile([string]$Path) {
+    $base = Join-Path ([IO.Path]::GetDirectoryName($Path)) ([IO.Path]::GetFileNameWithoutExtension($Path))
+    $free = $Path
+    for ($n = 2; [IO.File]::Exists($free) -or [IO.Directory]::Exists($free); $n++) { $free = "$base ($n)$([IO.Path]::GetExtension($Path))" }
+    return $free
 }
 # <<< downloads
 
@@ -603,7 +610,8 @@ function Get-OutputDir([string]$source) {
         New-Item -ItemType Directory -Path $dir -Force -ErrorAction SilentlyContinue | Out-Null
         if ((Test-Path -LiteralPath $dir -PathType Container) -and (Test-Writable $dir)) { return $dir }
     }
-    Say "  Cannot use '$dir' - saving to Downloads instead." 'Yellow'
+    Say '  Cannot use the output location. Saving to Downloads instead.' 'Yellow'
+    Say-More $dir -Whole
     return (Get-DownloadsFolder)
 }
 
@@ -634,7 +642,8 @@ function Set-OutDirSetting {
             $script:SayWarned = $false
             return
         }
-        Say "  Cannot use '$path'. Try another folder." 'Yellow'
+        Say '  Cannot use this folder. Try another folder.' 'Yellow'
+        Say-More $path -Whole
     }
 }
 
@@ -818,7 +827,7 @@ function Read-DroppedPaths([string]$What, [scriptblock]$Resolve) {
         if ([string]::IsNullOrWhiteSpace($line)) { return $items.ToArray() }
         foreach ($raw in Split-Dropped $line) {
             $p = & $Resolve $raw
-            if (-not $p) { Say "  Not found: $raw" 'Yellow' }
+            if (-not $p) { Say '  Not found:' 'Yellow'; Say-More $raw -Whole }
             elseif ($items -notcontains $p) { $items.Add($p); Say-More "  + $(Split-Path $p -Leaf)" }
         }
     }
@@ -887,7 +896,7 @@ function Invoke-Zip {
     Say ""
     Say "  Completed: $($saved.Count) file(s) saved" 'Green'
     foreach ($f in $saved) { Say-More ("{0}  ({1})" -f $f.FullName, (Format-Size $f.Length)) -Whole }
-    if ($r.Code -eq 1) { Say "  Some files were skipped. Details: $SevenZipLog" 'Yellow' }
+    if ($r.Code -eq 1) { Say '  Some files were skipped.' 'Yellow'; Say-More "Details: $SevenZipLog" -Whole }
     if ($saved.Count -gt 1) { Say "  Keep all parts together in one folder to unzip." 'Gray' }
 }
 
@@ -946,11 +955,13 @@ function Invoke-Unzip {
         for ($attempt = 1; $attempt -le 4; $attempt++) {
             Say "  Extracting $stem" 'Gray'
             $r = Invoke-SevenZip @('x', "-p$password", '-y', "-o$dest", $arc)
-            if ($r.Code -eq 0) { $ok++; Say "  $stem -> $dest" 'Green'; break }
+            if ($r.Code -eq 0) { $ok++; Say "  $stem extracted to:" 'Green'; Say-More $dest -Whole; break }
             if ($r.Code -eq 1) {
                 $ok++
-                Say "  $stem -> $dest" 'Green'
-                Say "  Some files were skipped. Details: $SevenZipLog" 'Yellow'
+                Say "  $stem extracted to:" 'Green'
+                Say-More $dest -Whole
+                Say '  Some files were skipped.' 'Yellow'
+                Say-More "Details: $SevenZipLog" -Whole
                 break
             }
             if ($r.Error -notmatch 'password' -or $attempt -eq 4) { Say "  $stem not extracted: $($r.Error)" 'Red'; break }

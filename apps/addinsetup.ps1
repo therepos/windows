@@ -13,7 +13,7 @@
 #   The Office app must be closed: Excel rewrites its add-in list on closing. Restart it afterwards
 # =============================================================================
 
-$Version   = '2027.01.02.4'
+$Version   = '2027.01.02.5'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/addinsetup.ps1'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'addinsetup'
 $SettingsFile = Join-Path $ToolDir 'settings.json'
@@ -107,6 +107,13 @@ function Get-DownloadsFolder {
         if (Test-Path -LiteralPath $path) { return $path }
     }
     return (Join-Path $env:USERPROFILE 'Downloads')
+}
+# The path to write an output file to: a second file in the same minute gets ' (2)' instead of replacing the first
+function Get-FreeFile([string]$Path) {
+    $base = Join-Path ([IO.Path]::GetDirectoryName($Path)) ([IO.Path]::GetFileNameWithoutExtension($Path))
+    $free = $Path
+    for ($n = 2; [IO.File]::Exists($free) -or [IO.Directory]::Exists($free); $n++) { $free = "$base ($n)$([IO.Path]::GetExtension($Path))" }
+    return $free
 }
 # <<< downloads
 
@@ -630,7 +637,8 @@ function Set-FolderSetting {
         if (-not $answer) { Say-Cancelled 'Add-in folder unchanged.'; return }
         if ($answer -eq 'd') { $Settings.Folder = $null; break }
         if (Test-Folder $answer) { $Settings.Folder = $answer; break }
-        Say "  Cannot open '$answer'. Try again." 'Yellow'
+        Say '  Cannot open this folder. Try again.' 'Yellow'
+        Say-More $answer -Whole
     }
     # A wrong entry corrected since does not stop the menu; a failed save does
     $script:SayWarned = $false
@@ -657,11 +665,12 @@ function Show-Settings {
 
 # =====================================================================
 #  LIST PICKER: one page of rows, a key picks a row. Returns its index, 'all', 'back' or 'quit'
-#  $At: the row picked last (its page, highlighted; -1 = none). $Done: what that pick did, shown above the list
+#  $At: the row picked last (its page, highlighted; -1 = none). $Done: what that pick did, shown above the list.
+#  $Where: the folder the list comes from
 # =====================================================================
-function Read-ListPick([string]$Title, [string]$Hint, [string[]]$Rows, [switch]$All, [int]$At = -1, [string]$Done) {
+function Read-ListPick([string]$Title, [string]$Hint, [string[]]$Rows, [switch]$All, [int]$At = -1, [string]$Done, [string]$Where) {
     $All = $All -and $Rows.Count -gt 1
-    $PageSize = Get-MenuPage $(if ($All) { 6 } else { 3 })
+    $PageSize = Get-MenuPage ($(if ($All) { 6 } else { 3 }) + [int][bool]$Where)
     $pages = [Math]::Max(1, [int][Math]::Ceiling($Rows.Count / $PageSize))
     $At = [Math]::Min($At, $Rows.Count - 1)
     $page = if ($At -ge 0) { [int][Math]::Floor($At / $PageSize) } else { 0 }
@@ -669,8 +678,9 @@ function Read-ListPick([string]$Title, [string]$Hint, [string[]]$Rows, [switch]$
     while ($true) {
         Clear-Host
         Write-Banner $Title
-        if ($Done) { Say "  $Done" 'Green'; $Done = '' }
-        Say "  $Hint$(if ($pages -gt 1) { ". Page $($page + 1) of $pages" })" 'Gray'
+        $use = "$Hint$(if ($pages -gt 1) { ". Page $($page + 1) of $pages" })"
+        if ($Done) { Say "  $Done" 'Green'; Say-More $use; $Done = '' } else { Say "  $use" 'Gray' }
+        if ($Where) { Say-More $Where -Whole }
         if ($All) { Write-Option '1' 'All' }
         Write-Option '--' 'Add-ins'
         $first = $page * $PageSize
@@ -767,7 +777,7 @@ function Wait-AppsClosed([string]$Title, [string[]]$Apps) {
         Clear-Host
         Write-Banner $Title
         Say "  Close $($open -join ' and ') first." 'Yellow'
-        Say '  A change made while it runs is undone when it closes, or fails.' 'Gray'
+        Say-More 'A change made while it runs is undone when it closes, or fails.'
         Write-Option '1' 'Retry'
         Write-Option '2' 'Back'
         $k = Read-Menu '1'
@@ -807,7 +817,8 @@ function Install-Addin($Addin) {
         Say "  $($Addin.Name)  ($($Addin.App))" 'Green'
         return $true
     } catch {
-        Say "  $($Addin.Name): $($_.Exception.Message)" 'Red'
+        Say "  $($Addin.Name) not installed." 'Red'
+        Say-More $_.Exception.Message
         return $false
     }
 }
@@ -819,13 +830,14 @@ function Invoke-Install {
         if (-not $addins.Count) {
             Clear-Host
             Write-Banner 'Add-in Setup > Install'
-            Say "  No add-in files (.xlam, .ppam, .dotm) in $(Get-AddinFolder)" 'Yellow'
+            Say '  No add-in files (.xlam, .ppam, .dotm) in the add-in folder.' 'Yellow'
+            Say-More (Get-AddinFolder) -Whole
             Say '  Put them there, or choose another folder in Settings.' 'Gray'
             if ((Read-Footer) -eq '0') { return 'quit' }
             return
         }
         $rows = @($addins | ForEach-Object { "$($_.Name)  ($($_.App))|$($_.State)" })
-        $pick = Read-ListPick 'Add-in Setup > Install' "A key installs an add-in from $(Get-AddinFolder)" $rows -All -At $at -Done $done
+        $pick = Read-ListPick 'Add-in Setup > Install' 'A key installs an add-in from this folder' $rows -All -At $at -Done $done -Where (Get-AddinFolder)
         $done = ''
         if ("$pick" -eq 'quit') { return 'quit' }
         if ("$pick" -eq 'back') { return }
@@ -937,7 +949,8 @@ function Remove-Addin($Item, $RegItems) {
         }
         return $true
     } catch {
-        Say "  $($Item.Name): $($_.Exception.Message)" 'Red'
+        Say "  $($Item.Name) not removed." 'Red'
+        Say-More $_.Exception.Message
         Say '  Close the Office apps and try again.' 'Yellow'
         return $false
     }
@@ -964,7 +977,7 @@ function Invoke-Remove {
         Clear-Host
         Write-Banner 'Add-in Setup > Remove'
         Say-More "$($item.Name)  ($($item.Tag))"
-        if ($item.Kind -eq 'file') { Say "  $($item.Path)" 'Gray' } else { Say "  $(Join-Path $item.RegPath $item.RegName)" 'Gray' }
+        if ($item.Kind -eq 'file') { Say-More $item.Path -Whole } else { Say-More (Join-Path $item.RegPath $item.RegName) -Whole }
         Say ''
         # Kept or removed: straight back to the list. Only a failure stops
         if (-not (Read-Confirm "Remove $($item.Name)?")) { Say-Cancelled 'Nothing removed.'; continue }

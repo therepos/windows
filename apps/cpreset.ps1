@@ -7,7 +7,7 @@
 # =============================================================================
 
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/cpreset.ps1'
-$Version   = '2027.01.02.4'
+$Version   = '2027.01.02.5'
 
 # >>> say
 function Say($msg, $color = 'Gray', [int]$In = 0) {
@@ -621,7 +621,8 @@ $running = @(Get-Process -Name copilotapp -ErrorAction SilentlyContinue)
 foreach ($p in $running) { if ($p.Path) { $exe = $p.Path; break } }
 
 if (-not (Test-Path -LiteralPath $data)) {
-    Say "  Nothing to clear: $data not found." 'Gray'
+    Say '  Nothing to clear: no Copilot data found.' 'Gray'
+    Say-More $data -Whole
     return
 }
 

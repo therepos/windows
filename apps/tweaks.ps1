@@ -17,7 +17,7 @@
 #   Replaces hibernate and DisplayToggle: their shortcut becomes 'tweaks' and their files are removed
 # =============================================================================
 
-$Version   = '2027.01.02.5'
+$Version   = '2027.01.02.7'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/tweaks.ps1'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'tweaks'
 $LogFile   = Join-Path $ToolDir 'tweaks.log'
@@ -28,7 +28,7 @@ function Test-Admin {
     ).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 function Start-Elevated([string]$ScriptUrl) {
-    Write-Host "[INFO] Requesting administrator rights..." -ForegroundColor Gray
+    Write-LiveLine 'Waiting for administrator rights'
     $run = if ($PSCommandPath) { "& '$($PSCommandPath -replace "'", "''")'" } else { "irm '${ScriptUrl}?$(Get-Random)' | iex" }
     # The window starts without the profile, which can be slow or fail. Once the script ends, by Ctrl+C too, only its
     # shortcut lines are run, so their names work at the prompt
@@ -49,7 +49,7 @@ function Start-Elevated([string]$ScriptUrl) {
             $e = $_.Exception
             while ($e.InnerException) { $e = $e.InnerException }
             if ($e -is [ComponentModel.Win32Exception] -and $e.NativeErrorCode -eq 1223) {
-                Write-Host "[INFO] Cancelled." -ForegroundColor Gray
+                Say-Cancelled
                 return
             }
         }
@@ -58,7 +58,7 @@ function Start-Elevated([string]$ScriptUrl) {
         try {
             Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList $psArgs -ErrorAction Stop
         } catch {
-            Write-Host "[INFO] Cancelled." -ForegroundColor Gray
+            Say-Cancelled
             return
         }
     }
@@ -647,7 +647,7 @@ function Invoke-Step([string]$Label, [string]$FilePath, [string[]]$ArgumentList,
         Write-StepResult $ok $Label $sw.Elapsed
         if (-not $ok) {
             $lines | Select-Object -Last 8 | ForEach-Object { Say-More "$_" }
-            Say "  Full log: $LogPath" 'Gray'
+            Say-More "Full log: $LogPath" -Whole
         }
     }
     return $ok
@@ -781,7 +781,9 @@ function Invoke-EraseUsb {
     $id = Get-DiskIdentity $d
     $name = "$($d.FriendlyName)".Trim()
     $vols = Get-DiskVolumes $d
-    Say ''
+    Clear-Host
+    Write-Banner "Tweaks > Erase USB > $($names[$keys.IndexOf($k)])"
+    Say '  Everything on the chosen drive is erased.' 'Yellow'
     if (-not (Read-Confirm "Erase everything on $name$(if ($vols) { " ($vols)" }), $(Format-Size $d.Size)?")) { Say-Cancelled 'Nothing erased.'; return }
     # The same disk still? A drive plugged in or out meanwhile can take its number
     $now = Get-Disk -Number $d.Number -ErrorAction SilentlyContinue
@@ -964,7 +966,7 @@ Clear-Host
 Remove-OldTools
 $last = ''
 $smbAtStart = Test-SmbCache
-$labels = @{ '1' = 'Hibernate'; '2' = 'Network drive cache'; '3' = 'Display'; '4' = 'Erase USB'; '5' = 'Shortcut'; '6' = 'Restart' }
+$labels = @{ '1' = 'Hibernate'; '2' = 'Network drive cache'; '3' = 'Display'; '4' = 'Erase USB'; '5' = 'Shortcut'; '6' = 'Restart now' }
 while ($true) {
     $hib   = if (Test-Hibernate) { 'on' } else { 'off' }
     $smb   = if (Test-SmbCache)  { '[on]' } else { '[off]' }

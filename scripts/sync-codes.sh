@@ -446,7 +446,7 @@ function Read-Confirm([string]$Prompt) { return ("$(Read-Ask "$Prompt [y/N]")".T
 BLOCK
 )
 
-# downloads: the user's real Downloads folder (registry Shell Folders)
+# downloads: the user's real Downloads folder (registry Shell Folders), and a free name for an output file
 # shellcheck disable=SC2034  # read via ${!var} below
 BLOCK_downloads=$(cat <<'BLOCK'
 function Get-DownloadsFolder {
@@ -458,13 +458,20 @@ function Get-DownloadsFolder {
     }
     return (Join-Path $env:USERPROFILE 'Downloads')
 }
+# The path to write an output file to: a second file in the same minute gets ' (2)' instead of replacing the first
+function Get-FreeFile([string]$Path) {
+    $base = Join-Path ([IO.Path]::GetDirectoryName($Path)) ([IO.Path]::GetFileNameWithoutExtension($Path))
+    $free = $Path
+    for ($n = 2; [IO.File]::Exists($free) -or [IO.Directory]::Exists($free); $n++) { $free = "$base ($n)$([IO.Path]::GetExtension($Path))" }
+    return $free
+}
 BLOCK
 )
 
 # elevate: re-run this script as admin, in Windows Terminal when installed (Windows ignores
 # the default-terminal setting for admin windows). From GitHub it re-runs the bootstrap, from a
 # file (shortcut) that file, then closes this window. The admin window stays open at a prompt when the script ends,
-# where the shortcut names work.
+# where the shortcut names work. Needs the say and menukey blocks above the line that calls Start-Elevated.
 # shellcheck disable=SC2034  # read via ${!var} below
 BLOCK_elevate=$(cat <<'BLOCK'
 function Test-Admin {
@@ -472,7 +479,7 @@ function Test-Admin {
     ).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 function Start-Elevated([string]$ScriptUrl) {
-    Write-Host "[INFO] Requesting administrator rights..." -ForegroundColor Gray
+    Write-LiveLine 'Waiting for administrator rights'
     $run = if ($PSCommandPath) { "& '$($PSCommandPath -replace "'", "''")'" } else { "irm '${ScriptUrl}?$(Get-Random)' | iex" }
     # The window starts without the profile, which can be slow or fail. Once the script ends, by Ctrl+C too, only its
     # shortcut lines are run, so their names work at the prompt
@@ -493,7 +500,7 @@ function Start-Elevated([string]$ScriptUrl) {
             $e = $_.Exception
             while ($e.InnerException) { $e = $e.InnerException }
             if ($e -is [ComponentModel.Win32Exception] -and $e.NativeErrorCode -eq 1223) {
-                Write-Host "[INFO] Cancelled." -ForegroundColor Gray
+                Say-Cancelled
                 return
             }
         }
@@ -502,7 +509,7 @@ function Start-Elevated([string]$ScriptUrl) {
         try {
             Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList $psArgs -ErrorAction Stop
         } catch {
-            Write-Host "[INFO] Cancelled." -ForegroundColor Gray
+            Say-Cancelled
             return
         }
     }
@@ -845,7 +852,7 @@ function Invoke-Step([string]$Label, [string]$FilePath, [string[]]$ArgumentList,
         Write-StepResult $ok $Label $sw.Elapsed
         if (-not $ok) {
             $lines | Select-Object -Last 8 | ForEach-Object { Say-More "$_" }
-            Say "  Full log: $LogPath" 'Gray'
+            Say-More "Full log: $LogPath" -Whole
         }
     }
     return $ok
@@ -1156,12 +1163,31 @@ function Find-Agents($inv) {
 # =============================================================================
 $script:AgentOut   = New-Object System.Collections.Generic.List[string]
 $script:AgentFlags = New-Object System.Collections.Generic.List[string]
+$script:AgentFlagLists = @{}
 $script:AgentOutDir = ''
-function Reset-AgentReport { $script:AgentOut.Clear(); $script:AgentFlags.Clear() }
+function Reset-AgentReport { $script:AgentOut.Clear(); $script:AgentFlags.Clear(); $script:AgentFlagLists.Clear() }
 function Add-AgentLine([string]$Text = '') { $script:AgentOut.Add($Text) }
 function Add-AgentSection([string]$Title) { Add-AgentLine ''; Add-AgentLine "========== $Title ==========" }
 function Add-AgentSub([string]$Title) { Add-AgentLine ''; Add-AgentLine "---- $Title ----" }
-function Add-AgentFlag([string]$Text) { if (-not $script:AgentFlags.Contains($Text)) { $script:AgentFlags.Add($Text) } }
+# -Items: names after the text, on one line in the report and one to a line on screen (Show-AgentFlags)
+function Add-AgentFlag([string]$Text, [string[]]$Items) {
+    $flag = if ($Items) { "$Text $($Items -join ', ')." } else { $Text }
+    if ($script:AgentFlags.Contains($flag)) { return }
+    $script:AgentFlags.Add($flag)
+    if ($Items) { $script:AgentFlagLists[$flag] = @{ Head = $Text; Items = $Items } }
+}
+function Show-AgentFlags {
+    foreach ($flag in $script:AgentFlags) {
+        $list = $script:AgentFlagLists[$flag]
+        if (-not $list) { Say "  $flag" 'Yellow' }
+        elseif ($list.Head.Length -le 30) { Say-List $list.Head $list.Items 'Yellow' }
+        else {
+            # A heading too long to share a line with: its list stands 2 in under it
+            Say "  $($list.Head)" 'Yellow'
+            foreach ($i in $list.Items) { Say-More "  $i" }
+        }
+    }
+}
 # Runs one report section; a failure is noted in the report and does not stop the rest
 function Invoke-AgentSection([string]$Name, [scriptblock]$Body) {
     $ok = $true
@@ -1211,9 +1237,13 @@ function Save-AgentReport([string]$Kind, [string]$NoIssues) {
     foreach ($dir in @($script:AgentOutDir, (Get-DownloadsFolder), $env:USERPROFILE, [IO.Path]::GetTempPath())) {
         try {
             if (-not $dir -or -not (Test-Path -LiteralPath $dir -ErrorAction SilentlyContinue)) { continue }
-            $file = Join-Path $dir $name
+            $file = Get-FreeFile (Join-Path $dir $name)
             [IO.File]::WriteAllText($file, ($script:AgentOut -join "`r`n") + "`r`n")
-            if ($script:AgentOutDir -and $dir -ne $script:AgentOutDir) { Say "  Could not save in $($script:AgentOutDir); saved in $dir instead." 'Yellow' }
+            if ($script:AgentOutDir -and $dir -ne $script:AgentOutDir) {
+                Say '  Could not save in the chosen folder. Saved in another one instead.' 'Yellow'
+                Say-More "Chosen:   $($script:AgentOutDir)" -Whole
+                Say-More "Saved in: $dir" -Whole
+            }
             return $file
         } catch {}
     }
@@ -1236,9 +1266,9 @@ function Add-AgentDetails($found) {
 function Add-ContentFlags($found) {
     $readers = @($found | Where-Object { $_.Running -and $Categories[$_.Agent.Cat].Content } |
         ForEach-Object { '{0} ({1})' -f $_.Agent.Label, $Categories[$_.Agent.Cat].Content })
-    if ($readers.Count) { Add-AgentFlag ("Can typically read content: {0}." -f ($readers -join ', ')) }
+    if ($readers.Count) { Add-AgentFlag 'Can typically read content:' $readers }
     $edr = @($found | Where-Object { $_.Running -and $_.Agent.Cat -eq 'EDR' } | ForEach-Object { $_.Agent.Label })
-    if ($edr.Count) { Add-AgentFlag ("Records program, file-name and connection activity: {0}." -f ($edr -join ', ')) }
+    if ($edr.Count) { Add-AgentFlag 'Records program, file-name and connection activity:' $edr }
 }
 BLOCK
 )
@@ -1279,7 +1309,8 @@ function Select-OutputFolder {
         if (Test-Path -LiteralPath $path -PathType Container) {
             return (Resolve-Path -LiteralPath $path).ProviderPath
         }
-        Say "  Cannot use '$path'. Try another folder." 'Yellow'
+        Say '  Cannot use this folder. Try another folder.' 'Yellow'
+        Say-More $path -Whole
     }
 }
 
@@ -1448,7 +1479,8 @@ function Write-Report([string]$Path, [string]$Title, [string]$Subject, [string]$
     Save-Report
     if (-not $Quiet) {
         Say ""
-        Say "  Writing $($Title.ToLower()) report to: $Path" 'Gray'
+        Say "  Writing $($Title.ToLower()) report to:" 'Gray'
+        Say-More $Path -Whole
         Say "  $Hint" 'Gray'
     }
     for ($i = 0; $i -lt $Sections.Count; $i += 2) {
@@ -1466,7 +1498,8 @@ function Write-Report([string]$Path, [string]$Title, [string]$Subject, [string]$
     $script:Out.Add('==================== END OF REPORT ====================')
     Save-Report
     if ($Quiet) { return }
-    Say "  Report complete: $Path" 'Green'
+    Say '  Report complete:' 'Green'
+    Say-More $Path -Whole
     if ($at -ge 0) {
         if ($flags.Count) { Say "  $($flags.Count) issue(s) flagged - listed at the top of the report" 'Yellow' }
         else { Say "  No issues flagged" 'Green' }
@@ -1498,14 +1531,15 @@ function Show-ReportResult([string]$Path, [hashtable]$Advice, [string]$One, [str
             $a = $Advice[$k]
             Write-Host ''
             Say-More ('{0}. {1}' -f $n, $a.Say)
-            if ($groups[$k].Count) { Say-More "   $($groups[$k] -join ', ')" }
+            foreach ($d in $groups[$k]) { Say-More "   $d" }
             Say-More "   Fix: $($a.Do)"
         }
     }
     Write-Host ''
     if ($notes) { Say "  $notes smaller note$(if ($notes -ne 1) { 's' }) in the report." 'Gray' }
     if ($script:ReportSkipped.Count) { Say "  $($script:ReportSkipped.Count) check$(if ($script:ReportSkipped.Count -ne 1) { 's' }) did not finish (named in the report)." 'Yellow' }
-    Say "  Report: $Path" 'Green'
+    Say '  Report saved:' 'Green'
+    Say-More $Path -Whole
 }
 
 # First section of every Windows report

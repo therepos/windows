@@ -19,7 +19,7 @@
 # =============================================================================
 
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/appupdate.ps1'
-$Version   = '2027.01.02.5'
+$Version   = '2027.01.02.7'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'appupdate'
 $LocalCopy = Join-Path $ToolDir 'appupdate.ps1'
 $LogFile   = Join-Path $ToolDir 'update.log'
@@ -45,7 +45,7 @@ function Test-Admin {
     ).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 function Start-Elevated([string]$ScriptUrl) {
-    Write-Host "[INFO] Requesting administrator rights..." -ForegroundColor Gray
+    Write-LiveLine 'Waiting for administrator rights'
     $run = if ($PSCommandPath) { "& '$($PSCommandPath -replace "'", "''")'" } else { "irm '${ScriptUrl}?$(Get-Random)' | iex" }
     # The window starts without the profile, which can be slow or fail. Once the script ends, by Ctrl+C too, only its
     # shortcut lines are run, so their names work at the prompt
@@ -66,7 +66,7 @@ function Start-Elevated([string]$ScriptUrl) {
             $e = $_.Exception
             while ($e.InnerException) { $e = $e.InnerException }
             if ($e -is [ComponentModel.Win32Exception] -and $e.NativeErrorCode -eq 1223) {
-                Write-Host "[INFO] Cancelled." -ForegroundColor Gray
+                Say-Cancelled
                 return
             }
         }
@@ -75,7 +75,7 @@ function Start-Elevated([string]$ScriptUrl) {
         try {
             Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList $psArgs -ErrorAction Stop
         } catch {
-            Write-Host "[INFO] Cancelled." -ForegroundColor Gray
+            Say-Cancelled
             return
         }
     }
@@ -84,7 +84,6 @@ function Start-Elevated([string]$ScriptUrl) {
 }
 # <<< elevate
 $IsAdmin = Test-Admin
-if (-not $IsAdmin -and -not $RunMode) { Start-Elevated $ScriptUrl; return }
 
 $script:SayHidden = $RunMode
 # >>> say
@@ -509,24 +508,29 @@ function Say-Cancelled([string]$Text = 'Cancelled.') { Say "  $Text" 'Gray'; $sc
 # Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
 function Read-Confirm([string]$Prompt) { return ("$(Read-Ask "$Prompt [y/N]")".Trim() -in 'y', 'yes') }
 # <<< menukey
+if (-not $IsAdmin -and -not $RunMode) { Start-Elevated $ScriptUrl; return }
 
 # =====================================================================
 #  WINGET
 # =====================================================================
 function Initialize-WinGet {
     if (-not (Get-Module -ListAvailable -Name Microsoft.WinGet.Client)) {
-        Log 'Installing the Microsoft.WinGet.Client module...' 'Gray'
+        Log 'Installing the Microsoft.WinGet.Client module' -FileOnly
+        Write-LiveLine 'Installing the winget module'
         $nuget = Get-PackageProvider -ListAvailable -Name NuGet -ErrorAction SilentlyContinue |
             Where-Object { $_.Version -ge [version]'2.8.5.201' }
         if (-not $nuget) { Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Scope AllUsers -Force | Out-Null }
         Install-Module -Name Microsoft.WinGet.Client -Repository PSGallery -Scope AllUsers -Force
+        Clear-LiveLine
     }
     Import-Module Microsoft.WinGet.Client -ErrorAction Stop
     $ok = $false
     try { $null = Get-WinGetVersion -ErrorAction Stop; $ok = $true } catch {}
     if (-not $ok) {
-        Log 'winget is missing or broken, repairing it...' 'Gray'
+        Log 'winget is missing or broken, repairing it' -FileOnly
+        Write-LiveLine 'Repairing winget'
         Repair-WinGetPackageManager -Latest -Force -AllUsers | Out-Null
+        Clear-LiveLine
     }
     try { & winget.exe source update --disable-interactivity *> $null } catch {}
 }
@@ -736,7 +740,8 @@ function Close-FileUsers($pkg, $dirs, $protect) {
         $pp = $null; try { $pp = $_.Path } catch {}
         $pp -and ($apps -contains $pp) -and $_.SessionId -ne 0 -and ($protect -notcontains $_.Id) })
     if (-not $procs.Count) { return , @() }
-    Log "Other apps using its files: $(Get-ProcNames $procs)" 'Yellow'
+    Say-List 'Other apps using its files:' @($procs | ForEach-Object { $_.ProcessName } | Select-Object -Unique) 'Yellow'
+    Log "Other apps using its files: $(Get-ProcNames $procs)" -FileOnly
     # Apps in a window and browsers: Update now asks first, the weekly task leaves them open
     $held = @($procs | Where-Object { (Test-HasWindow $_) -or ($Browsers -contains $_.ProcessName) } |
         ForEach-Object { $_.Path } | Select-Object -Unique)
@@ -745,7 +750,8 @@ function Close-FileUsers($pkg, $dirs, $protect) {
         $ok = $false
         if (-not $RunMode) { $ok = Read-Confirm "Close $(Get-ProcNames $heldProcs) to retry? Save open work first" }
         if (-not $ok) {
-            Log "Left open: $(Get-ProcNames $heldProcs)" 'Yellow'
+            Say-List 'Left open:' @($heldProcs | ForEach-Object { $_.ProcessName } | Select-Object -Unique) 'Yellow'
+            Log "Left open: $(Get-ProcNames $heldProcs)" -FileOnly
             $procs = @($procs | Where-Object { $held -notcontains $_.Path })
         }
     }
@@ -853,7 +859,7 @@ function Invoke-Step([string]$Label, [string]$FilePath, [string[]]$ArgumentList,
         Write-StepResult $ok $Label $sw.Elapsed
         if (-not $ok) {
             $lines | Select-Object -Last 8 | ForEach-Object { Say-More "$_" }
-            Say "  Full log: $LogPath" 'Gray'
+            Say-More "Full log: $LogPath" -Whole
         }
     }
     return $ok
@@ -908,12 +914,12 @@ function Update-OnePackage($pkg, $protect, $dirs, [bool]$CanCloseWindows) {
             # Close it before every attempt: some apps get restarted by a helper or tray icon
             $procs = Get-AppProcesses $pkg $dirs
             if (@($procs | Where-Object { $protect -contains $_.Id }).Count) {
-                Log 'Skipped: this window runs inside it. The weekly task will update it.' 'Yellow'
+                Log 'Skipped: this window runs inside it. The weekly task will update it.' 'Gray'
                 return 'skipped'
             }
             $shown = @($procs | Where-Object { Test-HasWindow $_ })
             if ($shown.Count -and -not $CanCloseWindows) {
-                Log "Skipped: open in a window ($(Get-ProcNames $shown)). $(if ($RunMode) { 'The weekly task tries again next week.' } else { 'Close it and update again.' })" 'Yellow'
+                Log "Skipped: open in a window ($(Get-ProcNames $shown)). $(if ($RunMode) { 'The weekly task tries again next week.' } else { 'Close it and update again.' })" 'Gray'
                 return 'skipped'
             }
             if ($procs.Count) { $reopen += Close-AppProcesses $procs }
@@ -955,12 +961,13 @@ function Update-OnePackage($pkg, $protect, $dirs, [bool]$CanCloseWindows) {
             # winget lists it as installed but cannot find it to update (a winget bug, seen with
             # zip-based apps like FFmpeg): retrying does not help, a one-time reinstall does
             if ($detail -match 'No (installed )?packages? (matched|found)' -or $detail -match '8A150014') {
-                Log "Skipped: winget cannot find the installed copy to update. Fix once in PowerShell:" 'Yellow'
+                Log 'Skipped: winget cannot find the installed copy to update.' 'Gray'
+                Log 'Fix once in PowerShell:' -More
                 Log "winget uninstall --id $($pkg.Id) --exact; winget install --id $($pkg.Id) --exact" -More -Whole
                 return 'skipped'
             }
             if ($status -eq 'NoApplicableUpgrade') {
-                Log 'Skipped: winget has no update that fits this install.' 'Yellow'
+                Log 'Skipped: winget has no update that fits this install.' 'Gray'
                 return 'skipped'
             }
             # Trust what is installed over what was reported: if the update is in, it worked
@@ -1064,7 +1071,8 @@ function Invoke-Update {
         Say "  Completed: $summary" $(if ($n.failed) { 'Red' } else { 'Green' })
         Save-Last $summary
     } catch {
-        Log "$($_.Exception.Message)" 'Red'
+        Log 'The update stopped. Try again.' 'Red'
+        Log "$($_.Exception.Message)" -More
         Save-Last 'error, see log'
     } finally {
         $mutex.ReleaseMutex(); $mutex.Dispose()
@@ -1497,6 +1505,7 @@ Clear-Host
 Move-FromOldName
 $last = ''
 $labels = @{ '1' = 'Weekly update'; '2' = 'Update now'; '3' = 'Open log' }
+$failed = @{ '1' = 'Weekly update not changed. Try again.'; '2' = 'The update stopped. Try again.'; '3' = 'Log not opened. Try again.' }
 while ($true) {
     # last.txt is 'yyyy-MM-dd HH:mm, <summary>': the menu shows the time only, the log has the rest
     $lastRun = 'never'
@@ -1522,7 +1531,8 @@ while ($true) {
             '3' { if (Test-Path -LiteralPath $LogFile) { Start-Process notepad.exe -ArgumentList "`"$LogFile`"" } else { Say '  No log yet.' 'Gray' } }
         }
     } catch {
-        Say "  $($_.Exception.Message)" 'Red'
+        Say "  $($failed[$choice])" 'Red'
+        Say-More $_.Exception.Message
     }
     if ($choice -ne '3') { $last = $choice }
     # Only the update has a result to read; the other rows show theirs

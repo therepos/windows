@@ -19,7 +19,7 @@
 #   sweep and without emptying the Recycle Bin
 # =============================================================================
 
-$Version   = '2027.01.02.5'
+$Version   = '2027.01.02.6'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/cleanup.ps1'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'cleanup'
 $LocalCopy = Join-Path $ToolDir 'cleanup.ps1'
@@ -49,7 +49,7 @@ function Test-Admin {
     ).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 function Start-Elevated([string]$ScriptUrl) {
-    Write-Host "[INFO] Requesting administrator rights..." -ForegroundColor Gray
+    Write-LiveLine 'Waiting for administrator rights'
     $run = if ($PSCommandPath) { "& '$($PSCommandPath -replace "'", "''")'" } else { "irm '${ScriptUrl}?$(Get-Random)' | iex" }
     # The window starts without the profile, which can be slow or fail. Once the script ends, by Ctrl+C too, only its
     # shortcut lines are run, so their names work at the prompt
@@ -70,7 +70,7 @@ function Start-Elevated([string]$ScriptUrl) {
             $e = $_.Exception
             while ($e.InnerException) { $e = $e.InnerException }
             if ($e -is [ComponentModel.Win32Exception] -and $e.NativeErrorCode -eq 1223) {
-                Write-Host "[INFO] Cancelled." -ForegroundColor Gray
+                Say-Cancelled
                 return
             }
         }
@@ -79,7 +79,7 @@ function Start-Elevated([string]$ScriptUrl) {
         try {
             Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList $psArgs -ErrorAction Stop
         } catch {
-            Write-Host "[INFO] Cancelled." -ForegroundColor Gray
+            Say-Cancelled
             return
         }
     }
@@ -88,7 +88,6 @@ function Start-Elevated([string]$ScriptUrl) {
 }
 # <<< elevate
 $IsAdmin = Test-Admin
-if (-not $IsAdmin -and -not $RunMode) { Start-Elevated $ScriptUrl; return }
 
 # >>> say
 function Say($msg, $color = 'Gray', [int]$In = 0) {
@@ -178,6 +177,13 @@ function Get-DownloadsFolder {
         if (Test-Path -LiteralPath $path) { return $path }
     }
     return (Join-Path $env:USERPROFILE 'Downloads')
+}
+# The path to write an output file to: a second file in the same minute gets ' (2)' instead of replacing the first
+function Get-FreeFile([string]$Path) {
+    $base = Join-Path ([IO.Path]::GetDirectoryName($Path)) ([IO.Path]::GetFileNameWithoutExtension($Path))
+    $free = $Path
+    for ($n = 2; [IO.File]::Exists($free) -or [IO.Directory]::Exists($free); $n++) { $free = "$base ($n)$([IO.Path]::GetExtension($Path))" }
+    return $free
 }
 # <<< downloads
 
@@ -514,6 +520,7 @@ function Say-Cancelled([string]$Text = 'Cancelled.') { Say "  $Text" 'Gray'; $sc
 # Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
 function Read-Confirm([string]$Prompt) { return ("$(Read-Ask "$Prompt [y/N]")".Trim() -in 'y', 'yes') }
 # <<< menukey
+if (-not $IsAdmin -and -not $RunMode) { Start-Elevated $ScriptUrl; return }
 
 # >>> shortcut
 function Get-ShortcutName { [IO.Path]::GetFileNameWithoutExtension(([uri]$ScriptUrl).AbsolutePath) }
@@ -682,7 +689,7 @@ function Invoke-Step([string]$Label, [string]$FilePath, [string[]]$ArgumentList,
         Write-StepResult $ok $Label $sw.Elapsed
         if (-not $ok) {
             $lines | Select-Object -Last 8 | ForEach-Object { Say-More "$_" }
-            Say "  Full log: $LogPath" 'Gray'
+            Say-More "Full log: $LogPath" -Whole
         }
     }
     return $ok
@@ -907,7 +914,7 @@ function Invoke-Clean([switch]$Deep, [switch]$NoSweep) {
     if ($oldNote) { Say $oldNote 'Gray' }
     if ($Deep -and $script:StoreFailed) {
         Say '  Component store not finished. Restart Windows, then try again.' 'Yellow'
-        Say "  Log: $LogFile" 'Gray'
+        Say-More "Log: $LogFile" -Whole
     }
     if ($RunMode) { Show-Toast 'Cleanup done' $text }
 }
@@ -930,7 +937,7 @@ function Invoke-Repair {
     Say ''
     if ($failed) {
         Say "  Completed: $($steps.Count - $failed) passed, $failed not fixed. Restart Windows, then run Repair again." 'Yellow'
-        Say "  Log: $LogFile" 'Gray'
+        Say-More "Log: $LogFile" -Whole
     } else { Say '  Completed: Windows is healthy.' 'Green' }
 }
 
@@ -981,7 +988,7 @@ function Switch-Task {
 
 # Returns 'back' or 'quit'
 function Show-Settings {
-    $names = @{ '1' = 'Sweep desktop'; '2' = 'Scheduled Quick clean'; '3' = 'Shortcut' }
+    $names = @{ '1' = 'Sweep desktop to Downloads'; '2' = 'Scheduled Quick clean'; '3' = 'Shortcut' }
     $k = ''
     while ($true) {
         $sweep = if ($Settings.Sweep) { 'on' } else { 'off' }

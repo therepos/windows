@@ -14,7 +14,7 @@
 # =============================================================================
 
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/lagcheck.ps1'
-$Version   = '2027.01.02.5'
+$Version   = '2027.01.02.6'
 
 # >>> elevate
 function Test-Admin {
@@ -22,7 +22,7 @@ function Test-Admin {
     ).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 function Start-Elevated([string]$ScriptUrl) {
-    Write-Host "[INFO] Requesting administrator rights..." -ForegroundColor Gray
+    Write-LiveLine 'Waiting for administrator rights'
     $run = if ($PSCommandPath) { "& '$($PSCommandPath -replace "'", "''")'" } else { "irm '${ScriptUrl}?$(Get-Random)' | iex" }
     # The window starts without the profile, which can be slow or fail. Once the script ends, by Ctrl+C too, only its
     # shortcut lines are run, so their names work at the prompt
@@ -43,7 +43,7 @@ function Start-Elevated([string]$ScriptUrl) {
             $e = $_.Exception
             while ($e.InnerException) { $e = $e.InnerException }
             if ($e -is [ComponentModel.Win32Exception] -and $e.NativeErrorCode -eq 1223) {
-                Write-Host "[INFO] Cancelled." -ForegroundColor Gray
+                Say-Cancelled
                 return
             }
         }
@@ -52,7 +52,7 @@ function Start-Elevated([string]$ScriptUrl) {
         try {
             Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList $psArgs -ErrorAction Stop
         } catch {
-            Write-Host "[INFO] Cancelled." -ForegroundColor Gray
+            Say-Cancelled
             return
         }
     }
@@ -60,10 +60,6 @@ function Start-Elevated([string]$ScriptUrl) {
     [Environment]::Exit(0)
 }
 # <<< elevate
-if (-not (Test-Admin)) { Start-Elevated $ScriptUrl; return }
-
-$ErrorActionPreference = 'SilentlyContinue'
-$ProgressPreference    = 'SilentlyContinue'
 
 $OutDir = $null
 $Stamp = Get-Date -Format 'yyyyMMdd-HHmm'
@@ -480,6 +476,10 @@ function Say-Cancelled([string]$Text = 'Cancelled.') { Say "  $Text" 'Gray'; $sc
 # Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
 function Read-Confirm([string]$Prompt) { return ("$(Read-Ask "$Prompt [y/N]")".Trim() -in 'y', 'yes') }
 # <<< menukey
+if (-not (Test-Admin)) { Start-Elevated $ScriptUrl; return }
+
+$ErrorActionPreference = 'SilentlyContinue'
+$ProgressPreference    = 'SilentlyContinue'
 
 # >>> downloads
 function Get-DownloadsFolder {
@@ -490,6 +490,13 @@ function Get-DownloadsFolder {
         if (Test-Path -LiteralPath $path) { return $path }
     }
     return (Join-Path $env:USERPROFILE 'Downloads')
+}
+# The path to write an output file to: a second file in the same minute gets ' (2)' instead of replacing the first
+function Get-FreeFile([string]$Path) {
+    $base = Join-Path ([IO.Path]::GetDirectoryName($Path)) ([IO.Path]::GetFileNameWithoutExtension($Path))
+    $free = $Path
+    for ($n = 2; [IO.File]::Exists($free) -or [IO.Directory]::Exists($free); $n++) { $free = "$base ($n)$([IO.Path]::GetExtension($Path))" }
+    return $free
 }
 # <<< downloads
 
@@ -545,7 +552,7 @@ function Invoke-Step([string]$Label, [string]$FilePath, [string[]]$ArgumentList,
         Write-StepResult $ok $Label $sw.Elapsed
         if (-not $ok) {
             $lines | Select-Object -Last 8 | ForEach-Object { Say-More "$_" }
-            Say "  Full log: $LogPath" 'Gray'
+            Say-More "Full log: $LogPath" -Whole
         }
     }
     return $ok
@@ -582,7 +589,8 @@ function Select-OutputFolder {
         if (Test-Path -LiteralPath $path -PathType Container) {
             return (Resolve-Path -LiteralPath $path).ProviderPath
         }
-        Say "  Cannot use '$path'. Try another folder." 'Yellow'
+        Say '  Cannot use this folder. Try another folder.' 'Yellow'
+        Say-More $path -Whole
     }
 }
 
@@ -751,7 +759,8 @@ function Write-Report([string]$Path, [string]$Title, [string]$Subject, [string]$
     Save-Report
     if (-not $Quiet) {
         Say ""
-        Say "  Writing $($Title.ToLower()) report to: $Path" 'Gray'
+        Say "  Writing $($Title.ToLower()) report to:" 'Gray'
+        Say-More $Path -Whole
         Say "  $Hint" 'Gray'
     }
     for ($i = 0; $i -lt $Sections.Count; $i += 2) {
@@ -769,7 +778,8 @@ function Write-Report([string]$Path, [string]$Title, [string]$Subject, [string]$
     $script:Out.Add('==================== END OF REPORT ====================')
     Save-Report
     if ($Quiet) { return }
-    Say "  Report complete: $Path" 'Green'
+    Say '  Report complete:' 'Green'
+    Say-More $Path -Whole
     if ($at -ge 0) {
         if ($flags.Count) { Say "  $($flags.Count) issue(s) flagged - listed at the top of the report" 'Yellow' }
         else { Say "  No issues flagged" 'Green' }
@@ -801,14 +811,15 @@ function Show-ReportResult([string]$Path, [hashtable]$Advice, [string]$One, [str
             $a = $Advice[$k]
             Write-Host ''
             Say-More ('{0}. {1}' -f $n, $a.Say)
-            if ($groups[$k].Count) { Say-More "   $($groups[$k] -join ', ')" }
+            foreach ($d in $groups[$k]) { Say-More "   $d" }
             Say-More "   Fix: $($a.Do)"
         }
     }
     Write-Host ''
     if ($notes) { Say "  $notes smaller note$(if ($notes -ne 1) { 's' }) in the report." 'Gray' }
     if ($script:ReportSkipped.Count) { Say "  $($script:ReportSkipped.Count) check$(if ($script:ReportSkipped.Count -ne 1) { 's' }) did not finish (named in the report)." 'Yellow' }
-    Say "  Report: $Path" 'Green'
+    Say '  Report saved:' 'Green'
+    Say-More $Path -Whole
 }
 
 # First section of every Windows report
@@ -1737,7 +1748,7 @@ function Get-LagReport {
         ModelName = $name; os = $os; cs = $cs; cpu = $cpu; cores = [int]$env:NUMBER_OF_PROCESSORS
         sysDrive = $env:SystemDrive.Substring(0, 1); isWin11 = [int]$os.BuildNumber -ge 22000
     }
-    $path = Join-Path $OutDir "Diag Lag $(ConvertTo-OneWord $name) $Stamp.txt"
+    $path = Get-FreeFile (Join-Path $OutDir "Diag Lag $(ConvertTo-OneWord $name) $Stamp.txt")
     Say ''
     Say '  Checking: 3-5 minutes, opens a few windows. Leave the PC alone.' 'Gray'
     Write-Host ''

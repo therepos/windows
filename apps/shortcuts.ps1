@@ -16,7 +16,7 @@
 #   No admin. The list is apps/index.json in the repo (built by scripts/docgen-pages.py)
 # =============================================================================
 
-$Version   = '2027.01.02.5'
+$Version   = '2027.01.02.6'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/shortcuts.ps1'
 $IndexUrl  = 'https://github.com/therepos/windows/raw/main/apps/index.json'
 $Keys      = 'abcdefghijklmnopqrstuvwxyz'   # keys of a list's rows
@@ -664,11 +664,16 @@ function Show-Scripts {
         $shown = @($items | Select-Object -Skip ($page * $PageSize) -First $PageSize)
         Clear-Host
         Write-Banner 'Shortcuts > Scripts'
-        if (-not $script:CatalogLoaded) { Say '  Script list not loaded (no connection?): only shortcuts that are on.' 'Yellow' }
-        if (-not $items.Count) { Say '  Nothing to show.' 'Gray' }
-        else { Say "  On: type its name at the PowerShell prompt to run it.$(if ($pages -gt 1) { " Page $($page + 1) of $pages" })" 'Gray' }
-        Say "  What each does: $PageUrl" 'Gray'
-        if ($note) { Say "  $($note.Text)" $note.Color }
+        # One status line: what went wrong, else how to use the list. The rest goes on under it
+        $use = if ($items.Count) { "On: type its name at the PowerShell prompt to run it.$(if ($pages -gt 1) { " Page $($page + 1) of $pages" })" } else { 'Nothing to show.' }
+        $gone = 'Script list not loaded (no connection?): only shortcuts that are on.'
+        if ($note) {
+            Say "  $($note.Text)" $note.Color
+            if (-not $script:CatalogLoaded) { Say-More $gone }
+            Say-More $use
+        } elseif (-not $script:CatalogLoaded) { Say "  $gone" 'Yellow'; Say-More $use }
+        else { Say "  $use" 'Gray' }
+        Say-More "What each does: $PageUrl" -Whole
         if (-not $script:CatalogLoaded) { Write-Option '1' 'Reload' }
         Write-Option '--' 'Scripts'
         for ($n = 0; $n -lt $shown.Count; $n++) { Write-Option "$($Keys[$n])" (Format-Row $shown[$n]) }

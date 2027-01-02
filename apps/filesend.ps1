@@ -15,7 +15,7 @@
 #   PC only connects out, so a locked-down PC can Send and Fetch even when it cannot open a port
 # =============================================================================
 
-$Version   = '2027.01.02.4'
+$Version   = '2027.01.02.6'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/filesend.ps1'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'filesend'
 $Port      = 53318
@@ -120,6 +120,13 @@ function Get-DownloadsFolder {
         if (Test-Path -LiteralPath $path) { return $path }
     }
     return (Join-Path $env:USERPROFILE 'Downloads')
+}
+# The path to write an output file to: a second file in the same minute gets ' (2)' instead of replacing the first
+function Get-FreeFile([string]$Path) {
+    $base = Join-Path ([IO.Path]::GetDirectoryName($Path)) ([IO.Path]::GetFileNameWithoutExtension($Path))
+    $free = $Path
+    for ($n = 2; [IO.File]::Exists($free) -or [IO.Directory]::Exists($free); $n++) { $free = "$base ($n)$([IO.Path]::GetExtension($Path))" }
+    return $free
 }
 # <<< downloads
 
@@ -515,7 +522,7 @@ function Invoke-Step([string]$Label, [string]$FilePath, [string[]]$ArgumentList,
         Write-StepResult $ok $Label $sw.Elapsed
         if (-not $ok) {
             $lines | Select-Object -Last 8 | ForEach-Object { Say-More "$_" }
-            Say "  Full log: $LogPath" 'Gray'
+            Say-More "Full log: $LogPath" -Whole
         }
     }
     return $ok
@@ -583,7 +590,8 @@ function Set-CodeSetting {
     Say "  Use the same code on both PCs." 'Gray'
     $s = Read-NewCode 'New code (blank = keep current)'
     $script:SayWarned = $false
-    if ($s) { $Settings.Code = $s | ConvertFrom-SecureString }
+    if (-not $s) { Say-Cancelled 'Code unchanged.'; return }
+    $Settings.Code = $s | ConvertFrom-SecureString
 }
 
 # -Quiet: no warning (at start, before the first banner; each action warns under its own)
@@ -592,7 +600,7 @@ function Get-SaveDir([switch]$Quiet) {
     if ($dir) {
         New-Item -ItemType Directory -Path $dir -Force -ErrorAction SilentlyContinue | Out-Null
         if (Test-PathQuiet $dir 'Container') { return $dir }
-        if (-not $Quiet) { Say "  Cannot use '$dir' - saving to Downloads instead." 'Yellow' }
+        if (-not $Quiet) { Say '  Cannot use the save location. Saving to Downloads instead.' 'Yellow'; Say-More $dir -Whole }
     }
     return (Get-DownloadsFolder)
 }
@@ -609,7 +617,8 @@ function Set-SaveDirSetting {
             $script:SayWarned = $false
             return
         }
-        Say "  Cannot use '$path'. Try another folder." 'Yellow'
+        Say '  Cannot use this folder. Try another folder.' 'Yellow'
+        Say-More $path -Whole
     }
 }
 
@@ -780,7 +789,7 @@ function Read-DroppedPaths([string]$What, [switch]$AllowEmpty) {
         foreach ($raw in Split-Dropped $line) {
             $p = [Environment]::ExpandEnvironmentVariables($raw)
             $p = if (Test-PathQuiet $p) { (Resolve-Path -LiteralPath $p).ProviderPath } else { $null }
-            if (-not $p) { Say "  Not found: $raw" 'Yellow' }
+            if (-not $p) { Say '  Not found:' 'Yellow'; Say-More $raw -Whole }
             elseif ($items -notcontains $p) { $items.Add($p); Say-More "  + $([IO.Path]::GetFileName($p.TrimEnd('\', '/')))" }
         }
     }
@@ -1026,6 +1035,16 @@ function Read-Control($Ch) {
     return ([Text.Encoding]::UTF8.GetString($p, 1, $p.Length - 1) | ConvertFrom-Json)
 }
 
+# Why a transfer failed: a text of this script (throw) as it is, else what to do, then the reason Windows gives. Only a
+# network error blames the network
+function Get-FailText($err) {
+    $text = $err.Exception.Message
+    if ("$($err.FullyQualifiedErrorId)" -eq $text) { return $text }
+    $why = $err.Exception.GetBaseException()
+    if ($why -is [Net.Sockets.SocketException]) { 'The transfer stopped. Check both PCs and the network, then try again.' } else { 'The transfer stopped. Try again.' }
+    $why.Message
+}
+
 function Close-Channel($Ch) {
     if (-not $Ch) { return }
     try { $Ch.Aes.Dispose(); $Ch.Hmac.Dispose() } catch {}
@@ -1185,12 +1204,13 @@ function Select-Host([string]$Action, [string]$Summary, [switch]$Pull) {
         }
         Clear-Host
         Write-Banner "Filesend > $Action"
-        Say "  $Summary" 'Gray'
         if (-not $found.Count) {
             Say "  No PC found. Open Receive on the other PC." 'Yellow'
+            Say-More $Summary
         } elseif ($Pull -and -not @($found | Where-Object { $_.Shared -gt 0 }).Count) {
             Say "  No PC is sharing files. Choose Receive there and drop files to share." 'Yellow'
-        }
+            Say-More $Summary
+        } else { Say "  $Summary" 'Gray' }
         $keys = 'abcdef'
         Write-Option '1' 'Type address'
         Write-Option '2' 'Search again'
@@ -1210,7 +1230,8 @@ function Select-Host([string]$Action, [string]$Summary, [switch]$Pull) {
         if ($k -eq '<') { return 'back' }
         if ($k -eq '2') { continue }
         if ($k -ne '1') { return $found[$keys.IndexOf($k)] }
-        Write-Host ''
+        Clear-Host
+        Write-Banner "Filesend > $Action > Type address"
         $a = "$(Read-Ask 'PC name or address')".Trim()
         if ($a) { return [pscustomobject]@{ Name = $a; Address = $a; Shared = 0 } }
         # Blank: the same list again at once, without another search
@@ -1267,7 +1288,9 @@ function Invoke-Send {
         Save-Peer $to.Address
     } catch {
         Write-StepResult $false "Not sent to $($to.Name)" $sw.Elapsed
-        Say "  $($_.Exception.Message)" 'Red'
+        $why = @(Get-FailText $_)
+        Say "  $($why[0])" 'Red'
+        if ($why[1]) { Say-More $why[1] }
     } finally {
         if (-not $script:ProgressHidden) { Clear-LiveLine }
         Close-Channel $ch
@@ -1286,7 +1309,8 @@ function Invoke-Fetch {
     if ($from -is [string]) { return $from }
     Clear-Host
     Write-Banner 'Filesend > Fetch'
-    Say "  From $($from.Name)   Save to $dir" 'Gray'
+    Say "  From $($from.Name)" 'Gray'
+    Say-More "Save to $dir" -Whole
     Write-Host ''
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $client = $null
@@ -1307,7 +1331,9 @@ function Invoke-Fetch {
         Save-Peer $from.Address
     } catch {
         Write-StepResult $false "Not fetched from $($from.Name)" $sw.Elapsed
-        Say "  $($_.Exception.Message)" 'Red'
+        $why = @(Get-FailText $_)
+        Say "  $($why[0])" 'Red'
+        if ($why[1]) { Say-More $why[1] }
     } finally {
         if (-not $script:ProgressHidden) { Clear-LiveLine }
         Close-Channel $ch
@@ -1417,7 +1443,7 @@ function Invoke-Receive {
     $addresses = (@(Get-LocalAddresses | ForEach-Object { $_.Address }) -join ', ')
     Say ""
     Say-More "This PC   $([Environment]::MachineName)   $addresses"
-    Say "  Save to   $dir" 'Gray'
+    Say-More "Save to   $dir" -Whole
     if (@($shareItems).Count) {
         $st = [long]0; foreach ($it in $shareItems) { $st += $it.Size }
         Say ("  Sharing   {0} file{1}, {2} for Fetch" -f @($shareItems).Count, $(if (@($shareItems).Count -ne 1) { 's' }), (Format-Size $st)) 'Gray'
@@ -1464,7 +1490,7 @@ function Invoke-Receive {
                 }
             } catch {
                 Write-StepResult $false "From $who" $sw.Elapsed
-                Say-More $_.Exception.Message
+                foreach ($line in @(Get-FailText $_)) { Say-More $line }
             } finally { $client.Close() }
             # Keys pressed during the transfer would stop the wait
             try { while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) } } catch {}

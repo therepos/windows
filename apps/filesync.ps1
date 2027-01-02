@@ -24,7 +24,7 @@
 #   Folders are kept only while the window is open (fine on a shared PC). No admin, no downloads
 # =============================================================================
 
-$Version      = '2027.01.02.4'
+$Version      = '2027.01.02.6'
 $ToolDir      = Join-Path $env:LOCALAPPDATA 'filesync'
 $ScriptUrl    = 'https://github.com/therepos/windows/raw/main/apps/filesync.ps1'
 $Preview      = 10                      # lines shown before "... and N more"
@@ -463,11 +463,12 @@ function Resolve-Folder([string]$answer) {
     $path = [Environment]::ExpandEnvironmentVariables($answer.Trim().Trim('"').Trim("'"))
     if ($path -match '^[A-Za-z]:$') { $path += '\' }
     if (-not (Test-PathQuiet $path 'Container')) {
-        Say "  Cannot open '$path'. Check the path, or that OneDrive is signed in." 'Yellow'
+        Say '  Cannot open this folder. Check the path, or that OneDrive is signed in.' 'Yellow'
+        Say-More $path -Whole
         return $null
     }
     try { Get-ChildItem -LiteralPath $path -Force -ErrorAction Stop | Select-Object -First 1 | Out-Null }
-    catch { Say "  Cannot read '$path': $($_.Exception.Message)" 'Red'; return $null }
+    catch { Say '  Cannot read this folder. Try another folder.' 'Red'; Say-More $path -Whole; Say-More $_.Exception.Message; return $null }
     $p = (Resolve-Path -LiteralPath $path).ProviderPath
     if ($p.Length -gt 3) { $p = $p.TrimEnd('\') }
     return $p
@@ -490,6 +491,13 @@ function Get-DownloadsFolder {
         if (Test-Path -LiteralPath $path) { return $path }
     }
     return (Join-Path $env:USERPROFILE 'Downloads')
+}
+# The path to write an output file to: a second file in the same minute gets ' (2)' instead of replacing the first
+function Get-FreeFile([string]$Path) {
+    $base = Join-Path ([IO.Path]::GetDirectoryName($Path)) ([IO.Path]::GetFileNameWithoutExtension($Path))
+    $free = $Path
+    for ($n = 2; [IO.File]::Exists($free) -or [IO.Directory]::Exists($free); $n++) { $free = "$base ($n)$([IO.Path]::GetExtension($Path))" }
+    return $free
 }
 # <<< downloads
 
@@ -529,7 +537,7 @@ function Confirm-Folders([string[]]$Which = @('A', 'B')) {
     foreach ($w in $Which) {
         $cur = $Settings."Folder$w"
         if ($cur -and (Test-PathQuiet $cur 'Container')) { continue }
-        if ($cur) { Say "  Folder $w is not available right now: $cur" 'Yellow' }
+        if ($cur) { Say "  Folder $w is not available right now." 'Yellow'; Say-More $cur -Whole }
         Set-FolderSetting $w
         if (-not (Test-PathQuiet $Settings."Folder$w" 'Container')) { Say-Cancelled; return $false }
     }
@@ -846,9 +854,11 @@ function Get-ByKey($keys) {
 
 function Get-Comparison {
     Say ""
-    Say "  Reading A: $($Settings.FolderA)" 'Gray'
+    Say '  Reading A' 'Gray'
+    Say-More $Settings.FolderA -Whole
     $a = Get-FileMap $Settings.FolderA
-    Say "  Reading B: $($Settings.FolderB)" 'Gray'
+    Say '  Reading B' 'Gray'
+    Say-More $Settings.FolderB -Whole
     $b = Get-FileMap $Settings.FolderB
     $errors = New-Object System.Collections.Generic.List[string]
     foreach ($e in $a.Errors) { $errors.Add($e) }
@@ -967,11 +977,12 @@ function Format-Different($items) {
     })
 }
 
-function Show-Errors([string[]]$errors) {
+# -All after a job: every file that failed, as the live line named none
+function Show-Errors([string[]]$errors, [switch]$All) {
     if (-not $errors.Count) { return }
     Say ""
-    $show = @($errors | Select-Object -First 10)
-    if ($errors.Count -gt 10) { $show += "... and $($errors.Count - 10) more" }
+    $show = @($errors | Select-Object -First $(if ($All) { $errors.Count } else { 10 }))
+    if ($errors.Count -gt $show.Count) { $show += "... and $($errors.Count - 10) more" }
     Say-List "Not read ($($errors.Count)):" $show 'Yellow'
     Say-More "Usual fixes: close the file if it is open, check the folder opens in File Explorer, or for OneDrive files choose 'Always keep on this device'."
 }
@@ -979,7 +990,7 @@ function Show-Errors([string[]]$errors) {
 # Everything Compare found, as one text file in Downloads; returns its path
 function Save-Report($c, $sections) {
     $name = "Report FileSync $(Get-Date -Format 'yyyyMMdd-HHmm').txt"
-    $path = Join-Path (Get-DownloadsFolder) $name
+    $path = Get-FreeFile (Join-Path (Get-DownloadsFolder) $name)
     $lines = New-Object System.Collections.Generic.List[string]
     $lines.Add("File Sync report  $(Get-Date -Format 'yyyy-MM-dd HH:mm')")
     $lines.Add("A: $($Settings.FolderA)  ($($c.A.Map.Count) files)")
@@ -1016,19 +1027,19 @@ function Invoke-Compare {
         # The first menu follows the scan on its screen; after a view it gets a fresh one
         if ($first) { Say "" } else { Clear-Host; Write-Banner $top }
         $first = $false
-        Say-More "A: $($c.A.Map.Count) file(s)    B: $($c.B.Map.Count) file(s)"
         if (-not $c.MissingA.Count -and -not $c.MissingB.Count -and -not $c.Different.Count) { Say "  A and B have the same files." 'Green' }
-        if ($saved) { Say "  Saved: $saved" 'Green' }
+        Say-More "A: $($c.A.Map.Count) file(s)    B: $($c.B.Map.Count) file(s)"
         Write-Option '1' "Missing from B (only in A)|$($c.MissingB.Count)"
         Write-Option '2' "Missing from A (only in B)|$($c.MissingA.Count)"
         Write-Option '3' "Same file, different place|$($c.Elsewhere.Count)"
         Write-Option '4' "In both but different|$($c.Different.Count)"
-        Write-Option '5' 'Save report to Downloads'
+        if ($saved) { Say-More 'Report saved to:'; Say-More $saved -Whole }
+        Write-Option '5' "Save report to Downloads$(if ($saved) { "|$([IO.Path]::GetFileName($saved))" })"
         Write-Option '6' 'Back'
         $k = Read-Menu $k
         if ($k -eq '6') { return 'back' }
         if ($k -eq '0') { return 'quit' }
-        # The menu shows the saved path, and [0] on an empty list: no screen of their own
+        # The screen shows the saved file, and 0 on an empty list: no screen of their own
         if ($k -eq '5') { $saved = Save-Report $c $sections; continue }
         $sec = $sections[[int]$k - 1]
         if (-not $sec.Items.Count) { continue }
@@ -1039,6 +1050,13 @@ function Invoke-Compare {
 # =====================================================================
 #  COPY
 # =====================================================================
+
+# The live line of a job names no file, so every file done is listed once it ends, by Ctrl+C too, with the file it stopped at
+function Show-Done([string]$Head, [string[]]$Done, [string]$Current) {
+    Clear-LiveLine
+    if ($Done.Count) { Say-List $Head $Done 'Green' }
+    if ($Current) { Say-List 'Stopped at:' $Current 'Yellow' }
+}
 
 # Each step of a job returns 'done' (or has a note to read), 'none' (nothing to do) or 'no' (declined). When a
 # question was answered no and no step did anything, there is no result to read: back to the menu at once
@@ -1056,24 +1074,30 @@ function Copy-Missing([string]$FromName, [string]$ToName, $Source, [string[]]$Mi
     Say ""
     if (-not (Confirm-Action "Copy $($Missing.Count) file(s) into Folder ${ToName}?" $title $Missing)) { Say "  Skipped." 'Gray'; return 'no' }
 
-    $copied = 0; $n = 0
+    $n = 0; $current = ''
+    $copied = New-Object System.Collections.Generic.List[string]
     $failed = New-Object System.Collections.Generic.List[string]
-    foreach ($rel in $Missing) {
-        $n++
-        try {
-            $dst = $to.TrimEnd('\') + '\' + $rel
-            New-Folder (Get-ParentPath $dst)
-            if (Test-File $dst) { continue }                 # appeared meanwhile: never replace
-            Say-More "[$n/$($Missing.Count)] $rel"
-            Copy-File $Source[$rel].FullName $dst $false
-            $copied++
-        } catch {
-            $msg = if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_.Exception.Message }
-            $failed.Add("${rel}: $msg")
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $next = 0
+    try {
+        foreach ($rel in $Missing) {
+            $n++
+            if ($sw.ElapsedMilliseconds -ge $next) { Write-LiveLine "$n of $($Missing.Count)  Copying" $sw.Elapsed; $next = $sw.ElapsedMilliseconds + 250 }
+            try {
+                $dst = $to.TrimEnd('\') + '\' + $rel
+                New-Folder (Get-ParentPath $dst)
+                if (Test-File $dst) { continue }                 # appeared meanwhile: never replace
+                $current = $rel
+                Copy-File $Source[$rel].FullName $dst $false
+                $copied.Add($rel)
+            } catch {
+                $msg = if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_.Exception.Message }
+                $failed.Add("${rel}: $msg")
+            }
+            $current = ''
         }
-    }
-    Say "  Completed: $copied copied into Folder $ToName$(if ($failed.Count) { ", $($failed.Count) failed" })" $(if ($failed.Count) { 'Yellow' } else { 'Green' })
-    Show-Errors $failed
+    } finally { Show-Done 'Copied:' $copied $current }
+    Say "  Completed: $($copied.Count) copied into Folder $ToName$(if ($failed.Count) { ", $($failed.Count) failed" })" $(if ($failed.Count) { 'Yellow' } else { 'Green' })
+    Show-Errors $failed -All
     return 'done'
 }
 
@@ -1123,9 +1147,9 @@ function Invoke-Update([bool]$AtoB, [bool]$BtoA, $c = $null) {
     if (-not $todo.Count) {
         Say "  Nothing to replace." 'Gray'
         $miss = $null
-        if ($AtoB -and -not $BtoA) { $miss = @{ To = 'B'; N = $c.MissingB.Count; Key = '2' } }
-        if ($BtoA -and -not $AtoB) { $miss = @{ To = 'A'; N = $c.MissingA.Count; Key = '3' } }
-        if ($miss -and $miss.N) { Say "  $($miss.N) file(s) are missing from $($miss.To); use $($miss.Key) - Add to copy them." 'Yellow' }
+        if ($AtoB -and -not $BtoA) { $miss = @{ To = 'B'; N = $c.MissingB.Count; Key = '2 (Add: A -> B)' } }
+        if ($BtoA -and -not $AtoB) { $miss = @{ To = 'A'; N = $c.MissingA.Count; Key = '3 (Add: B -> A)' } }
+        if ($miss -and $miss.N) { Say "  $($miss.N) file(s) are missing from $($miss.To); use $($miss.Key) to copy them." 'Yellow' }
         return $(if ($tied.Count) { 'done' } else { 'none' })
     }
     $title = 'OLDER COPIES TO REPLACE WITH THE NEWER VERSION'
@@ -1143,37 +1167,43 @@ function Invoke-Update([bool]$AtoB, [bool]$BtoA, $c = $null) {
     Add-Type -AssemblyName Microsoft.VisualBasic
     $script:HoldingN = 0
     $holdings = @{}
-    $done = 0; $n = 0
+    $n = 0; $current = ''
+    $done = New-Object System.Collections.Generic.List[string]
     $failed = New-Object System.Collections.Generic.List[string]
-    foreach ($d in $todo) {
-        $n++
-        try {
-            $src = $(if ($d.Newer -eq 'A') { $c.A.Map } else { $c.B.Map })[$d.Path].FullName
-            $dst = $(if ($d.Newer -eq 'A') { $c.B.Map } else { $c.A.Map })[$d.Path].FullName
-            $to  = if ($d.Newer -eq 'A') { 'B' } else { 'A' }
-            Say-More "[$n/$($todo.Count)] $($d.Path)  ($($d.Newer) -> $to)"
-            if ($bin[$to]) {
-                # Copy beside it first, so a failed copy leaves the older file where it was
-                $tmp = "$dst.~filesync"
-                Copy-File $src $tmp $true
-                $holding = $Settings."Folder$to".TrimEnd('\') + '\~filesync-bin'
-                $holdings[$holding] = $true
-                try { Remove-ToBin $dst $true $false $holding }
-                catch { $e = $_; try { Remove-File $tmp } catch {}; throw $e }
-                Move-File $tmp $dst
-            } else {
-                Copy-File $src $dst $true
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $next = 0
+    try {
+        foreach ($d in $todo) {
+            $n++
+            if ($sw.ElapsedMilliseconds -ge $next) { Write-LiveLine "$n of $($todo.Count)  Replacing" $sw.Elapsed; $next = $sw.ElapsedMilliseconds + 250 }
+            try {
+                $src = $(if ($d.Newer -eq 'A') { $c.A.Map } else { $c.B.Map })[$d.Path].FullName
+                $dst = $(if ($d.Newer -eq 'A') { $c.B.Map } else { $c.A.Map })[$d.Path].FullName
+                $to  = if ($d.Newer -eq 'A') { 'B' } else { 'A' }
+                $current = "$($d.Path)  ($($d.Newer) -> $to)"
+                if ($bin[$to]) {
+                    # Copy beside it first, so a failed copy leaves the older file where it was
+                    $tmp = "$dst.~filesync"
+                    Copy-File $src $tmp $true
+                    $holding = $Settings."Folder$to".TrimEnd('\') + '\~filesync-bin'
+                    $holdings[$holding] = $true
+                    try { Remove-ToBin $dst $true $false $holding }
+                    catch { $e = $_; try { Remove-File $tmp } catch {}; throw $e }
+                    Move-File $tmp $dst
+                } else {
+                    Copy-File $src $dst $true
+                }
+                $done.Add($current)
+            } catch {
+                $msg = if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_.Exception.Message }
+                $failed.Add("${current}: $msg")
             }
-            $done++
-        } catch {
-            $msg = if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_.Exception.Message }
-            $failed.Add("$($d.Path): $msg")
+            $current = ''
         }
-    }
+    } finally { Show-Done 'Replaced:' $done $current }
     foreach ($h in @($holdings.Keys)) { Clear-Holding $h }
-    Say "  Completed: $done updated$(if ($failed.Count) { ", $($failed.Count) failed" })" $(if ($failed.Count) { 'Yellow' } else { 'Green' })
+    Say "  Completed: $($done.Count) updated$(if ($failed.Count) { ", $($failed.Count) failed" })" $(if ($failed.Count) { 'Yellow' } else { 'Green' })
     if ($script:HoldingN) { Say "  $script:HoldingN older file(s) had paths too long for the Recycle Bin." 'Yellow'; Say-More "They went in through ~filesync-bin; restoring puts them back there." }
-    Show-Errors $failed
+    Show-Errors $failed -All
     return 'done'
 }
 
@@ -1261,7 +1291,8 @@ function Invoke-Duplicates([string]$Which) {
     if (-not (Confirm-Folders @($Which))) { return }
     $root = $Settings."Folder$Which"
     Say ""
-    Say "  Reading ${Which}: $root" 'Gray'
+    Say "  Reading $Which" 'Gray'
+    Say-More $root -Whole
     $m = Get-FileMap $root
     $errors = New-Object System.Collections.Generic.List[string]
     foreach ($e in $m.Errors) { $errors.Add($e) }
@@ -1324,20 +1355,26 @@ function Invoke-Duplicates([string]$Which) {
     Add-Type -AssemblyName Microsoft.VisualBasic
     $holding = if ($bin) { "$root\~filesync-bin" } else { $null }
     $script:HoldingN = 0
-    $done = 0; $n = 0
+    $n = 0; $current = ''
+    $done = New-Object System.Collections.Generic.List[string]
     $failed = New-Object System.Collections.Generic.List[string]
     $dirs = @{}
-    foreach ($d in $todo) {
-        $n++
-        try {
-            Say-More "[$n/$($todo.Count)] $($d.Rel)"
-            Remove-ToBin $d.File.FullName $bin $false $holding
-            $dirs[(Get-ParentPath $d.File.FullName)] = $true
-            $done++
-        } catch {
-            $failed.Add("$($d.Rel): $($_.Exception.Message)")
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $next = 0
+    try {
+        foreach ($d in $todo) {
+            $n++
+            if ($sw.ElapsedMilliseconds -ge $next) { Write-LiveLine "$n of $($todo.Count)  Deleting" $sw.Elapsed; $next = $sw.ElapsedMilliseconds + 250 }
+            try {
+                $current = $d.Rel
+                Remove-ToBin $d.File.FullName $bin $false $holding
+                $dirs[(Get-ParentPath $d.File.FullName)] = $true
+                $done.Add($d.Rel)
+            } catch {
+                $failed.Add("$($d.Rel): $($_.Exception.Message)")
+            }
+            $current = ''
         }
-    }
+    } finally { Show-Done 'Deleted:' $done $current }
     # Folders left empty by the deletes go too, walking up but never past the folder itself
     $removed = 0
     foreach ($dir in @($dirs.Keys | Sort-Object { $_.Length } -Descending)) {
@@ -1354,9 +1391,23 @@ function Invoke-Duplicates([string]$Which) {
     }
     Clear-Holding $holding
     $where = if ($bin) { 'sent to the Recycle Bin' } else { 'deleted' }
-    Say "  Completed: $done $where$(if ($removed) { ", $removed empty folder(s) removed" })$(if ($failed.Count) { ", $($failed.Count) failed" })" $(if ($failed.Count) { 'Yellow' } else { 'Green' })
+    Say "  Completed: $($done.Count) $where$(if ($removed) { ", $removed empty folder(s) removed" })$(if ($failed.Count) { ", $($failed.Count) failed" })" $(if ($failed.Count) { 'Yellow' } else { 'Green' })
     if ($script:HoldingN) { Say "  $script:HoldingN file(s) had paths too long for the Recycle Bin." 'Yellow'; Say-More "They went in through $holding; restoring puts them back there." }
-    Show-Errors $failed
+    Show-Errors $failed -All
+}
+
+# A job that stopped: what to do and the reason on screen, the technical part in a log. No folder or file name goes in
+# the log: folders are kept for the session only
+function Show-Failure([string]$Job, $err) {
+    $detail = @("$($err.Exception.GetType().FullName)  (line $($err.InvocationInfo.ScriptLineNumber))") + @("$($err.ScriptStackTrace)" -split '\r?\n')
+    $log = Join-Path $ToolDir 'error.log'
+    Say "  $Job stopped. Try again." 'Red'
+    Say-More $err.Exception.Message
+    try {
+        New-Item -ItemType Directory -Path $ToolDir -Force | Out-Null
+        Add-Content -LiteralPath $log -Value (@("==== $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  $Job, version $Version") + $detail)
+        Say-More "Details: $log" -Whole
+    } catch { foreach ($line in $detail) { Say-More $line } }
 }
 
 function Show-Duplicates {
@@ -1571,9 +1622,7 @@ try {
                 '8' { $nav = @(Show-Duplicates) }
             }
         } catch {
-            Say "  $($_.Exception.Message)  (line $($_.InvocationInfo.ScriptLineNumber))" 'Red'
-            Say-More $_.Exception.GetType().FullName
-            Say-More $_.ScriptStackTrace
+            Show-Failure $labels[$choice] $_
         }
         if ($nav -contains 'quit') { break }
         $last = $choice
