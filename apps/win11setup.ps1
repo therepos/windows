@@ -536,7 +536,7 @@ function Invoke-Step([string]$Label, [string]$FilePath, [string[]]$ArgumentList,
         Write-StepResult $ok $Label $sw.Elapsed
         if (-not $ok) {
             $lines | Select-Object -Last 8 | ForEach-Object { Say-More "$_" }
-            Say "  Full log: $LogPath" 'Gray'
+            Say-More "Full log: $LogPath" -Whole
         }
     }
     return $ok

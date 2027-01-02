@@ -814,7 +814,7 @@ function Invoke-Step([string]$Label, [string]$FilePath, [string[]]$ArgumentList,
         Write-StepResult $ok $Label $sw.Elapsed
         if (-not $ok) {
             $lines | Select-Object -Last 8 | ForEach-Object { Say-More "$_" }
-            Say "  Full log: $LogPath" 'Gray'
+            Say-More "Full log: $LogPath" -Whole
         }
     }
     return $ok
@@ -1131,12 +1131,31 @@ function Find-Agents($inv) {
 # =============================================================================
 $script:AgentOut   = New-Object System.Collections.Generic.List[string]
 $script:AgentFlags = New-Object System.Collections.Generic.List[string]
+$script:AgentFlagLists = @{}
 $script:AgentOutDir = ''
-function Reset-AgentReport { $script:AgentOut.Clear(); $script:AgentFlags.Clear() }
+function Reset-AgentReport { $script:AgentOut.Clear(); $script:AgentFlags.Clear(); $script:AgentFlagLists.Clear() }
 function Add-AgentLine([string]$Text = '') { $script:AgentOut.Add($Text) }
 function Add-AgentSection([string]$Title) { Add-AgentLine ''; Add-AgentLine "========== $Title ==========" }
 function Add-AgentSub([string]$Title) { Add-AgentLine ''; Add-AgentLine "---- $Title ----" }
-function Add-AgentFlag([string]$Text) { if (-not $script:AgentFlags.Contains($Text)) { $script:AgentFlags.Add($Text) } }
+# -Items: names after the text, on one line in the report and one to a line on screen (Show-AgentFlags)
+function Add-AgentFlag([string]$Text, [string[]]$Items) {
+    $flag = if ($Items) { "$Text $($Items -join ', ')." } else { $Text }
+    if ($script:AgentFlags.Contains($flag)) { return }
+    $script:AgentFlags.Add($flag)
+    if ($Items) { $script:AgentFlagLists[$flag] = @{ Head = $Text; Items = $Items } }
+}
+function Show-AgentFlags {
+    foreach ($flag in $script:AgentFlags) {
+        $list = $script:AgentFlagLists[$flag]
+        if (-not $list) { Say "  $flag" 'Yellow' }
+        elseif ($list.Head.Length -le 30) { Say-List $list.Head $list.Items 'Yellow' }
+        else {
+            # A heading too long to share a line with: its list stands 2 in under it
+            Say "  $($list.Head)" 'Yellow'
+            foreach ($i in $list.Items) { Say-More "  $i" }
+        }
+    }
+}
 # Runs one report section; a failure is noted in the report and does not stop the rest
 function Invoke-AgentSection([string]$Name, [scriptblock]$Body) {
     $ok = $true
@@ -1188,7 +1207,11 @@ function Save-AgentReport([string]$Kind, [string]$NoIssues) {
             if (-not $dir -or -not (Test-Path -LiteralPath $dir -ErrorAction SilentlyContinue)) { continue }
             $file = Get-FreeFile (Join-Path $dir $name)
             [IO.File]::WriteAllText($file, ($script:AgentOut -join "`r`n") + "`r`n")
-            if ($script:AgentOutDir -and $dir -ne $script:AgentOutDir) { Say "  Could not save in $($script:AgentOutDir); saved in $dir instead." 'Yellow' }
+            if ($script:AgentOutDir -and $dir -ne $script:AgentOutDir) {
+                Say '  Could not save in the chosen folder. Saved in another one instead.' 'Yellow'
+                Say-More "Chosen:   $($script:AgentOutDir)" -Whole
+                Say-More "Saved in: $dir" -Whole
+            }
             return $file
         } catch {}
     }
@@ -1211,9 +1234,9 @@ function Add-AgentDetails($found) {
 function Add-ContentFlags($found) {
     $readers = @($found | Where-Object { $_.Running -and $Categories[$_.Agent.Cat].Content } |
         ForEach-Object { '{0} ({1})' -f $_.Agent.Label, $Categories[$_.Agent.Cat].Content })
-    if ($readers.Count) { Add-AgentFlag ("Can typically read content: {0}." -f ($readers -join ', ')) }
+    if ($readers.Count) { Add-AgentFlag 'Can typically read content:' $readers }
     $edr = @($found | Where-Object { $_.Running -and $_.Agent.Cat -eq 'EDR' } | ForEach-Object { $_.Agent.Label })
-    if ($edr.Count) { Add-AgentFlag ("Records program, file-name and connection activity: {0}." -f ($edr -join ', ')) }
+    if ($edr.Count) { Add-AgentFlag 'Records program, file-name and connection activity:' $edr }
 }
 # <<< agents
 
@@ -1697,9 +1720,9 @@ function Invoke-FullTest($set) {
             Write-Host ''
         }
         if (-not ($agentLabels.Count + $others.Count)) { Say '  No known agent has a running process and no other process reacted.' 'Green' }
-        if ($noProc.Count) { Say-More ("Not measurable (no process): {0}" -f ($noProc -join ', ')) }
+        if ($noProc.Count) { Say-List 'Not measurable (no process):' $noProc }
         Say ''
-        foreach ($fl in $script:AgentFlags) { Say "  $fl" 'Yellow' }
+        Show-AgentFlags
         Say '  Reacted = extra work during the transfer, not proof of what was read.' 'Gray'
     } catch {
         Say "  The test stopped: $(Get-ErrorText $_)" 'Red'

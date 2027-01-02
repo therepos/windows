@@ -13,7 +13,7 @@
 #   Closing the lid or choosing Sleep still puts the PC to sleep
 # =============================================================================
 
-$Version   = '2027.01.02.4'
+$Version   = '2027.01.02.5'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/awake.ps1'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'awake'
 $TrayFile  = Join-Path $ToolDir 'tray.ps1'
@@ -488,7 +488,7 @@ function Invoke-Step([string]$Label, [string]$FilePath, [string[]]$ArgumentList,
         Write-StepResult $ok $Label $sw.Elapsed
         if (-not $ok) {
             $lines | Select-Object -Last 8 | ForEach-Object { Say-More "$_" }
-            Say "  Full log: $LogPath" 'Gray'
+            Say-More "Full log: $LogPath" -Whole
         }
     }
     return $ok

@@ -552,7 +552,7 @@ function Invoke-Step([string]$Label, [string]$FilePath, [string[]]$ArgumentList,
         Write-StepResult $ok $Label $sw.Elapsed
         if (-not $ok) {
             $lines | Select-Object -Last 8 | ForEach-Object { Say-More "$_" }
-            Say "  Full log: $LogPath" 'Gray'
+            Say-More "Full log: $LogPath" -Whole
         }
     }
     return $ok
@@ -589,7 +589,8 @@ function Select-OutputFolder {
         if (Test-Path -LiteralPath $path -PathType Container) {
             return (Resolve-Path -LiteralPath $path).ProviderPath
         }
-        Say "  Cannot use '$path'. Try another folder." 'Yellow'
+        Say '  Cannot use this folder. Try another folder.' 'Yellow'
+        Say-More $path -Whole
     }
 }
 
@@ -758,7 +759,8 @@ function Write-Report([string]$Path, [string]$Title, [string]$Subject, [string]$
     Save-Report
     if (-not $Quiet) {
         Say ""
-        Say "  Writing $($Title.ToLower()) report to: $Path" 'Gray'
+        Say "  Writing $($Title.ToLower()) report to:" 'Gray'
+        Say-More $Path -Whole
         Say "  $Hint" 'Gray'
     }
     for ($i = 0; $i -lt $Sections.Count; $i += 2) {
@@ -776,7 +778,8 @@ function Write-Report([string]$Path, [string]$Title, [string]$Subject, [string]$
     $script:Out.Add('==================== END OF REPORT ====================')
     Save-Report
     if ($Quiet) { return }
-    Say "  Report complete: $Path" 'Green'
+    Say '  Report complete:' 'Green'
+    Say-More $Path -Whole
     if ($at -ge 0) {
         if ($flags.Count) { Say "  $($flags.Count) issue(s) flagged - listed at the top of the report" 'Yellow' }
         else { Say "  No issues flagged" 'Green' }
@@ -808,14 +811,15 @@ function Show-ReportResult([string]$Path, [hashtable]$Advice, [string]$One, [str
             $a = $Advice[$k]
             Write-Host ''
             Say-More ('{0}. {1}' -f $n, $a.Say)
-            if ($groups[$k].Count) { Say-More "   $($groups[$k] -join ', ')" }
+            foreach ($d in $groups[$k]) { Say-More "   $d" }
             Say-More "   Fix: $($a.Do)"
         }
     }
     Write-Host ''
     if ($notes) { Say "  $notes smaller note$(if ($notes -ne 1) { 's' }) in the report." 'Gray' }
     if ($script:ReportSkipped.Count) { Say "  $($script:ReportSkipped.Count) check$(if ($script:ReportSkipped.Count -ne 1) { 's' }) did not finish (named in the report)." 'Yellow' }
-    Say "  Report: $Path" 'Green'
+    Say '  Report saved:' 'Green'
+    Say-More $Path -Whole
 }
 
 # First section of every Windows report
