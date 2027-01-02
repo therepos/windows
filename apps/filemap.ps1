@@ -1069,7 +1069,10 @@ function Import-Plan([string]$path) {
 $ArrangeProblems = 'Missing', 'Bad path', 'Clash', 'Different file there'
 function Test-Plan($rows, [string]$src, [string]$dst) {
     $seenTo = @{}
+    $n = 0
     foreach ($r in $rows) {
+        $n++
+        if ($Clock.ElapsedMilliseconds -ge 250) { Write-LiveLine ('{0:N0} of {1:N0}  Checking the plan, nothing is copied yet' -f $n, $rows.Count); $Clock.Restart() }
         if (-not $r.To)   { $r.Status = 'Not placed'; $r.Note = 'No destination in the plan'; continue }
         if (-not (Test-RelPath $r.From) -or -not (Test-RelPath $r.To)) {
             $r.Status = 'Bad path'; $r.Note = 'Paths must stay inside the folders and use valid names'; continue
@@ -1163,10 +1166,9 @@ function Start-Arrange {
     for ($n = 2; Test-PathQuiet $log; $n++) { $log = Join-Path $OutDir "$OutName ($n).csv" }
 
     Say ""
-    Say "  Checking the plan. Nothing is copied yet." 'Gray'
+    Write-LiveLine 'Checking the plan, nothing is copied yet'
     Test-Plan $rows $src $dst
     Save-PlanLog $rows $log
-    Say ""
     Show-PlanCounts $rows
     $bad   = @($rows | Where-Object { $ArrangeProblems -contains $_.Status }).Count
     $ready = @($rows | Where-Object { $_.Status -eq 'Ready' }).Count
@@ -1483,9 +1485,9 @@ $Links       = New-Object System.Collections.Generic.List[string]
 $Clock       = [Diagnostics.Stopwatch]::StartNew()
 
 Say ""
-Say '  Reading the folder' 'Gray'
-Say-More $DisplayRoot -Whole
+Say-More "Folder: $DisplayRoot" -Whole
 Say-More "Large or network folders can take a while."
+Write-LiveLine 'Reading'
 switch ($choice) {
     '1' { New-FileList }
     '2' { New-FileIndex }

@@ -8,7 +8,7 @@
 #   Log: %LOCALAPPDATA%\win11setup\win11setup.log. apps/win11setup.json: an optional WinUtil preset, separate from this script
 # =============================================================================
 
-$Version   = '2027.01.02.6'
+$Version   = '2027.01.03.1'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/win11setup.ps1'
 $LogFile   = Join-Path (Join-Path $env:LOCALAPPDATA 'win11setup') 'win11setup.log'
 
@@ -744,8 +744,11 @@ if (Get-Command winget.exe -ErrorAction SilentlyContinue) {
         $wArgs = @('install', '--id', $app.Id, '-e', '--silent', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
         if ($app.Source -eq 'msstore') { $wArgs += @('-s', 'msstore') }
         # winget install fails on an app that is already there and up to date
+        Write-LiveLine (Get-StepText "Checking $name")
         & winget.exe list --id $app.Id -e --accept-source-agreements --disable-interactivity *> $null
-        if ($LASTEXITCODE -eq 0) {
+        $there = $LASTEXITCODE -eq 0
+        Clear-LiveLine
+        if ($there) {
             Write-StepResult $true "$name already installed" ([TimeSpan]::Zero)
             continue
         }

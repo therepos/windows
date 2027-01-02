@@ -797,6 +797,7 @@ function Read-DroppedPaths([string]$What, [switch]$AllowEmpty) {
 
 # Every file under the dropped items, with the name the receiver saves it as ('/' between folders)
 function Get-SendItems([string[]]$Paths) {
+    Write-LiveLine 'Reading the files'
     $items = New-Object System.Collections.ArrayList
     foreach ($p in $Paths) {
         $base = $p.TrimEnd('\', '/')
@@ -812,6 +813,7 @@ function Get-SendItems([string[]]$Paths) {
             if ($f) { [void]$items.Add([pscustomobject]@{ Full = $f.FullName; Rel = $name; Size = [long]$f.Length }) }
         }
     }
+    Clear-LiveLine
     return , $items.ToArray()
 }
 
@@ -1276,6 +1278,7 @@ function Invoke-Send {
     $client = $null
     $ch = $null
     try {
+        Write-LiveLine "Connecting to $($to.Name)" $sw.Elapsed
         $client = Connect-Host $to.Address
         $ch = Open-Channel $client.GetStream() $code $true
         Write-Control $ch @{ t = 'hello'; mode = 'push'; name = [Environment]::MachineName; count = $items.Count; total = $total }
@@ -1316,6 +1319,7 @@ function Invoke-Fetch {
     $client = $null
     $ch = $null
     try {
+        Write-LiveLine "Connecting to $($from.Name)" $sw.Elapsed
         $client = Connect-Host $from.Address
         $ch = Open-Channel $client.GetStream() $code $true
         Write-Control $ch @{ t = 'hello'; mode = 'pull'; name = [Environment]::MachineName }
@@ -1449,12 +1453,12 @@ function Invoke-Receive {
         Say ("  Sharing   {0} file{1}, {2} for Fetch" -f @($shareItems).Count, $(if (@($shareItems).Count -ne 1) { 's' }), (Format-Size $st)) 'Gray'
     }
     Say ""
-    Say "  Waiting. Any key stops." 'Gray'
-    Say ""
     try { while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) } } catch {}
     $seen = $false
+    $open = [Diagnostics.Stopwatch]::StartNew(); $next = 0
     try {
         while ($true) {
+            if ($open.ElapsedMilliseconds -ge $next) { Write-LiveLine 'Waiting, any key stops' $open.Elapsed; $next = $open.ElapsedMilliseconds + 250 }
             $key = $false
             try { $key = [Console]::KeyAvailable } catch {}
             if ($key) { [void][Console]::ReadKey($true); break }
@@ -1496,6 +1500,7 @@ function Invoke-Receive {
             try { while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) } } catch {}
         }
     } finally {
+        Clear-LiveLine
         $listener.Stop()
         if ($udp) { $udp.Close() }
     }

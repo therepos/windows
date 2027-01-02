@@ -18,6 +18,7 @@ $tree = [Management.Automation.Language.Parser]::ParseFile('%s', [ref]$null, [re
 foreach ($f in $tree.EndBlock.Statements) { if ($f -is [Management.Automation.Language.FunctionDefinitionAst]) { . ([scriptblock]::Create("$f")) } }
 $script:LiveFrame = 0
 function Start-Sleep { }
+function Get-ConsoleWidth { 79 }
 """
 COLOURS = "function Write-Host($Text, $ForegroundColor, $BackgroundColor, [switch]$NoNewline) { [Console]::Write($(if (\"$Text\".Trim()) { \"<$ForegroundColor>\" }) + $Text + $(if (-not $NoNewline) { \"`n\" })) }\n"
 
@@ -64,6 +65,43 @@ function Read-Ask { "$Tmp/to" } function Read-Confirm { throw 'needs Enter' }
         self.shows("? [y/N]ynn", out)
         self.assertTrue((self.tmp / "to/new/b.txt").exists())
         self.assertEqual([f.name for f in (self.tmp / "down").iterdir()], ["Arrange Files PC1 20270103-0900.csv"])
+
+    def test_arrange_checks_the_plan_in_the_live_line(self):
+        out = self.run_code("filemap", self.ARRANGE + "function Read-Key { 'n' }\nfunction Test-Plan { Write-Host '(checks)' }\nStart-Arrange")
+        self.shows("] Checking the plan, nothing is copied yet (checks)", out)
+
+    def test_7zip_progress_in_the_live_line(self):
+        fake = self.tmp / "7z"
+        fake.write_text("#!/bin/bash\nprintf '  0%%\\b\\b\\b\\b    \\b\\b\\b\\b 45%% 12 + my docs/a b.docx\\r'; sleep 0.6; echo \"$*\" > \"$0.args\"; echo 'ERROR: disk full' >&2; exit 2\n")
+        fake.chmod(0o755)
+        out = self.run_code("zipper", "$SevenZip = \"$Tmp/7z\"; $ToolDir = $Tmp; $SevenZipLog = \"$Tmp/log\"\n$r = Invoke-SevenZip 'Zipping' @('a', '-t7z', 'x y')\nSay-More \"$($r.Code) $($r.Error)\"")
+        self.shows("] Zipping 0:00", out)
+        self.shows("] Zipping 45% my docs/a b.docx 0:00", out)
+        self.shows("2 ERROR: disk full", out)
+        self.assertEqual((self.tmp / "7z.args").read_text(), "a -bso0 -bsp1 -t7z x y\n")
+
+    def test_filesync_reads_in_the_live_line(self):
+        (self.tmp / "a").mkdir()
+        (self.tmp / "b").mkdir()
+        (self.tmp / "a/new.txt").write_text("a")
+        out = self.run_code("filesync", "$Settings = @{ FolderA = \"$Tmp/a\"; FolderB = \"$Tmp/b\" }\n$c = Get-Comparison\nSay-More \"$($c.A.Map.Count) $($c.MissingB)\"")
+        self.shows(f"A: {self.tmp}/a B: {self.tmp}/b", out)
+        self.shows("] Reading A 0:00", out)
+        self.shows("] Reading B 0:00", out)
+        self.shows("1 /new.txt", out)
+        self.assertNotIn("INFO", out)
+
+    def test_app_update_waits_in_the_live_line(self):
+        out = self.run_code("appupdate", """
+function Test-Running { $script:asked++; $script:asked -lt 3 }
+function Get-CimInstance { } function Get-WindowState { 'hidden' } function Get-Process { } New-Alias taskkill.exe Get-Process
+$script:Progress = @{ Index = 1; Total = 2 }; $ToolDir = $Tmp; $LogFile = "$Tmp/log"
+$open = Close-AppProcesses @([pscustomobject]@{ Id = 5; ProcessName = 'chrome' })
+Say-More "$($open.Count)"
+""")
+        self.shows("Closing chrome (PID 5) [", out)
+        self.shows("] 1 of 2 Waiting for the apps to close 0:00", out)
+        self.assertNotIn("Force", out)
 
 
 if __name__ == "__main__":

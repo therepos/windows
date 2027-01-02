@@ -690,12 +690,19 @@ function Show-Settings {
 #  SCAN
 # =====================================================================
 
-# Every file under $Root keyed by relative path (case-insensitive); unreadable items go to Errors
-function Get-FileMap([string]$Root) {
+# Every file under $Root keyed by relative path (case-insensitive); unreadable items go to Errors. $Name: A or B, for the live line
+function Get-FileMap([string]$Root, [string]$Name) {
     $map    = [System.Collections.Generic.Dictionary[string,object]]::new([StringComparer]::OrdinalIgnoreCase)
     $errors = New-Object System.Collections.Generic.List[string]
     $scanErrors = @()
-    $items = @(Get-ChildItem -LiteralPath $Root -File -Recurse -Force -ErrorAction SilentlyContinue -ErrorVariable scanErrors)
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $next = 250; $n = 0
+    Write-LiveLine "Reading $Name" $sw.Elapsed
+    $items = @(Get-ChildItem -LiteralPath $Root -File -Recurse -Force -ErrorAction SilentlyContinue -ErrorVariable scanErrors | ForEach-Object {
+        $n++
+        if ($sw.ElapsedMilliseconds -ge $next) { Write-LiveLine ('Reading {0}  {1:N0} files' -f $Name, $n) $sw.Elapsed; $next = $sw.ElapsedMilliseconds + 250 }
+        $_
+    })
+    Clear-LiveLine
     foreach ($f in $items) {
         $rel = $f.FullName.Substring($Root.Length).TrimStart('\')
         if (-not $map.ContainsKey($rel)) { $map.Add($rel, $f.PSObject.BaseObject) }
@@ -854,12 +861,10 @@ function Get-ByKey($keys) {
 
 function Get-Comparison {
     Say ""
-    Say '  Reading A' 'Gray'
-    Say-More $Settings.FolderA -Whole
-    $a = Get-FileMap $Settings.FolderA
-    Say '  Reading B' 'Gray'
-    Say-More $Settings.FolderB -Whole
-    $b = Get-FileMap $Settings.FolderB
+    Say-More "A: $($Settings.FolderA)" -Whole
+    Say-More "B: $($Settings.FolderB)" -Whole
+    $a = Get-FileMap $Settings.FolderA 'A'
+    $b = Get-FileMap $Settings.FolderB 'B'
     $errors = New-Object System.Collections.Generic.List[string]
     foreach ($e in $a.Errors) { $errors.Add($e) }
     foreach ($e in $b.Errors) { $errors.Add($e) }
@@ -1291,9 +1296,8 @@ function Invoke-Duplicates([string]$Which) {
     if (-not (Confirm-Folders @($Which))) { return }
     $root = $Settings."Folder$Which"
     Say ""
-    Say "  Reading $Which" 'Gray'
-    Say-More $root -Whole
-    $m = Get-FileMap $root
+    Say-More "${Which}: $root" -Whole
+    $m = Get-FileMap $root $Which
     $errors = New-Object System.Collections.Generic.List[string]
     foreach ($e in $m.Errors) { $errors.Add($e) }
 

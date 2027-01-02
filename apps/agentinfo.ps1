@@ -1159,6 +1159,7 @@ function Show-AgentFlags {
 # Runs one report section; a failure is noted in the report and does not stop the rest
 function Invoke-AgentSection([string]$Name, [scriptblock]$Body) {
     $ok = $true
+    Write-LiveLine $Name
     try { & $Body } catch { $ok = $false; Add-AgentLine "(section failed: $(Get-ErrorText $_))" }
     Say "  $Name" $(if ($ok) { 'Green' } else { 'Yellow' })
 }
@@ -1578,6 +1579,7 @@ function Invoke-FullTest($set) {
     $testDir = Join-Path ([IO.Path]::GetTempPath()) ('agentinfo-' + [IO.Path]::GetRandomFileName())
     $complete = $false
     $inv = $null
+    Write-LiveLine 'Reading processes, services and drivers'
     try { $inv = Get-Inventory } catch {
         Say "  Could not read the process list: $(Get-ErrorText $_)" 'Red'
         return

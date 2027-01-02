@@ -196,7 +196,7 @@ colours and spacing. A rule that differs here says why; anything else that diffe
   same column (`win11setup`). Only a list that is the screen's content, under a heading too long to share a line with (filesync's files), stands 2 in under it.
 - While something runs there is one live line, `[ /  ] 3 of 7  Label  0:15`: the turning `/` sits where the tag comes, no drawn
   bar. It is replaced by `[ OK ] Label  0:15` or `[FAIL]`. Only `Write-LiveLine` draws it, and the next message clears it. A
-  wait is never a message ending in dots (lint checks); before a program that shows lines of its own, say what follows without dots.
+  wait shows this line only, never a message too (`Reading A`, `Searching...`; lint checks); a program's own progress goes into it (zipper).
 - On-screen text has no "you", "your", "yours" or "yourself" (lint checks), menus, questions, reports and the
   `# Purpose:` line (shown by `shortcuts.ps1`) included: name the thing instead (`Zip password needed once`, not
   `Your zip password is needed once`). Comments and docs are not covered. A word the script matches, or text quoted from

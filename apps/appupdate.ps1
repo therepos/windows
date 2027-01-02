@@ -514,6 +514,7 @@ if (-not $IsAdmin -and -not $RunMode) { Start-Elevated $ScriptUrl; return }
 #  WINGET
 # =====================================================================
 function Initialize-WinGet {
+    Write-LiveLine 'Checking winget'
     if (-not (Get-Module -ListAvailable -Name Microsoft.WinGet.Client)) {
         Log 'Installing the Microsoft.WinGet.Client module' -FileOnly
         Write-LiveLine 'Installing the winget module'
@@ -521,7 +522,7 @@ function Initialize-WinGet {
             Where-Object { $_.Version -ge [version]'2.8.5.201' }
         if (-not $nuget) { Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Scope AllUsers -Force | Out-Null }
         Install-Module -Name Microsoft.WinGet.Client -Repository PSGallery -Scope AllUsers -Force
-        Clear-LiveLine
+        Write-LiveLine 'Checking winget'
     }
     Import-Module Microsoft.WinGet.Client -ErrorAction Stop
     $ok = $false
@@ -530,15 +531,16 @@ function Initialize-WinGet {
         Log 'winget is missing or broken, repairing it' -FileOnly
         Write-LiveLine 'Repairing winget'
         Repair-WinGetPackageManager -Latest -Force -AllUsers | Out-Null
-        Clear-LiveLine
+        Write-LiveLine 'Checking winget'
     }
     try { & winget.exe source update --disable-interactivity *> $null } catch {}
+    Clear-LiveLine
 }
 
 # The task can start right after the PC wakes, before Wi-Fi is back: wait up to 10 min (live line in a window)
 function Wait-Network {
     try { $null = [Net.Dns]::GetHostEntry('cdn.winget.microsoft.com'); return $true } catch {}
-    Log 'No internet yet, waiting up to 10 min' 'Gray'
+    Log 'No internet yet, waiting up to 10 min' -FileOnly
     $netWait = @{ Until = (Get-Date).AddMinutes(10); Next = (Get-Date).AddSeconds(10); Ok = $false }
     $script:Progress = $null
     Wait-WithSpinner ({
@@ -547,7 +549,7 @@ function Wait-Network {
             try { $null = [Net.Dns]::GetHostEntry('cdn.winget.microsoft.com'); $netWait.Ok = $true } catch {}
         }
         $netWait.Ok -or (Get-Date) -ge $netWait.Until
-    }.GetNewClosure()) 'Waiting for the internet'
+    }.GetNewClosure()) 'No internet yet, waiting up to 10 min'
     $netWait.Ok
 }
 
@@ -688,7 +690,7 @@ function Close-AppProcesses($procs) {
         & taskkill.exe /PID $p.Id *> $null
     }
     $deadline = (Get-Date).AddSeconds(20)
-    while ((Get-Date) -lt $deadline -and @($procs | Where-Object { Test-Running $_ }).Count) { Start-Sleep -Milliseconds 500 }
+    Wait-WithSpinner { (Get-Date) -ge $deadline -or -not @($procs | Where-Object { Test-Running $_ }).Count } 'Waiting for the apps to close'
     foreach ($p in $procs) {
         if (Test-Running $p) {
             Log "Force-closing $($p.ProcessName) (PID $($p.Id))" 'Yellow'
@@ -779,6 +781,7 @@ function Get-WindowState($p) {
 # minimize button, so apps set to 'minimize to tray' go back to the tray
 function Restore-WindowState([string]$path) {
     for ($i = 0; $i -lt 30; $i++) {
+        Write-LiveLine (Get-StepText 'Waiting for its window')
         Start-Sleep -Milliseconds 500
         $w = Get-Process -ErrorAction SilentlyContinue | Where-Object {
             $pp = $null; try { $pp = $_.Path } catch {}
@@ -799,7 +802,7 @@ function Open-Apps($items) {
         if (-not (Test-Path -LiteralPath $it.Path)) { continue }
         Log "Reopening $(Split-Path -Path $it.Path -Leaf)$(if ($it.State -ne 'normal') { " ($($it.State))" })" -More
         Start-Process -FilePath (Join-Path $env:windir 'explorer.exe') -ArgumentList "`"$($it.Path)`""
-        if ($it.State -ne 'normal') { Restore-WindowState $it.Path }
+        if ($it.State -ne 'normal') { Restore-WindowState $it.Path; Clear-LiveLine }
     }
 }
 
@@ -948,6 +951,7 @@ function Update-OnePackage($pkg, $protect, $dirs, [bool]$CanCloseWindows) {
                 if ($null -ne $code) { $detail = 'winget exit code 0x{0:X8}' -f $code }
             }
 
+            Write-LiveLine (Get-StepText "$($pkg.Name)")
             if ($status -eq 'Ok') {
                 $now = Get-WinGetPackage -Id $pkg.Id -MatchOption Equals -ErrorAction SilentlyContinue | Select-Object -First 1
                 if ($now -and $now.IsUpdateAvailable -and "$($now.InstalledVersion)" -eq "$($pkg.InstalledVersion)") {
@@ -979,7 +983,7 @@ function Update-OnePackage($pkg, $protect, $dirs, [bool]$CanCloseWindows) {
             }
             Log "Attempt $try failed: $status, $detail" 'Yellow'
             # Often another installer (Windows Update, msiexec) was busy: wait before retrying
-            if ($try -lt 3) { Start-Sleep -Seconds 60 }
+            if ($try -lt 3) { $until = (Get-Date).AddSeconds(60); Wait-WithSpinner { (Get-Date) -ge $until } 'Waiting to try again' }
         }
         Log 'Not updated after 3 attempts' 'Red'
         return 'failed'
@@ -1025,12 +1029,14 @@ function Invoke-Update {
         if (-not (Wait-Network)) { Log 'No internet. Nothing updated.' 'Red'; Save-Last 'no internet'; return }
         Initialize-WinGet
         $script:RebootNeeded = $false
+        Write-LiveLine 'Looking for updates'
         $pins    = Get-PinLines
         $protect = Get-ProtectedPids
         $pkgs = @(Get-WinGetPackage -ErrorAction Stop | Where-Object {
             $_.IsUpdateAvailable -and $_.Source -eq 'winget' -and $_.Id -ne 'Microsoft.AppInstaller' })
         $dirsOf = @{}
         foreach ($p in $pkgs) { $dirsOf[$p.Id] = Get-AppDirs $p }
+        Clear-LiveLine
         # Apps open in a window: Update now lists them and asks once; the weekly task skips them
         $closeOk = @{}
         if (-not $RunMode) {
@@ -1100,7 +1106,6 @@ function Enable-WeeklyTask {
         throw 'the download failed. Check the connection and try again.'
     }
     Unblock-File -LiteralPath $LocalCopy -ErrorAction SilentlyContinue
-    Say '  Checking winget' 'Gray'
     Initialize-WinGet
     $user      = [Security.Principal.WindowsIdentity]::GetCurrent().Name
     $action    = New-ScheduledTaskAction -Execute 'powershell.exe' `

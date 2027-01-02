@@ -156,18 +156,43 @@ function ConvertTo-Arg([string]$s) {
     return '"' + $s + '"'
 }
 
-# Run 7-Zip with its progress shown live; return exit code, the most useful error line and the log
+# 7-Zip redraws one line, such as ' 45% 12 + a.docx': its last whole one stands beside the label, as '45%  a.docx'
+function Show-SevenZipProgress([string]$Label, $Reader, $Watch) {
+    $buf = New-Object char[] 4096
+    $rest = ''; $at = ''; $next = 250
+    $read = $Reader.ReadAsync($buf, 0, $buf.Length)
+    try {
+        while ($true) {
+            if ($read.Wait(250)) {
+                if (-not $read.Result) { break }
+                $parts = @(($rest + [string]::new($buf, 0, $read.Result)) -split '[\b\r\n]+')
+                $rest = $parts[-1]
+                foreach ($part in ($parts | Select-Object -SkipLast 1)) {
+                    if ($part -match '^ *(\d+%)(?: +\d+)?(?: +[^ \d] +(.+?))? *$') { $at = "  $($Matches[1])$(if ($Matches[2]) { "  $($Matches[2])" })" }
+                }
+                $read = $Reader.ReadAsync($buf, 0, $buf.Length)
+            }
+            if ($Watch.ElapsedMilliseconds -ge $next) { Write-LiveLine "$Label$at" $Watch.Elapsed; $next = $Watch.ElapsedMilliseconds + 250 }
+        }
+    } finally { Clear-LiveLine }
+}
+
+# Run 7-Zip, its progress in the live line; return exit code, the most useful error line and the log
 # Exit 1 is a warning (some files skipped or in use), 2 and up a failure
 $SevenZipLog = Join-Path $ToolDir '7zip.log'
-function Invoke-SevenZip([string[]]$Arguments) {
+function Invoke-SevenZip([string]$Label, [string[]]$Arguments) {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName  = $SevenZip
     $all = @($Arguments[0], '-bso0', '-bsp1') + @($Arguments | Select-Object -Skip 1)
     $psi.Arguments = ($all | ForEach-Object { ConvertTo-Arg $_ }) -join ' '
     $psi.UseShellExecute       = $false
-    $psi.RedirectStandardError = $true
+    $psi.RedirectStandardError  = $true
+    $psi.RedirectStandardOutput = $true
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    Write-LiveLine $Label $sw.Elapsed
     $p = [Diagnostics.Process]::Start($psi)
     $errTask = $p.StandardError.ReadToEndAsync()
+    Show-SevenZipProgress $Label $p.StandardOutput $sw
     $p.WaitForExit()
     $lines = @($errTask.Result -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
     $err = ($lines | Where-Object { $_ -match 'password' } | Select-Object -First 1)
@@ -850,6 +875,7 @@ function Invoke-Zip {
     $SplitMB  = $Settings.SplitMB
 
     $total = 0
+    Write-LiveLine 'Reading the files'
     foreach ($t in $targets) {
         if (Test-Path -LiteralPath $t -PathType Container) {
             $total += (Get-ChildItem -LiteralPath $t -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
@@ -873,8 +899,7 @@ function Invoke-Zip {
     Say ""
     Say "  $($targets.Count) item(s), $(Format-Size $total) before compression." 'Gray'
     if ($split) { Say "  Over $SplitMB MB - will split into $SplitMB MB parts." 'Gray' }
-    Say "  Zipping" 'Gray'
-    $r = Invoke-SevenZip $args7z
+    $r = Invoke-SevenZip 'Zipping' $args7z
     if ($r.Code -ge 2) {
         Get-ChildItem -LiteralPath $outDir -Filter "$(Split-Path $base -Leaf).7z*" | Remove-Item -Force -ErrorAction SilentlyContinue
         Say "  Not zipped: $($r.Error)" 'Red'
@@ -953,8 +978,7 @@ function Invoke-Unzip {
         New-Item -ItemType Directory -Path $dest -Force | Out-Null
 
         for ($attempt = 1; $attempt -le 4; $attempt++) {
-            Say "  Extracting $stem" 'Gray'
-            $r = Invoke-SevenZip @('x', "-p$password", '-y', "-o$dest", $arc)
+            $r = Invoke-SevenZip "Extracting $stem" @('x', "-p$password", '-y', "-o$dest", $arc)
             if ($r.Code -eq 0) { $ok++; Say "  $stem extracted to:" 'Green'; Say-More $dest -Whole; break }
             if ($r.Code -eq 1) {
                 $ok++

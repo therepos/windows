@@ -7,7 +7,7 @@
 # =============================================================================
 
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/cpreset.ps1'
-$Version   = '2027.01.02.5'
+$Version   = '2027.01.03.1'
 
 # >>> say
 function Say($msg, $color = 'Gray', [int]$In = 0) {
@@ -577,6 +577,7 @@ function Move-OldName {
         $oldDir = Join-Path $env:LOCALAPPDATA 'copilotreset'
         if ((Test-Path -LiteralPath $PROFILE) -and @(@(Get-Content -LiteralPath $PROFILE) -match '^function copilotreset ').Count) {
             $copy = Join-Path (Join-Path $env:LOCALAPPDATA 'cpreset') 'cpreset.ps1'
+            Write-LiveLine 'Moving the shortcut to its new name'
             New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($copy)) -Force | Out-Null
             if ($PSCommandPath -and $PSCommandPath -ine $copy -and (Test-Path -LiteralPath $PSCommandPath)) {
                 try { Copy-Item -LiteralPath $PSCommandPath -Destination $copy -Force -ErrorAction Stop } catch {}
@@ -630,11 +631,16 @@ if (-not (Read-Confirm 'Reset Copilot? It needs a new sign-in afterwards')) { Sa
 Say ''
 
 if ($running.Count) {
-    Say '  Closing Copilot' 'Gray'
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    Write-LiveLine 'Closing Copilot' $sw.Elapsed
     $running | Stop-Process -Force -ErrorAction SilentlyContinue
-    for ($i = 0; $i -lt 20 -and (Get-Process -Name copilotapp -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 }
+    while ($sw.Elapsed.TotalSeconds -lt 10 -and (Get-Process -Name copilotapp -ErrorAction SilentlyContinue)) {
+        Write-LiveLine 'Closing Copilot' $sw.Elapsed
+        Start-Sleep -Milliseconds 250
+    }
 }
 
+Write-LiveLine 'Clearing the local data'
 try {
     if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction Stop }
     # Files can stay locked for a moment after the app closes

@@ -123,6 +123,8 @@ class Unit:
             says(SWITCHED)
         if re.search(r"\.\.\.?$", plain) and re.search(r"\w", words(s.raw)) and not re.search(r"\.Substring\([^<]*>>\.+$", s.raw) and kind != "ask":
             says("a wait shows the live line: Write-LiveLine 'Searching', then Clear-LiveLine; no dots at the end")
+        if kind == "say" and s.colour in ("gray", "") and WAIT.search(re.sub(r"\.$", "", plain)):
+            says("a wait shows the live line only, no message too: Write-LiveLine 'Reading A'")
         if re.match(r"\[(?: OK |INFO|WARN|FAIL|ASK\?|[A-Z]{2,7}|[!*+xi-])\]", plain):
             return None if drawn else says("tag written by hand: Say adds it from the colour (Green, Gray, Yellow, Red)")
         # The text does not repeat the tag
@@ -381,6 +383,7 @@ class Unit:
 
 YOU = re.compile(r"\b(you|your|yours|yourself|yourselves)\b", re.I)
 PRESS = re.compile(r"\b(?:press|hit|push) (?:the )?\W?(?:any key|a key|enter|return|space)\b|(?-i:\bthen Enter\b)|\bthen enter\b(?! \w)", re.I)
+WAIT = re.compile(r"^(?!(?:Noth|Miss|Everyth|Anyth|Exist|Remain)ing)[A-Z][a-z]+ing(?! (?:needs?|is|was|takes?|can|works?)\b| {2})\b[^:]*$|\b[Ww]aiting\b")
 NO_YOU = "text on screen has no 'you' or 'your': name the thing ('Zip password needed once')"
 
 
