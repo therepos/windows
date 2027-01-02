@@ -275,7 +275,6 @@ colours and spacing. A rule that differs here says why; anything else that diffe
 - `# Usage:` lists commands or menu options only, one line each, descriptions in one column. Explanations
   live here, not in headers. Code comments only where the reason is not obvious, one line each.
 - Concise standard terms (bootstrap, shared block, lint, fence).
-- Refinement: a rule recorded after the owner's correction gets a lint check when it can be checked mechanically.
 
 ## PowerShell pitfalls
 
