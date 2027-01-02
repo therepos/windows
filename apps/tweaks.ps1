@@ -17,7 +17,7 @@
 #   Replaces hibernate and DisplayToggle: their shortcut becomes 'tweaks' and their files are removed
 # =============================================================================
 
-$Version   = '2027.01.02.6'
+$Version   = '2027.01.02.7'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/tweaks.ps1'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'tweaks'
 $LogFile   = Join-Path $ToolDir 'tweaks.log'
@@ -783,6 +783,7 @@ function Invoke-EraseUsb {
     $vols = Get-DiskVolumes $d
     Clear-Host
     Write-Banner "Tweaks > Erase USB > $($names[$keys.IndexOf($k)])"
+    Say '  Everything on the chosen drive is erased.' 'Yellow'
     if (-not (Read-Confirm "Erase everything on $name$(if ($vols) { " ($vols)" }), $(Format-Size $d.Size)?")) { Say-Cancelled 'Nothing erased.'; return }
     # The same disk still? A drive plugged in or out meanwhile can take its number
     $now = Get-Disk -Number $d.Number -ErrorAction SilentlyContinue

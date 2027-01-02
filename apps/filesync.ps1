@@ -24,7 +24,7 @@
 #   Folders are kept only while the window is open (fine on a shared PC). No admin, no downloads
 # =============================================================================
 
-$Version      = '2027.01.02.5'
+$Version      = '2027.01.02.6'
 $ToolDir      = Join-Path $env:LOCALAPPDATA 'filesync'
 $ScriptUrl    = 'https://github.com/therepos/windows/raw/main/apps/filesync.ps1'
 $Preview      = 10                      # lines shown before "... and N more"
@@ -1033,12 +1033,13 @@ function Invoke-Compare {
         Write-Option '2' "Missing from A (only in B)|$($c.MissingA.Count)"
         Write-Option '3' "Same file, different place|$($c.Elsewhere.Count)"
         Write-Option '4' "In both but different|$($c.Different.Count)"
-        Write-Option '5' "Save report to Downloads$(if ($saved) { "|$saved" })"
+        if ($saved) { Say-More 'Report saved to:'; Say-More $saved -Whole }
+        Write-Option '5' "Save report to Downloads$(if ($saved) { "|$([IO.Path]::GetFileName($saved))" })"
         Write-Option '6' 'Back'
         $k = Read-Menu $k
         if ($k -eq '6') { return 'back' }
         if ($k -eq '0') { return 'quit' }
-        # The row shows the saved path, and 0 on an empty list: no screen of their own
+        # The screen shows the saved file, and 0 on an empty list: no screen of their own
         if ($k -eq '5') { $saved = Save-Report $c $sections; continue }
         $sec = $sections[[int]$k - 1]
         if (-not $sec.Items.Count) { continue }
@@ -1400,7 +1401,7 @@ function Invoke-Duplicates([string]$Which) {
 function Show-Failure([string]$Job, $err) {
     $detail = @("$($err.Exception.GetType().FullName)  (line $($err.InvocationInfo.ScriptLineNumber))") + @("$($err.ScriptStackTrace)" -split '\r?\n')
     $log = Join-Path $ToolDir 'error.log'
-    Say "  $Job stopped. Check that both folders still open, then try again." 'Red'
+    Say "  $Job stopped. Try again." 'Red'
     Say-More $err.Exception.Message
     try {
         New-Item -ItemType Directory -Path $ToolDir -Force | Out-Null

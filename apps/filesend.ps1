@@ -15,7 +15,7 @@
 #   PC only connects out, so a locked-down PC can Send and Fetch even when it cannot open a port
 # =============================================================================
 
-$Version   = '2027.01.02.5'
+$Version   = '2027.01.02.6'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/filesend.ps1'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'filesend'
 $Port      = 53318
@@ -1035,12 +1035,14 @@ function Read-Control($Ch) {
     return ([Text.Encoding]::UTF8.GetString($p, 1, $p.Length - 1) | ConvertFrom-Json)
 }
 
-# Why a transfer failed: a text of this script (throw) as it is, else what to do, then the reason Windows gives
+# Why a transfer failed: a text of this script (throw) as it is, else what to do, then the reason Windows gives. Only a
+# network error blames the network
 function Get-FailText($err) {
     $text = $err.Exception.Message
     if ("$($err.FullyQualifiedErrorId)" -eq $text) { return $text }
-    'The transfer stopped. Check both PCs and the network, then try again.'
-    $err.Exception.GetBaseException().Message
+    $why = $err.Exception.GetBaseException()
+    if ($why -is [Net.Sockets.SocketException]) { 'The transfer stopped. Check both PCs and the network, then try again.' } else { 'The transfer stopped. Try again.' }
+    $why.Message
 }
 
 function Close-Channel($Ch) {

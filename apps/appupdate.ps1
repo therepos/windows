@@ -19,7 +19,7 @@
 # =============================================================================
 
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/appupdate.ps1'
-$Version   = '2027.01.02.6'
+$Version   = '2027.01.02.7'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'appupdate'
 $LocalCopy = Join-Path $ToolDir 'appupdate.ps1'
 $LogFile   = Join-Path $ToolDir 'update.log'
@@ -1071,7 +1071,7 @@ function Invoke-Update {
         Say "  Completed: $summary" $(if ($n.failed) { 'Red' } else { 'Green' })
         Save-Last $summary
     } catch {
-        Log 'The update stopped. Check the connection, then run Update now again.' 'Red'
+        Log 'The update stopped. Try again.' 'Red'
         Log "$($_.Exception.Message)" -More
         Save-Last 'error, see log'
     } finally {
