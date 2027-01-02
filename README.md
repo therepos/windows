@@ -47,7 +47,7 @@ sync-codes.sh
 ```
 
 - **say** - coloured messages.
-- **menukey** - the one-key menu: `<` back. `>` more. `Esc` main menu. `0` exits.
+- **menukey** - the one-key menu and its questions: `<` back. `>` more. `Esc` main menu. `0` exits.
 - **downloads** - finds the real Downloads folder.
 - **elevate** - asks for admin and reopens the script in an admin window.
 - **layout** - puts the script on the right half of the screen, File Explorer on the left.

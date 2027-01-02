@@ -16,7 +16,7 @@
 #   No admin. The list is apps/index.json in the repo (built by scripts/docgen-pages.py)
 # =============================================================================
 
-$Version   = '2027.01.02.3'
+$Version   = '2027.01.02.4'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/shortcuts.ps1'
 $IndexUrl  = 'https://github.com/therepos/windows/raw/main/apps/index.json'
 $Keys      = 'abcdefghijklmnopqrstuvwxyz'   # keys of a list's rows
@@ -68,13 +68,8 @@ function Get-ScreenWidth {
     if ($w -lt 40 -or $w -gt 79) { $w = 79 }
     $w
 }
-# The [ASK?] tag in front of every question and typed value, where the tag of a message comes
+# The [ASK?] tag in front of every question and typed value, where the tag of a message comes (Read-Ask, menukey block)
 function Write-Ask { if ($script:LiveOn) { Clear-LiveLine }; Write-Host '[ASK?]' -ForegroundColor Magenta -NoNewline; Write-Host ' ' -NoNewline }
-# A typed value: the tag, then Read-Host with the prompt
-function Read-Ask([string]$Prompt, [switch]$AsSecureString) {
-    Write-Ask
-    if ($AsSecureString) { Read-Host $Prompt -AsSecureString } else { Read-Host $Prompt }
-}
 function Get-ConsoleWidth { try { [Math]::Max(40, [Console]::WindowWidth - 1) } catch { 79 } }
 function Format-Elapsed([TimeSpan]$Elapsed) { '{0}:{1:00}' -f [int][Math]::Floor($Elapsed.TotalMinutes), $Elapsed.Seconds }
 # The one live line, redrawn in place while something runs: "[ /  ] 3 of 7  Label  0:15". The next message clears it
@@ -109,10 +104,14 @@ $script:MenuHush = [DateTime]::MinValue
 $script:MenuHome = $false
 # PowerShell ISE reads no single key: answers are typed there, and Esc is not offered
 $script:MenuTyped = $Host.Name -like '*ISE*'
+# A main menu (one without Back) has shown, so Esc has a place to go to
+$script:MenuMain = $false
+# The last question was left with Back or Esc
+$script:AskBack = $false
 # The title of a screen. The main menu's (the one without ' > ') shows the version after it
 function Write-Banner([string]$Title) {
     $script:MenuRows.Clear(); $script:MenuHead = $null
-    $script:SayWarned = $false; $script:MenuStay = $false
+    $script:SayWarned = $false; $script:MenuStay = $false; $script:AskBack = $false
     $line = '=' * (Get-ScreenWidth)
     Write-Host ''
     Write-Host $line -ForegroundColor Cyan
@@ -207,6 +206,7 @@ function Read-Menu([string]$Default = '', [switch]$Footer) {
         if ($back) { return $back.Key }
         $script:MenuHome = $false
     }
+    if (-not $back) { $script:MenuMain = $true }
     $cur = -1
     for ($i = 0; $i -lt $rows.Count; $i++) { if ($rows[$i].Key -eq $Default) { $cur = $i } }
     # A result's rows follow its rule; a menu's rows follow a blank line
@@ -265,20 +265,155 @@ function Clear-TypedKeys([int]$Wait = 300) {
     Start-Sleep -Milliseconds $Wait
     try { while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) } } catch {}
 }
-# A question answered with one key: Read-Key 'Continue anyway? [y/N]' 'yn' 'n'. Returns it in lower case; Enter is $Default
+# Back or Esc at a question: Esc goes on to the main menu, and an Enter typed after < out of habit picks nothing there
+function Set-AskBack([bool]$Esc) {
+    $script:AskBack = $true
+    if ($Esc -and $script:MenuMain) { $script:MenuHome = $true }
+    $script:MenuHush = [DateTime]::Now.AddMilliseconds(300)
+}
+# Draws a question, what is typed and the rows under it, over what it drew before. -End: without the rows, cursor below.
+# The last column stays free: consoles differ in where the cursor goes after it
+function Show-Ask($Ask, [switch]$End) {
+    $w = [Math]::Max(20, [Math]::Min([Console]::BufferWidth, [Console]::WindowWidth) - 1)
+    $typed = if ($Ask.Hidden) { '*' * $Ask.Text.Length } else { $Ask.Text }
+    $at = $Ask.At
+    # Longer than the window: the part that ends at the cursor
+    $max = [Math]::Max(10, $w * [Math]::Max(1, [Console]::WindowHeight - 6) - 8 - $Ask.Prompt.Length)
+    if ($typed.Length -gt $max) {
+        $from = [Math]::Max(0, $at - $max); $at -= $from
+        $typed = $typed.Substring($from, [Math]::Min($max, $typed.Length - $from))
+    }
+    $all = $Ask.Prompt + $typed; $mark = $Ask.Prompt.Length + $at
+    $lines = New-Object System.Collections.Generic.List[string]
+    $line = New-Object Text.StringBuilder
+    $col = 7; $row = 0; $left = 7
+    for ($i = 0; $i -le $all.Length; $i++) {
+        # Letters such as Chinese ones take two columns
+        $n = if ($i -lt $all.Length -and [int]$all[$i] -gt 0x10FF) { $Host.UI.RawUI.LengthInBufferCells("$($all[$i])") } else { 1 }
+        if ($col + $n -gt $w) { $lines.Add("$line" + ' ' * ($w - $col)); [void]$line.Clear(); $col = 0 }
+        if ($i -eq $mark) { $row = $lines.Count; $left = $col }
+        if ($i -lt $all.Length) { [void]$line.Append($all[$i]); $col += $n }
+    }
+    $lines.Add("$line" + ' ' * ($w - $col))
+    try { [Console]::CursorVisible = $false } catch {}
+    $fresh = $End -or $lines.Count -ne $Ask.Lines
+    [Console]::SetCursorPosition(0, [Math]::Max(0, [Console]::CursorTop - $Ask.Row))
+    if ($fresh) {
+        if ($Ask.Drawn) {
+            for ($i = 1; $i -le $Ask.Drawn; $i++) { [Console]::Write(' ' * $w); if ($i -lt $Ask.Drawn) { [Console]::WriteLine() } }
+            [Console]::SetCursorPosition(0, [Math]::Max(0, [Console]::CursorTop - $Ask.Drawn + 1))
+        }
+        Write-Ask
+    } else { [Console]::SetCursorPosition(7, [Console]::CursorTop) }
+    $down = $lines.Count - 1
+    for ($i = 0; $i -le $down; $i++) { [Console]::Write($lines[$i]); if ($i -lt $down) { [Console]::WriteLine() } }
+    if ($End) { [Console]::WriteLine(); return }
+    if ($fresh) {
+        $Ask.Lines = $lines.Count; $Ask.Drawn = $lines.Count
+        if ($Ask.Rows) {
+            [Console]::WriteLine(); [Console]::WriteLine()
+            Write-MenuRow '<' 'Back'
+            if ($Ask.Rows -gt 1) { Write-MenuRow 'Esc' 'Main menu' }
+            $down += 2 + $Ask.Rows; $Ask.Drawn = $down + 1
+        }
+    }
+    [Console]::SetCursorPosition($left, [Math]::Max(0, [Console]::CursorTop - $down + $row))
+    $Ask.Row = $row
+    try { [Console]::CursorVisible = $true } catch {}
+}
+# A typed value (see the top of this block). -AsSecureString for a password: shows * and returns a SecureString
+function Read-Ask([string]$Prompt, [switch]$AsSecureString, [switch]$Blank) {
+    $script:AskBack = $false
+    if ($script:LiveOn) { Clear-LiveLine }
+    if ($script:MenuHome) { $script:AskBack = $true; return }   # on the way to the main menu
+    $rows = if ($Prompt -match '\[(y/N|Y/n)') { 0 } elseif ($script:MenuMain) { 2 } else { 1 }
+    $keeps = $Blank -or $Prompt -match '\[.+\]|\bblank = '
+    $ask = @{ Prompt = $(if ($Prompt -eq '>') { '> ' } else { "${Prompt}: " }); Text = ''; At = 0; Hidden = [bool]$AsSecureString
+              Rows = $rows; Row = 0; Lines = 0; Drawn = 0 }
+    $typed = $script:MenuTyped
+    if (-not $typed) { try { [void][Console]::KeyAvailable; [void][Console]::CursorTop } catch { $typed = $true } }   # no keyboard
+    $how = ''
+    if ($typed) {
+        if ($script:MenuTyped -and $rows) { Write-MenuRow '<' 'Back' }
+        Write-Ask
+        if (-not $script:MenuTyped) { Write-Host $ask.Prompt -NoNewline; $line = [Console]::ReadLine() }
+        elseif ($AsSecureString) { $line = (New-Object Net.NetworkCredential '', (Read-Host $Prompt -AsSecureString)).Password }
+        else { $line = Read-Host $Prompt }
+        $how = if ($null -eq $line -or $line.Trim() -eq '<') { 'back' } else { 'enter' }
+        $ask.Text = "$line"
+    } else {
+        $next = $null
+        try {
+            if ([Console]::CursorLeft) { [Console]::WriteLine() }
+            Show-Ask $ask
+            while (-not $how) {
+                $k = if ($next) { $next } else { [Console]::ReadKey($true) }
+                $next = $null; $add = ''
+                $text = $ask.Text; $at = $ask.At; $c = $k.KeyChar
+                if ($k.Key -eq 'Enter') { $how = 'enter' }
+                elseif ($k.Key -eq 'Escape') { $how = 'esc' }
+                elseif ($k.Key -eq 'LeftArrow') { $ask.At = [Math]::Max(0, $at - 1) }
+                elseif ($k.Key -eq 'RightArrow') { $ask.At = [Math]::Min($text.Length, $at + 1) }
+                elseif ($k.Key -eq 'Home') { $ask.At = 0 }
+                elseif ($k.Key -eq 'End') { $ask.At = $text.Length }
+                elseif ($k.Key -eq 'Delete') { if ($at -lt $text.Length) { $ask.Text = $text.Remove($at, 1) } }
+                elseif ($k.Key -eq 'Backspace') { if ($at) { $ask.Text = $text.Remove($at - 1, 1); $ask.At = $at - 1 } }
+                # Ctrl+V, where the window does not paste by itself
+                elseif ([int]$c -eq 22) { try { $add = "$(Get-Clipboard -Raw)".Split([char[]]"`r`n")[0] } catch {} }
+                elseif ([int]$c -eq 9) { $add = ' ' }
+                elseif ([char]::IsControl($c)) { }
+                elseif ($c -eq '<' -and -not $text) {
+                    # Back, or the start of pasted text
+                    for ($i = 0; $i -lt 5 -and -not [Console]::KeyAvailable; $i++) { Start-Sleep -Milliseconds 10 }
+                    if ([Console]::KeyAvailable) { $next = [Console]::ReadKey($true) }
+                    if (-not $next -or $next.Key -eq 'Enter') { $how = 'back' } else { $add = '<' }
+                }
+                else { $add = "$c" }
+                if ($add) { $ask.Text = $text.Insert($at, $add); $ask.At = $at + $add.Length }
+                # Drawn once every key at hand is in: pasted text comes as many
+                if (-not $how -and -not $next -and -not [Console]::KeyAvailable) { Show-Ask $ask }
+            }
+            Show-Ask $ask -End
+            $ask.Drawn = 0
+        } finally {
+            # Ctrl+C: the rows go, so the prompt does not land on them
+            if ($ask.Drawn) {
+                try {
+                    [Console]::SetCursorPosition(0, [Console]::CursorTop - $ask.Row + $ask.Lines - 1); [Console]::WriteLine()
+                    $n = $ask.Drawn - $ask.Lines
+                    for ($i = 0; $i -lt $n; $i++) { [Console]::WriteLine(' ' * 15) }
+                    if ($n) { [Console]::SetCursorPosition(0, [Console]::CursorTop - $n) }
+                } catch {}
+            }
+            try { [Console]::CursorVisible = $true } catch {}
+        }
+    }
+    if ($how -eq 'enter' -and -not $ask.Text.Trim() -and $rows -and -not $keeps) { $how = 'back' }
+    if ($how -ne 'enter') { Set-AskBack ($how -eq 'esc'); return }
+    if (-not $AsSecureString) { return $ask.Text }
+    $s = New-Object Security.SecureString
+    foreach ($c in $ask.Text.ToCharArray()) { $s.AppendChar($c) }
+    return $s
+}
+# A question answered with one key: Read-Key 'Continue anyway? [y/N]' 'yn' 'n'. Returns it in lower case; Enter is $Default,
+# and < or Esc is n, with $script:AskBack set
 function Read-Key([string]$Prompt, [string]$Valid, [string]$Default = '') {
-    $script:MenuHome = $false
+    $script:AskBack = $false
+    $no = if ($Valid.Contains('n')) { 'n' } else { $Default }
+    if ($script:MenuHome) { $script:AskBack = $true; return $no }
     $typed = $script:MenuTyped
     Write-Ask
     if (-not $typed) { Write-Host "${Prompt}: " -NoNewline }
     while ($true) {
         if (-not $typed) {
             try { $k = [Console]::ReadKey($true); $c = if ($k.Key -eq 'Enter') { $Default } else { "$($k.KeyChar)".ToLower() } } catch { $typed = $true }
+            if (-not $typed -and ($k.Key -eq 'Escape' -or $c -eq '<')) { Write-Host ''; Set-AskBack ($k.Key -eq 'Escape'); return $no }
         }
         if ($typed) {
             $line = if ($script:MenuTyped) { Read-Host $Prompt } else { [Console]::ReadLine() }
             if ($null -eq $line) { throw 'No keyboard input available' }
             $c = $line.Trim().ToLower(); if (-not $c) { $c = $Default }
+            if ($c -eq '<') { Set-AskBack $false; return $no }
         }
         if ($c.Length -ne 1 -or -not $Valid.Contains($c)) { continue }
         if (-not $typed) { Write-Host $c; Clear-TypedKeys }
@@ -302,10 +437,7 @@ function Read-Footer([string]$Again, [switch]$Stay) {
 # A question answered no, or left blank: says so, and the next Read-Footer shows the menu again at once
 function Say-Cancelled([string]$Text = 'Cancelled.') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
 # Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
-function Read-Confirm([string]$Prompt) {
-    Write-Ask; Write-Host "$Prompt [y/N]: " -NoNewline
-    return ("$(Read-Host)".Trim() -in 'y', 'yes')
-}
+function Read-Confirm([string]$Prompt) { return ("$(Read-Ask "$Prompt [y/N]")".Trim() -in 'y', 'yes') }
 # <<< menukey
 
 # >>> shortcut

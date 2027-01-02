@@ -225,12 +225,18 @@ for f in sys.argv[1:]:
         if re.search(r"Say ['\"]  (Cancelled|Nothing (changed|removed|deleted|erased|copied)|Unchanged|Kept)\b[^'\"]*['\"] 'Gray'", line):
             print(f"{f}|line {i}: a cancelled question: use Say-Cancelled, so the menu shows again at once")
         if not line.lstrip().startswith("#"):
-            # A question or typed value starts with the [ASK?] tag: Read-Ask, or Write-Ask before a prompt of its own
-            q = re.search(r"Read-Host (?:-Prompt )?(['\"]) *(?! )(.*)", line)
-            a = re.search(r"Read-Ask (['\"]) ", line)
-            r = re.search(r"Write-Host (['\"]).*\[y/N.*-NoNewline", line)
-            if (q and not q.group(2).startswith("Choose ")) or a or (r and "Write-Ask;" not in line[:r.start()]):
-                print(f"{f}|line {i}: a question starts with the [ASK?] tag: Read-Ask 'Port', or Write-Ask; before its own prompt")
+            # A question goes through Read-Ask, Read-Confirm or Read-Key: they add the [ASK?] tag and show the way back
+            if re.search(r"\bRead-Host\b|\[Console\]::ReadLine|\bWrite-Ask\b|-Confirm:?\$true", line):
+                print(f"{f}|line {i}: ask with Read-Ask, Read-Confirm or Read-Key (menukey block): they show < Back and Esc Main menu")
+            if re.search(r"Read-(?:Ask|Confirm|Key) \(?(['\"]) ", line):
+                print(f"{f}|line {i}: pass the question without leading spaces; the helper adds the [ASK?] tag")
+            a = re.search(r"Read-Ask (?:(['\"])(.*)|\S)", line)
+            if a and re.search(r"blank = (?:menu|back|cancel)", a.group(2) or ""):
+                print(f"{f}|line {i}: leave out how to cancel: the rows under the question say it")
+            # Where Enter alone is an answer (a value in brackets, blank = ..., -Blank), Back must not count as that answer
+            if a and re.search(r"\[\$|\(blank = (?!keep)|-Blank", line) and "AskBack" not in "".join(src.split("\n")[i - 1:i + 3]) \
+                    and not re.search(r"if \(-not \$\w+\) \{ Say-Cancelled", src.split("\n")[i]):
+                print(f"{f}|line {i}: Back would count as the blank answer here: if ($script:AskBack) {{ Say-Cancelled '...'; return }}")
 PY
 )
 
