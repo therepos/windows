@@ -429,7 +429,7 @@ function Read-Footer([string]$Again, [switch]$Stay) {
     Read-Menu '1' -Footer
 }
 # A question answered no, or left blank: says so, and the next Read-Footer shows the menu again at once
-function Say-Cancelled([string]$Text = 'Cancelled.') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
+function Say-Cancelled([string]$Text = 'Cancelled') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
 # Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
 function Read-Confirm([string]$Prompt) { return ("$(Read-Ask "$Prompt [y/N]")".Trim() -in 'y', 'yes') }
 # <<< menukey
@@ -732,7 +732,7 @@ function Switch-Shortcut([switch]$KeepCopy) {
         if ($stale) {
             $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
             $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
-            Say "  Could not download the latest version; kept the previous copy$v." 'Yellow'
+            Say "  Could not download the latest version; kept the previous copy$v" 'Yellow'
         }
         if ((Get-ExecutionPolicy) -in 'Restricted', 'AllSigned') {
             Say "  Windows policy blocks scripts here. Ask IT to allow RemoteSigned." 'Yellow'
@@ -1139,7 +1139,7 @@ function Add-AgentLine([string]$Text = '') { $script:AgentOut.Add($Text) }
 function Add-AgentSection([string]$Title) { Add-AgentLine ''; Add-AgentLine "========== $Title ==========" }
 function Add-AgentSub([string]$Title) { Add-AgentLine ''; Add-AgentLine "---- $Title ----" }
 # -Items: names after the text, on one line in the report and one to a line on screen (Show-AgentFlags).
-# -Short: what the screen says instead of a text over 72 characters
+# -Short: what the screen says instead of a text over 72 characters. The report writes sentences, the screen no full stop
 function Add-AgentFlag([string]$Text, [string[]]$Items, [string]$Short) {
     $flag = if ($Items) { "$Text $($Items -join ', ')." } else { $Text }
     if ($script:AgentFlags.Contains($flag)) { return }
@@ -1149,7 +1149,7 @@ function Add-AgentFlag([string]$Text, [string[]]$Items, [string]$Short) {
 function Show-AgentFlags {
     foreach ($flag in $script:AgentFlags) {
         $list = $script:AgentFlagLists[$flag]
-        if (-not $list.Items) { Say "  $(if ($list.Short -and $flag.Length -gt 72) { $list.Short } else { $flag })" 'Yellow' }
+        if (-not $list.Items) { Say "  $(if ($list.Short -and $flag.Length -gt 72) { $list.Short } else { $flag.TrimEnd('.') })" 'Yellow' }
         elseif ($list.Head.Length -le 30) { Say-List $list.Head $list.Items 'Yellow' }
         else {
             # A heading too long to share a line with: its list stands 2 in under it
@@ -1292,11 +1292,11 @@ function Show-Settings {
         Clear-Host
         if ($k -eq '1') {
             Write-Banner 'Agent Info > Settings > Peer'
-            Say "  A device on this network that the test sends its traffic to." 'Gray'; Say-More "A PC with filesend Receive open works (port $DefaultPeerPort)."
+            Say "  A device on this network that the test sends its traffic to" 'Gray'; Say-More "A PC with filesend Receive open works (port $DefaultPeerPort)"
             Say ''
             while ($true) {
                 $a = "$(Read-Ask "Peer name or address[:port] (blank = keep $peer, - = none)")".Trim()
-                if (-not $a) { Say-Cancelled 'Peer unchanged.'; break }
+                if (-not $a) { Say-Cancelled 'Peer unchanged'; break }
                 $port = $DefaultPeerPort
                 $ok = $a -match '^([A-Za-z0-9][A-Za-z0-9.\-]*)(:(\d{1,5}))?$'
                 if ($ok -and $Matches[3]) { $port = [int]$Matches[3] }
@@ -1460,7 +1460,7 @@ function Send-Loopback([string]$File) {
         $accept = $listener.AcceptTcpClientAsync()
         $client = New-Object Net.Sockets.TcpClient
         $client.Connect($ip, $port)
-        if (-not $accept.Wait(5000)) { throw 'The loopback connection was not accepted.' }
+        if (-not $accept.Wait(5000)) { throw 'The loopback connection was not accepted' }
         $server = $accept.Result
         # Read on a pool thread so a full socket buffer cannot stall the write below
         $drain = $server.GetStream().CopyToAsync($sink)
@@ -1470,8 +1470,8 @@ function Send-Loopback([string]$File) {
         $stream.Write($bytes, 0, $bytes.Length)
         $stream.Flush()
         $client.Close(); $client = $null
-        if (-not $drain.Wait(15000)) { throw 'The loopback transfer did not finish.' }
-        if ($sink.Length -ne $bytes.Length) { throw ("Only {0:N0} of {1:N0} bytes arrived." -f $sink.Length, $bytes.Length) }
+        if (-not $drain.Wait(15000)) { throw 'The loopback transfer did not finish' }
+        if ($sink.Length -ne $bytes.Length) { throw ("Only {0:N0} of {1:N0} bytes arrived" -f $sink.Length, $bytes.Length) }
         return ('{0:N0} bytes over 127.0.0.1' -f $sink.Length)
     } finally {
         if ($client) { $client.Close() }
@@ -1487,7 +1487,7 @@ function Send-Peer([string]$File, [string]$Peer) {
     $client = New-Object Net.Sockets.TcpClient
     try {
         $connect = $client.ConnectAsync($hostName, $port)
-        if (-not $connect.Wait(5000)) { throw "No answer from $Peer." }
+        if (-not $connect.Wait(5000)) { throw "No answer from $Peer" }
         $bytes = [IO.File]::ReadAllBytes($File)
         $stream = $client.GetStream()
         $stream.WriteTimeout = 15000
@@ -1550,7 +1550,7 @@ function Show-TestPlan($set) {
     if (-not $set.Peer)   { Say-More '  peer: not set, so no transfer leaves this PC on the local network (Settings)' }
     if (-not $set.Upload) { Say-More '  internet upload: off (Settings)' }
     if ($set.Content -eq 'markers' -and ($set.Upload -or $set.Peer)) {
-        Say '  The DLP markers can raise a real alert in the name of this account.' 'Yellow'
+        Say '  The DLP markers can raise a real alert in the name of this account' 'Yellow'
     }
     $mins = [Math]::Max(1, [int][Math]::Ceiling($secs / 60))
     Say ("  Takes about {0} minute{1}. Leave the PC idle meanwhile. Needs admin." -f $mins, $(if ($mins -ne 1) { 's' })) 'Gray'
@@ -1599,7 +1599,7 @@ function Invoke-FullTest($set) {
         Add-AgentLine ("Upload:     {0}" -f $(if ($set.Upload) { 'on' } else { 'off' }))
 
         $base = Invoke-Phase 'Baseline (idle)' $BaselineWindows { }
-        if (-not $base.Good.Count) { throw 'The process counters could not be read.' }
+        if (-not $base.Good.Count) { throw 'The process counters could not be read' }
         $results = [ordered]@{}
         foreach ($t in $plan) {
             $action = switch ($t.Key) {
@@ -1723,11 +1723,11 @@ function Invoke-FullTest($set) {
             }
             Write-Host ''
         }
-        if (-not ($agentLabels.Count + $others.Count)) { Say '  No known agent has a running process and no other process reacted.' 'Green' }
+        if (-not ($agentLabels.Count + $others.Count)) { Say '  No known agent has a running process and no other process reacted' 'Green' }
         if ($noProc.Count) { Say-List 'Not measurable (no process):' $noProc }
         Say ''
         Show-AgentFlags
-        Say '  Reacted = extra work during the transfer, not proof of what was read.' 'Gray'
+        Say '  Reacted = extra work during the transfer, not proof of what was read' 'Gray'
     } catch {
         Say "  The test stopped: $(Get-ErrorText $_)" 'Red'
         Add-AgentFlag "The test stopped early: $(Get-ErrorText $_)"
@@ -1743,7 +1743,7 @@ function Invoke-FullTest($set) {
             Say '  Report saved:' 'Green'
             Say-More $saved -Whole
         } else {
-            Say '  Could not save the report file.' 'Red'
+            Say '  Could not save the report file' 'Red'
         }
     }
 }
@@ -1764,7 +1764,7 @@ function Start-FullTest([switch]$Confirmed) {
     Start-Elevated $ScriptUrl
     # Still here: the admin prompt was refused
     Remove-Item -LiteralPath $MarkerFile -Force -ErrorAction SilentlyContinue
-    Say-Cancelled 'Test not started.'
+    Say-Cancelled 'Test not started'
 }
 
 # =============================================================================

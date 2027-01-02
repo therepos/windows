@@ -431,7 +431,7 @@ function Read-Footer([string]$Again, [switch]$Stay) {
     Read-Menu '1' -Footer
 }
 # A question answered no, or left blank: says so, and the next Read-Footer shows the menu again at once
-function Say-Cancelled([string]$Text = 'Cancelled.') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
+function Say-Cancelled([string]$Text = 'Cancelled') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
 # Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
 function Read-Confirm([string]$Prompt) { return ("$(Read-Ask "$Prompt [y/N]")".Trim() -in 'y', 'yes') }
 # <<< menukey
@@ -600,7 +600,7 @@ function Switch-Shortcut([switch]$KeepCopy) {
         if ($stale) {
             $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
             $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
-            Say "  Could not download the latest version; kept the previous copy$v." 'Yellow'
+            Say "  Could not download the latest version; kept the previous copy$v" 'Yellow'
         }
         if ((Get-ExecutionPolicy) -in 'Restricted', 'AllSigned') {
             Say "  Windows policy blocks scripts here. Ask IT to allow RemoteSigned." 'Yellow'
@@ -725,7 +725,7 @@ function Start-Awake {
         Wait-WithSpinner ({ (Test-Awake) -or $p.HasExited -or (Get-Date) -gt $limit }) 'Turning on'
         if (Test-Awake) { return }
         $why = "$(Get-Content -LiteralPath $TrayError -ErrorAction SilentlyContinue | Select-Object -First 1)"
-        throw $(if ($why) { $why } else { 'Windows may block scripts on this PC.' })
+        throw $(if ($why) { $why } else { 'Windows may block scripts on this PC' })
     } catch { Say "  Could not turn on: $($_.Exception.Message)" 'Red' }
 }
 function Stop-Awake {

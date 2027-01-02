@@ -504,7 +504,7 @@ function Read-Footer([string]$Again, [switch]$Stay) {
     Read-Menu '1' -Footer
 }
 # A question answered no, or left blank: says so, and the next Read-Footer shows the menu again at once
-function Say-Cancelled([string]$Text = 'Cancelled.') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
+function Say-Cancelled([string]$Text = 'Cancelled') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
 # Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
 function Read-Confirm([string]$Prompt) { return ("$(Read-Ask "$Prompt [y/N]")".Trim() -in 'y', 'yes') }
 # <<< menukey
@@ -750,7 +750,7 @@ function Close-FileUsers($pkg, $dirs, $protect) {
     if ($held.Count) {
         $heldProcs = @($procs | Where-Object { $held -contains $_.Path })
         $ok = $false
-        if (-not $RunMode) { $ok = Read-Confirm "Close $(Get-ProcNames $heldProcs) to retry? Save open work first" }
+        if (-not $RunMode) { $ok = Read-Confirm "Close $(Get-ProcNames $heldProcs) to retry? Save open work first." }
         if (-not $ok) {
             Say-List 'Left open:' @($heldProcs | ForEach-Object { $_.ProcessName } | Select-Object -Unique) 'Yellow'
             Log "Left open: $(Get-ProcNames $heldProcs)" -FileOnly
@@ -966,13 +966,13 @@ function Update-OnePackage($pkg, $protect, $dirs, [bool]$CanCloseWindows) {
             # winget lists it as installed but cannot find it to update (a winget bug, seen with
             # zip-based apps like FFmpeg): retrying does not help, a one-time reinstall does
             if ($detail -match 'No (installed )?packages? (matched|found)' -or $detail -match '8A150014') {
-                Log 'Skipped: winget cannot find the installed copy to update.' 'Gray'
+                Log 'Skipped: winget cannot find the installed copy to update' 'Gray'
                 Log 'Fix once in PowerShell:' -More
                 Log "winget uninstall --id $($pkg.Id) --exact; winget install --id $($pkg.Id) --exact" -More -Whole
                 return 'skipped'
             }
             if ($status -eq 'NoApplicableUpgrade') {
-                Log 'Skipped: winget has no update that fits this install.' 'Gray'
+                Log 'Skipped: winget has no update that fits this install' 'Gray'
                 return 'skipped'
             }
             # Trust what is installed over what was reported: if the update is in, it worked
@@ -1018,7 +1018,7 @@ function Invoke-Update {
     $mutex = New-Object System.Threading.Mutex($false, 'Global\appupdate')
     $got = $false
     try { $got = $mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $got = $true }
-    if (-not $got) { Log 'An update is already running.' 'Yellow'; return }
+    if (-not $got) { Log 'An update is already running' 'Yellow'; return }
     try {
         # Keep the log small
         if (Test-Path -LiteralPath $LogFile) {
@@ -1051,14 +1051,14 @@ function Invoke-Update {
             }
             if ($open.Count) {
                 Say-List 'Open apps to close and reopen:' @($open | ForEach-Object { "$($_.Name)  ($($_.Procs))" }) 'Yellow'
-                if (Read-Confirm 'Close them to update? Save open work first') {
+                if (Read-Confirm 'Close them to update? Save open work first.') {
                     foreach ($o in $open) { $closeOk[$o.Id] = $true }
                 } elseif ($script:AskBack) {
                     Log '==== Stopped at the question about open apps ====' -FileOnly
-                    Say-Cancelled 'Nothing updated.'
+                    Say-Cancelled 'Nothing updated'
                     return
                 } else {
-                    Say '  Those apps stay open and are skipped.' 'Gray'
+                    Say '  Those apps stay open and are skipped' 'Gray'
                 }
             }
         }
@@ -1100,9 +1100,9 @@ function Enable-WeeklyTask {
         # Nothing to say: the menu row shows the result
     } elseif ($PSCommandPath -and $PSCommandPath -ine $LocalCopy -and (Test-Path -LiteralPath $PSCommandPath)) {
         Copy-Item -LiteralPath $PSCommandPath -Destination $LocalCopy -Force
-        Say '  Could not download the latest version; saved this copy.' 'Yellow'
+        Say '  Could not download the latest version; saved this copy' 'Yellow'
     } elseif (Test-Path -LiteralPath $LocalCopy) {
-        Say '  Could not download the latest version; kept the saved copy.' 'Yellow'
+        Say '  Could not download the latest version; kept the saved copy' 'Yellow'
     } else {
         throw 'the download failed. Check the connection and try again.'
     }
@@ -1231,7 +1231,7 @@ function Switch-Shortcut([switch]$KeepCopy) {
         if ($stale) {
             $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
             $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
-            Say "  Could not download the latest version; kept the previous copy$v." 'Yellow'
+            Say "  Could not download the latest version; kept the previous copy$v" 'Yellow'
         }
         if ((Get-ExecutionPolicy) -in 'Restricted', 'AllSigned') {
             Say "  Windows policy blocks scripts here. Ask IT to allow RemoteSigned." 'Yellow'
@@ -1264,7 +1264,7 @@ function Save-Schedule {
 function Set-DaySetting {
     while ($true) {
         $in = "$(Read-Ask "Day, e.g. Sun or Sunday [$RunDay]")".Trim()
-        if (-not $in) { Say-Cancelled 'Day unchanged.'; return }
+        if (-not $in) { Say-Cancelled 'Day unchanged'; return }
         $match = @($Days | Where-Object { $in.Length -ge 2 -and $_.StartsWith($in, 'OrdinalIgnoreCase') })
         if ($match.Count -eq 1) { break }
         Say "  Not a day: $in" 'Yellow'
@@ -1277,7 +1277,7 @@ function Set-DaySetting {
 function Set-TimeSetting {
     while ($true) {
         $in = "$(Read-Ask "Time, 24-hour HH:mm [$RunAt]")".Trim()
-        if (-not $in) { Say-Cancelled 'Time unchanged.'; return }
+        if (-not $in) { Say-Cancelled 'Time unchanged'; return }
         if ($in -match '^([01]?\d|2[0-3]):([0-5]\d)$') { break }
         Say "  Not a time: $in (e.g. 23:45)" 'Yellow'
     }
@@ -1532,7 +1532,7 @@ while ($true) {
         switch ($choice) {
             '1' { if ((Get-TaskState) -eq '[off]') { Enable-WeeklyTask } else { Disable-WeeklyTask } }
             '2' { Invoke-Update }
-            '3' { if (Test-Path -LiteralPath $LogFile) { Start-Process notepad.exe -ArgumentList "`"$LogFile`"" } else { Say '  No log yet.' 'Gray' } }
+            '3' { if (Test-Path -LiteralPath $LogFile) { Start-Process notepad.exe -ArgumentList "`"$LogFile`"" } else { Say '  No log yet' 'Gray' } }
         }
     } catch {
         Say "  $($failed[$choice])" 'Red'

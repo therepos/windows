@@ -516,7 +516,7 @@ function Read-Footer([string]$Again, [switch]$Stay) {
     Read-Menu '1' -Footer
 }
 # A question answered no, or left blank: says so, and the next Read-Footer shows the menu again at once
-function Say-Cancelled([string]$Text = 'Cancelled.') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
+function Say-Cancelled([string]$Text = 'Cancelled') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
 # Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
 function Read-Confirm([string]$Prompt) { return ("$(Read-Ask "$Prompt [y/N]")".Trim() -in 'y', 'yes') }
 # <<< menukey
@@ -626,7 +626,7 @@ function Switch-Shortcut([switch]$KeepCopy) {
         if ($stale) {
             $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
             $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
-            Say "  Could not download the latest version; kept the previous copy$v." 'Yellow'
+            Say "  Could not download the latest version; kept the previous copy$v" 'Yellow'
         }
         if ((Get-ExecutionPolicy) -in 'Restricted', 'AllSigned') {
             Say "  Windows policy blocks scripts here. Ask IT to allow RemoteSigned." 'Yellow'
@@ -859,7 +859,7 @@ function Invoke-ComponentStore {
 function Invoke-Clean([switch]$Deep, [switch]$NoSweep) {
     if ($Deep -and (Test-RestartFirst)) {
         Write-LogLine 'Deep clean not started: Windows needs a restart first'
-        Say '  Restart Windows first: an update or an earlier clean is unfinished.' 'Yellow'
+        Say '  Restart Windows first: an update or an earlier clean is unfinished' 'Yellow'
         Say '  Then run Deep clean again. Quick clean works without a restart.' 'Gray'
         return
     }
@@ -872,17 +872,17 @@ function Invoke-Clean([switch]$Deep, [switch]$NoSweep) {
         $categories += $DeepCategories
         if (Test-Path -LiteralPath $oldWin) {
             if ((Get-Item -LiteralPath $oldWin -Force).CreationTime -lt (Get-Date).AddDays(-10)) { $categories += 'Previous Installations' }
-            else { $oldNote = '  Windows.old kept: newer than 10 days.' }
+            else { $oldNote = '  Windows.old kept: newer than 10 days' }
         }
-        Say '  Deep clean usually takes 10 to 30 minutes.' 'Gray'
+        Say '  Deep clean usually takes 10 to 30 minutes' 'Gray'
         Say ''
     }
     $sweep = $Settings.Sweep -and -not $NoSweep
     # Asked first, so the rest runs unattended; the scheduled clean never empties it
     $emptyBin = $false
     if (-not $RunMode) {
-        $emptyBin = Read-Confirm 'Empty the Recycle Bin? Items are deleted for good'
-        if ($script:AskBack) { Write-LogLine '==== Stopped at the first question ===='; Say-Cancelled 'Nothing cleaned.'; return }
+        $emptyBin = Read-Confirm 'Empty the Recycle Bin? Items are deleted for good.'
+        if ($script:AskBack) { Write-LogLine '==== Stopped at the first question ===='; Say-Cancelled 'Nothing cleaned'; return }
         Say ''
     }
     $total = 2 + [int]$sweep + [int]$emptyBin + [int][bool]$Deep
@@ -923,7 +923,7 @@ function Invoke-Clean([switch]$Deep, [switch]$NoSweep) {
 
 function Invoke-Repair {
     Write-LogLine "==== Repair started (version $Version) ===="
-    Say '  Repair can take 15 to 40 minutes.' 'Gray'
+    Say '  Repair can take 15 to 40 minutes' 'Gray'
     Say ''
     $steps = @(
         @{ Label = 'Windows image (DISM)';  Exe = 'dism.exe';   Args = @('/Online', '/Cleanup-Image', '/RestoreHealth') }
@@ -940,7 +940,7 @@ function Invoke-Repair {
     if ($failed) {
         Say "  Completed: $($steps.Count - $failed) passed, $failed not fixed. Restart Windows, then run Repair again." 'Yellow'
         Say-More "Log: $LogFile" -Whole
-    } else { Say '  Completed: Windows is healthy.' 'Green' }
+    } else { Say '  Completed: Windows is healthy' 'Green' }
 }
 
 # Windows notification (shown as from Windows PowerShell); only used by the scheduled clean

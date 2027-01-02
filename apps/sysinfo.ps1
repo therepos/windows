@@ -482,7 +482,7 @@ function Read-Footer([string]$Again, [switch]$Stay) {
     Read-Menu '1' -Footer
 }
 # A question answered no, or left blank: says so, and the next Read-Footer shows the menu again at once
-function Say-Cancelled([string]$Text = 'Cancelled.') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
+function Say-Cancelled([string]$Text = 'Cancelled') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
 # Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
 function Read-Confirm([string]$Prompt) { return ("$(Read-Ask "$Prompt [y/N]")".Trim() -in 'y', 'yes') }
 # <<< menukey
@@ -823,8 +823,8 @@ function Show-ReportResult([string]$Path, [hashtable]$Advice, [string]$One, [str
         }
     }
     Write-Host ''
-    if ($notes) { Say "  $notes smaller note$(if ($notes -ne 1) { 's' }) in the report." 'Gray' }
-    if ($script:ReportSkipped.Count) { Say "  $($script:ReportSkipped.Count) check$(if ($script:ReportSkipped.Count -ne 1) { 's' }) did not finish (named in the report)." 'Yellow' }
+    if ($notes) { Say "  $notes smaller note$(if ($notes -ne 1) { 's' }) in the report" 'Gray' }
+    if ($script:ReportSkipped.Count) { Say "  $($script:ReportSkipped.Count) check$(if ($script:ReportSkipped.Count -ne 1) { 's' }) did not finish (named in the report)" 'Yellow' }
     Say '  Report saved:' 'Green'
     Say-More $Path -Whole
 }
@@ -1141,19 +1141,19 @@ $LaptopSections = @(
 
 # Screen result per finding key (Add-Flag <text> <key> <detail>): Rank 1 = act now, 2 = worth fixing
 $HealthAdvice = @{
-    diskbad   = @{ Rank = 1; Say = 'The disk reports faults'; Do = 'Back up all files now, then have the disk replaced.' }
-    diskfull  = @{ Rank = 1; Say = 'A drive is almost full'; Do = "Free up space (the 'cleanup' script helps)." }
-    antivirus = @{ Rank = 1; Say = 'Virus protection is off or out of date'; Do = 'Open Windows Security, turn protection on and update it.' }
-    restart   = @{ Rank = 1; Say = 'A restart is waiting'; Do = 'Restart now (Start > Power > Restart).' }
-    updates   = @{ Rank = 1; Say = 'Windows has not been updated for a while'; Do = 'Settings > Windows Update > Check for updates.' }
-    hot       = @{ Rank = 1; Say = 'The battery is hot'; Do = 'Unplug the phone and let it cool.' }
-    storage   = @{ Rank = 1; Say = 'Storage is almost full'; Do = 'Delete unneeded photos, videos or apps.' }
-    patch     = @{ Rank = 1; Say = 'The phone has not had a security update for a while'; Do = 'Settings > System > Software update.' }
-    battery   = @{ Rank = 2; Say = 'The battery is worn'; Do = 'Have it replaced when it no longer lasts long enough.' }
-    protect   = @{ Rank = 2; Say = 'A security protection is off'; Do = 'Tell IT, or whoever set up this PC.' }
-    driver    = @{ Rank = 2; Say = 'A device has a driver problem'; Do = 'Install driver updates from the PC maker.' }
-    crash     = @{ Rank = 2; Say = 'The PC has crashed or lost power recently'; Do = 'If it keeps happening, show the report to whoever supports this PC.' }
-    appcrash  = @{ Rank = 2; Say = 'Apps have crashed'; Do = 'Update or reinstall the app that keeps crashing.' }
+    diskbad   = @{ Rank = 1; Say = 'The disk reports faults'; Do = 'Back up all files now, then have the disk replaced' }
+    diskfull  = @{ Rank = 1; Say = 'A drive is almost full'; Do = "Free up space (the 'cleanup' script helps)" }
+    antivirus = @{ Rank = 1; Say = 'Virus protection is off or out of date'; Do = 'Open Windows Security, turn protection on and update it' }
+    restart   = @{ Rank = 1; Say = 'A restart is waiting'; Do = 'Restart now (Start > Power > Restart)' }
+    updates   = @{ Rank = 1; Say = 'Windows has not been updated for a while'; Do = 'Settings > Windows Update > Check for updates' }
+    hot       = @{ Rank = 1; Say = 'The battery is hot'; Do = 'Unplug the phone and let it cool' }
+    storage   = @{ Rank = 1; Say = 'Storage is almost full'; Do = 'Delete unneeded photos, videos or apps' }
+    patch     = @{ Rank = 1; Say = 'The phone has not had a security update for a while'; Do = 'Settings > System > Software update' }
+    battery   = @{ Rank = 2; Say = 'The battery is worn'; Do = 'Have it replaced when it no longer lasts long enough' }
+    protect   = @{ Rank = 2; Say = 'A security protection is off'; Do = 'Tell IT, or whoever set up this PC' }
+    driver    = @{ Rank = 2; Say = 'A device has a driver problem'; Do = 'Install driver updates from the PC maker' }
+    crash     = @{ Rank = 2; Say = 'The PC has crashed or lost power recently'; Do = 'If it keeps happening, show the report to whoever supports this PC' }
+    appcrash  = @{ Rank = 2; Say = 'Apps have crashed'; Do = 'Update or reinstall the app that keeps crashing' }
 }
 
 # One live line while the report is written, then the result in plain words; the details stay in the report
@@ -1163,14 +1163,14 @@ function Write-HealthReport([string]$Path, [string]$Title, [string]$Subject, [st
     Write-Host ''
     Write-Report $Path $Title $Subject '' '' $Vars $Sections -Quiet
     Show-ReportResult $Path $HealthAdvice "1 thing needs attention on this $Thing" "{0} things need attention on this $Thing" @(
-        "No problems found on this $Thing.")
+        "No problems found on this $Thing")
     Say "  $Privacy" 'Gray'
 }
 
 function Get-LaptopReport {
     $name = Get-LaptopModelName
     Write-HealthReport (Get-FreeFile (Join-Path $OutDir "Data System $(ConvertTo-OneWord $name) $Stamp.txt")) 'WINDOWS' "Computer: $env:COMPUTERNAME" `
-        '1-2 minutes.' 'laptop' 'Holds serials, MACs and IPs: review before sharing.' @{ ModelName = $name } $LaptopSections
+        '1-2 minutes' 'laptop' 'Holds serials, MACs and IPs: review before sharing' @{ ModelName = $name } $LaptopSections
 }
 
 # =====================================================================
@@ -1187,18 +1187,18 @@ function Ensure-Adb {
     Say ""
     Say "  ADB is not installed. Installing it now (about 8 MB)." 'Gray'
     if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
-        Say "  Cannot auto-install: 'winget' is unavailable on this PC." 'Red'
-        Say-More "Install 'App Installer' from the Microsoft Store, then try again."
+        Say "  Cannot auto-install: 'winget' is unavailable on this PC" 'Red'
+        Say-More "Install 'App Installer' from the Microsoft Store, then try again"
         return $false
     }
     $script:Progress = $null
     [void](Invoke-Step 'Installing ADB' 'winget.exe' @('install', '--id', 'Google.PlatformTools', '-e',
         '--accept-source-agreements', '--accept-package-agreements', '--disable-interactivity') (Join-Path $env:LOCALAPPDATA 'sysinfo\install.log'))
     Sync-Path
-    if (Get-Command adb -ErrorAction SilentlyContinue) { Say "  ADB installed." 'Green'; return $true }
+    if (Get-Command adb -ErrorAction SilentlyContinue) { Say "  ADB installed" 'Green'; return $true }
 
     $guess = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links'
-    if (Test-Path (Join-Path $guess 'adb.exe')) { $env:Path += ";$guess"; Say "  ADB installed." 'Green'; return $true }
+    if (Test-Path (Join-Path $guess 'adb.exe')) { $env:Path += ";$guess"; Say "  ADB installed" 'Green'; return $true }
 
     Say '  ADB is installed. Close this window and run the tool again to use it.' 'Yellow'
     return $false
@@ -1209,11 +1209,11 @@ function Wait-ForPhone {
     Say ""
     Say-More "On the phone, do this first:"
     Say-More "  1. Settings > About phone > Software information"
-    Say-More "     Tap 'Build number' 7 times to unlock Developer options."
-    Say-More "  2. Settings > Developer options > turn on 'USB debugging'."
-    Say-More "  3. Plug the phone into this laptop with a USB cable."
-    Say-More "  4. Set the USB mode to 'File transfer' (swipe down to change it)."
-    Say-More "  5. Unlock the screen and tap Allow on the debugging pop-up."
+    Say-More "     Tap 'Build number' 7 times to unlock Developer options"
+    Say-More "  2. Settings > Developer options > turn on 'USB debugging'"
+    Say-More "  3. Plug the phone into this laptop with a USB cable"
+    Say-More "  4. Set the USB mode to 'File transfer' (swipe down to change it)"
+    Say-More "  5. Unlock the screen and tap Allow on the debugging pop-up"
     Say ""
     $sw = [Diagnostics.Stopwatch]::StartNew()
     Write-LiveLine 'Waiting for the phone' $sw.Elapsed
@@ -1222,15 +1222,15 @@ function Wait-ForPhone {
     for ($i = 0; $i -lt 120; $i++) {
         $list = @((adb devices) -split "`n" | Where-Object { $_ -match "`t" } | ForEach-Object { $_.Trim() })
         $ready = @($list | Where-Object { $_ -match "`tdevice$" })
-        if ($ready.Count) { Say "  Phone connected and authorised." 'Green'; return ($ready[0] -split "`t")[0] }
+        if ($ready.Count) { Say "  Phone connected and authorised" 'Green'; return ($ready[0] -split "`t")[0] }
         if (($list -match "`tunauthorized") -and -not $warned) {
-            Say "  Phone seen, but not authorised yet." 'Yellow'
-            Say-More "Unlock the screen and tap ALLOW (tick 'Always allow')."
+            Say "  Phone seen, but not authorised yet" 'Yellow'
+            Say-More "Unlock the screen and tap ALLOW (tick 'Always allow')"
             $warned = $true
         }
         for ($t = 0; $t -lt 8; $t++) { Write-LiveLine 'Waiting for the phone' $sw.Elapsed; Start-Sleep -Milliseconds 250 }
     }
-    Say "  Timed out waiting for the phone." 'Red'
+    Say "  Timed out waiting for the phone" 'Red'
     Say-More "Try a different USB cable or port. On the phone, Developer options > 'Revoke USB debugging authorisations', then run this again."
 }
 
@@ -1372,7 +1372,7 @@ function Get-PhoneReport {
     $adb = (Get-Command adb).Source
     $model = "$(& $adb -s $serial shell getprop ro.product.model)".Trim()
     Write-HealthReport (Get-FreeFile (Join-Path $OutDir "Data Phone $(ConvertTo-OneWord $model) $Stamp.txt")) 'ANDROID' "Device: $model" `
-        'about a minute. Keep it plugged in and unlocked.' 'phone' 'Holds serials and IPs: review before sharing.' `
+        'about a minute. Keep it plugged in and unlocked.' 'phone' 'Holds serials and IPs: review before sharing' `
         @{ Adb = $adb; Serial = $serial } $PhoneSections
 }
 
@@ -1632,7 +1632,7 @@ function Switch-Shortcut([switch]$KeepCopy) {
         if ($stale) {
             $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
             $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
-            Say "  Could not download the latest version; kept the previous copy$v." 'Yellow'
+            Say "  Could not download the latest version; kept the previous copy$v" 'Yellow'
         }
         if ((Get-ExecutionPolicy) -in 'Restricted', 'AllSigned') {
             Say "  Windows policy blocks scripts here. Ask IT to allow RemoteSigned." 'Yellow'
@@ -1949,7 +1949,7 @@ function Add-AgentLine([string]$Text = '') { $script:AgentOut.Add($Text) }
 function Add-AgentSection([string]$Title) { Add-AgentLine ''; Add-AgentLine "========== $Title ==========" }
 function Add-AgentSub([string]$Title) { Add-AgentLine ''; Add-AgentLine "---- $Title ----" }
 # -Items: names after the text, on one line in the report and one to a line on screen (Show-AgentFlags).
-# -Short: what the screen says instead of a text over 72 characters
+# -Short: what the screen says instead of a text over 72 characters. The report writes sentences, the screen no full stop
 function Add-AgentFlag([string]$Text, [string[]]$Items, [string]$Short) {
     $flag = if ($Items) { "$Text $($Items -join ', ')." } else { $Text }
     if ($script:AgentFlags.Contains($flag)) { return }
@@ -1959,7 +1959,7 @@ function Add-AgentFlag([string]$Text, [string[]]$Items, [string]$Short) {
 function Show-AgentFlags {
     foreach ($flag in $script:AgentFlags) {
         $list = $script:AgentFlagLists[$flag]
-        if (-not $list.Items) { Say "  $(if ($list.Short -and $flag.Length -gt 72) { $list.Short } else { $flag })" 'Yellow' }
+        if (-not $list.Items) { Say "  $(if ($list.Short -and $flag.Length -gt 72) { $list.Short } else { $flag.TrimEnd('.') })" 'Yellow' }
         elseif ($list.Head.Length -le 30) { Say-List $list.Head $list.Items 'Yellow' }
         else {
             # A heading too long to share a line with: its list stands 2 in under it
@@ -2127,21 +2127,21 @@ function Invoke-AgentScan {
 
     Say ''
     if (-not $found.Count) {
-        Say '  No known monitoring agent found.' 'Green'
+        Say '  No known monitoring agent found' 'Green'
     } else {
         $wide = ($found | ForEach-Object { $_.Agent.Label.Length } | Measure-Object -Maximum).Maximum
         Say-List 'Known agents:' @($found | ForEach-Object {
             "{0}  {1}{2}" -f $_.Agent.Label.PadRight($wide), $Categories[$_.Agent.Cat].Name, $(if (-not $_.Running) { '  not running' })
         })
     }
-    Say ("  {0} other third-party services, {1} processes listed in the report." -f $script:ScanOther, $script:ScanProcs) 'Gray'
+    Say ("  {0} other third-party services, {1} processes listed in the report" -f $script:ScanOther, $script:ScanProcs) 'Gray'
     Show-AgentFlags
     Say ''
     if ($file) {
         Say '  Report saved:' 'Green'
         Say-More $file -Whole
     } else {
-        Say '  Could not save the report file.' 'Red'
+        Say '  Could not save the report file' 'Red'
     }
 }
 
@@ -2166,7 +2166,7 @@ function Move-OldName {
         }
         if ($moved) {
             if (-not (Test-Shortcut)) { Switch-Shortcut }
-            Say "  Shortcut renamed: type sysinfo from now on." 'Gray'
+            Say "  Shortcut renamed: type sysinfo from now on" 'Gray'
         }
         $old = Join-Path $env:LOCALAPPDATA 'systeminfo'
         if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force }

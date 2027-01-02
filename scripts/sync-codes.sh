@@ -109,7 +109,7 @@ BLOCK
 # stands Esc Back: it goes back to the screen the question came from. It returns nothing and sets $script:AskBack. Enter
 # alone returns '' where the prompt says what that keeps ([8080], (blank = none)) or with -Blank, and is Back elsewhere
 #   Write-Banner 'Zipper > Settings'; Write-Option '1' 'Password|saved'; Write-Option '2' 'Back'; $k = Read-Menu $k
-#   $port = Read-Ask "Port [$port]"; if ($script:AskBack) { Say-Cancelled 'Port unchanged.'; return }
+#   $port = Read-Ask "Port [$port]"; if ($script:AskBack) { Say-Cancelled 'Port unchanged'; return }
 # shellcheck disable=SC2034  # read via ${!var} below
 BLOCK_menukey=$(cat <<'BLOCK'
 # The menu being built by Write-Option; Read-Menu draws it
@@ -440,7 +440,7 @@ function Read-Footer([string]$Again, [switch]$Stay) {
     Read-Menu '1' -Footer
 }
 # A question answered no, or left blank: says so, and the next Read-Footer shows the menu again at once
-function Say-Cancelled([string]$Text = 'Cancelled.') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
+function Say-Cancelled([string]$Text = 'Cancelled') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
 # Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
 function Read-Confirm([string]$Prompt) { return ("$(Read-Ask "$Prompt [y/N]")".Trim() -in 'y', 'yes') }
 BLOCK
@@ -782,7 +782,7 @@ function Switch-Shortcut([switch]$KeepCopy) {
         if ($stale) {
             $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
             $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
-            Say "  Could not download the latest version; kept the previous copy$v." 'Yellow'
+            Say "  Could not download the latest version; kept the previous copy$v" 'Yellow'
         }
         if ((Get-ExecutionPolicy) -in 'Restricted', 'AllSigned') {
             Say "  Windows policy blocks scripts here. Ask IT to allow RemoteSigned." 'Yellow'
@@ -1171,7 +1171,7 @@ function Add-AgentLine([string]$Text = '') { $script:AgentOut.Add($Text) }
 function Add-AgentSection([string]$Title) { Add-AgentLine ''; Add-AgentLine "========== $Title ==========" }
 function Add-AgentSub([string]$Title) { Add-AgentLine ''; Add-AgentLine "---- $Title ----" }
 # -Items: names after the text, on one line in the report and one to a line on screen (Show-AgentFlags).
-# -Short: what the screen says instead of a text over 72 characters
+# -Short: what the screen says instead of a text over 72 characters. The report writes sentences, the screen no full stop
 function Add-AgentFlag([string]$Text, [string[]]$Items, [string]$Short) {
     $flag = if ($Items) { "$Text $($Items -join ', ')." } else { $Text }
     if ($script:AgentFlags.Contains($flag)) { return }
@@ -1181,7 +1181,7 @@ function Add-AgentFlag([string]$Text, [string[]]$Items, [string]$Short) {
 function Show-AgentFlags {
     foreach ($flag in $script:AgentFlags) {
         $list = $script:AgentFlagLists[$flag]
-        if (-not $list.Items) { Say "  $(if ($list.Short -and $flag.Length -gt 72) { $list.Short } else { $flag })" 'Yellow' }
+        if (-not $list.Items) { Say "  $(if ($list.Short -and $flag.Length -gt 72) { $list.Short } else { $flag.TrimEnd('.') })" 'Yellow' }
         elseif ($list.Head.Length -le 30) { Say-List $list.Head $list.Items 'Yellow' }
         else {
             # A heading too long to share a line with: its list stands 2 in under it
@@ -1539,8 +1539,8 @@ function Show-ReportResult([string]$Path, [hashtable]$Advice, [string]$One, [str
         }
     }
     Write-Host ''
-    if ($notes) { Say "  $notes smaller note$(if ($notes -ne 1) { 's' }) in the report." 'Gray' }
-    if ($script:ReportSkipped.Count) { Say "  $($script:ReportSkipped.Count) check$(if ($script:ReportSkipped.Count -ne 1) { 's' }) did not finish (named in the report)." 'Yellow' }
+    if ($notes) { Say "  $notes smaller note$(if ($notes -ne 1) { 's' }) in the report" 'Gray' }
+    if ($script:ReportSkipped.Count) { Say "  $($script:ReportSkipped.Count) check$(if ($script:ReportSkipped.Count -ne 1) { 's' }) did not finish (named in the report)" 'Yellow' }
     Say '  Report saved:' 'Green'
     Say-More $Path -Whole
 }

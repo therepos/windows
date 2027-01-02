@@ -432,7 +432,7 @@ function Read-Footer([string]$Again, [switch]$Stay) {
     Read-Menu '1' -Footer
 }
 # A question answered no, or left blank: says so, and the next Read-Footer shows the menu again at once
-function Say-Cancelled([string]$Text = 'Cancelled.') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
+function Say-Cancelled([string]$Text = 'Cancelled') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
 # Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
 function Read-Confirm([string]$Prompt) { return ("$(Read-Ask "$Prompt [y/N]")".Trim() -in 'y', 'yes') }
 # <<< menukey
@@ -541,7 +541,7 @@ function Switch-Shortcut([switch]$KeepCopy) {
         if ($stale) {
             $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
             $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
-            Say "  Could not download the latest version; kept the previous copy$v." 'Yellow'
+            Say "  Could not download the latest version; kept the previous copy$v" 'Yellow'
         }
         if ((Get-ExecutionPolicy) -in 'Restricted', 'AllSigned') {
             Say "  Windows policy blocks scripts here. Ask IT to allow RemoteSigned." 'Yellow'
@@ -595,7 +595,7 @@ function Enable-Script([string]$Name) {
         if ($fetched) { return }
         $v = Get-CopyVersion $Name
         $v = if ($v) { " (version $v)" } else { '' }
-        return @{ Text = "$Name on$v, but the download failed: this is the copy saved before."; Color = 'Yellow' }
+        return @{ Text = "$Name on$v, but the download failed: this is the copy saved before"; Color = 'Yellow' }
     } catch {
         return @{ Text = "Could not turn $Name on: $($_.Exception.Message)"; Color = 'Red' }
     }
@@ -665,8 +665,8 @@ function Show-Scripts {
         Clear-Host
         Write-Banner 'Shortcuts > Scripts'
         # One status line: what went wrong, else how to use the list. The rest goes on under it
-        $use = if ($items.Count) { "On: type its name at the PowerShell prompt to run it.$(if ($pages -gt 1) { " Page $($page + 1) of $pages" })" } else { 'Nothing to show.' }
-        $gone = 'Script list not loaded (no connection?): only shortcuts that are on.'
+        $use = if ($items.Count) { "On: type its name at the PowerShell prompt to run it$(if ($pages -gt 1) { ". Page $($page + 1) of $pages." })" } else { 'Nothing to show' }
+        $gone = 'Script list not loaded (no connection?): only shortcuts that are on'
         if ($note) {
             Say "  $($note.Text)" $note.Color
             if (-not $script:CatalogLoaded) { Say-More $gone }
@@ -704,7 +704,7 @@ function Show-Scripts {
 function Invoke-Update {
     $script:Reopen = $false
     $names = @(Get-OnNames)
-    if (-not $names.Count) { Say-Cancelled 'No shortcut is on.'; return }
+    if (-not $names.Count) { Say-Cancelled 'No shortcut is on'; return }
     $failed = 0
     foreach ($n in $names) {
         $ScriptUrl = Get-ScriptUrl $n
@@ -724,7 +724,7 @@ function Invoke-Update {
     Say ''
     if ($failed) { Say "  Completed: $($names.Count - $failed) updated, $failed failed. Check the connection and try again." 'Yellow' }
     else { Say "  Completed: $($names.Count) updated" 'Green' }
-    if ($script:Reopen) { Say-More 'Back opens the new version of Shortcuts.' }
+    if ($script:Reopen) { Say-More 'Back opens the new version of Shortcuts' }
 }
 
 # >>> layout

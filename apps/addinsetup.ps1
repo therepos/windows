@@ -446,7 +446,7 @@ function Read-Footer([string]$Again, [switch]$Stay) {
     Read-Menu '1' -Footer
 }
 # A question answered no, or left blank: says so, and the next Read-Footer shows the menu again at once
-function Say-Cancelled([string]$Text = 'Cancelled.') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
+function Say-Cancelled([string]$Text = 'Cancelled') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
 # Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
 function Read-Confirm([string]$Prompt) { return ("$(Read-Ask "$Prompt [y/N]")".Trim() -in 'y', 'yes') }
 # <<< menukey
@@ -555,7 +555,7 @@ function Switch-Shortcut([switch]$KeepCopy) {
         if ($stale) {
             $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
             $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
-            Say "  Could not download the latest version; kept the previous copy$v." 'Yellow'
+            Say "  Could not download the latest version; kept the previous copy$v" 'Yellow'
         }
         if ((Get-ExecutionPolicy) -in 'Restricted', 'AllSigned') {
             Say "  Windows policy blocks scripts here. Ask IT to allow RemoteSigned." 'Yellow'
@@ -634,7 +634,7 @@ function Test-Folder([string]$path) {
 function Set-FolderSetting {
     while ($true) {
         $answer = "$(Read-Ask 'Add-in folder (blank = keep, d = Downloads)')".Trim().Trim('"').Trim("'")
-        if (-not $answer) { Say-Cancelled 'Add-in folder unchanged.'; return }
+        if (-not $answer) { Say-Cancelled 'Add-in folder unchanged'; return }
         if ($answer -eq 'd') { $Settings.Folder = $null; break }
         if (Test-Folder $answer) { $Settings.Folder = $answer; break }
         Say '  Cannot open this folder. Try again.' 'Yellow'
@@ -678,7 +678,7 @@ function Read-ListPick([string]$Title, [string]$Hint, [string[]]$Rows, [switch]$
     while ($true) {
         Clear-Host
         Write-Banner $Title
-        $use = "$Hint$(if ($pages -gt 1) { ". Page $($page + 1) of $pages" })"
+        $use = "$Hint$(if ($pages -gt 1) { ". Page $($page + 1) of $pages." })"
         if ($Done) { Say "  $Done" 'Green'; Say-More $use; $Done = '' } else { Say "  $use" 'Gray' }
         if ($Where) { Say-More $Where -Whole }
         if ($All) { Write-Option '1' 'All' }
@@ -776,8 +776,8 @@ function Wait-AppsClosed([string]$Title, [string[]]$Apps) {
         if (-not $open.Count) { return 'ok' }
         Clear-Host
         Write-Banner $Title
-        Say "  Close $($open -join ' and ') first." 'Yellow'
-        Say-More 'A change made while it runs is undone when it closes, or fails.'
+        Say "  Close $($open -join ' and ') first" 'Yellow'
+        Say-More 'A change made while it runs is undone when it closes, or fails'
         Write-Option '1' 'Retry'
         Write-Option '2' 'Back'
         $k = Read-Menu '1'
@@ -817,7 +817,7 @@ function Install-Addin($Addin) {
         Say "  $($Addin.Name)  ($($Addin.App))" 'Green'
         return $true
     } catch {
-        Say "  $($Addin.Name) not installed." 'Red'
+        Say "  $($Addin.Name) not installed" 'Red'
         Say-More $_.Exception.Message
         return $false
     }
@@ -830,9 +830,9 @@ function Invoke-Install {
         if (-not $addins.Count) {
             Clear-Host
             Write-Banner 'Add-in Setup > Install'
-            Say '  No add-in files (.xlam, .ppam, .dotm) in the add-in folder.' 'Yellow'
+            Say '  No add-in files (.xlam, .ppam, .dotm) in the add-in folder' 'Yellow'
             Say-More (Get-AddinFolder) -Whole
-            Say '  Put them there, or choose another folder in Settings.' 'Gray'
+            Say '  Put them there, or choose another folder in Settings' 'Gray'
             if ((Read-Footer) -eq '0') { return 'quit' }
             return
         }
@@ -857,8 +857,8 @@ function Invoke-Install {
             continue
         }
         Say ''
-        $sum = if ($chosen.Count -gt 1) { "Completed: $ok installed, $($chosen.Count - $ok) failed. " } else { '' }
-        Say "  ${sum}Close the Office apps and try again." 'Yellow'
+        $sum = if ($chosen.Count -gt 1) { "Completed: $ok installed, $($chosen.Count - $ok) failed. Close the Office apps and try again." } else { 'Close the Office apps and try again' }
+        Say "  $sum" 'Yellow'
         $next = Read-Footer -Again 'Install'
         if ($next -eq '0') { return 'quit' }
         if ($next -eq '2') { return }
@@ -949,9 +949,9 @@ function Remove-Addin($Item, $RegItems) {
         }
         return $true
     } catch {
-        Say "  $($Item.Name) not removed." 'Red'
+        Say "  $($Item.Name) not removed" 'Red'
         Say-More $_.Exception.Message
-        Say '  Close the Office apps and try again.' 'Yellow'
+        Say '  Close the Office apps and try again' 'Yellow'
         return $false
     }
 }
@@ -980,7 +980,7 @@ function Invoke-Remove {
         if ($item.Kind -eq 'file') { Say-More $item.Path -Whole } else { Say-More (Join-Path $item.RegPath $item.RegName) -Whole }
         Say ''
         # Kept or removed: straight back to the list. Only a failure stops
-        if (-not (Read-Confirm "Remove $($item.Name)?")) { Say-Cancelled 'Nothing removed.'; continue }
+        if (-not (Read-Confirm "Remove $($item.Name)?")) { Say-Cancelled 'Nothing removed'; continue }
         if (Remove-Addin $item $regItems) { $done = "$($item.Name) removed"; continue }
         $next = Read-Footer -Again 'Remove'
         if ($next -eq '0') { return 'quit' }

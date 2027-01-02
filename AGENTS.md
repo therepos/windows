@@ -120,7 +120,7 @@ These apply in every therepos repo. This repo's own rules, outside this section,
     Re-runs the bootstrap, or the local copy when
     started from a shortcut, in an admin Windows Terminal window (Windows ignores the default-terminal
     setting for admin windows); classic console when Terminal is missing. Once it opens, the original
-    window closes (only one window at a time); if the admin prompt is refused, it stays with `Cancelled.`
+    window closes (only one window at a time); if the admin prompt is refused, it stays with `Cancelled`
     The admin window stays open at a PowerShell prompt when the script ends (`-NoExit`). It starts with `-NoProfile`, so a slow
     or failing profile never touches the script's screens; only the profile's shortcut lines are run, after the script, so
     the shortcut names work there (those of the account that approved the prompt).
@@ -167,16 +167,18 @@ All screens look the same here and in therepos/proxmox, and proxmox sets the loo
 colours and spacing. A rule that differs here says why; anything else that differs is a mistake.
 
 - Five tags, each 6 wide. Four are added by `Say` from the colour: `[ OK ]` (Green) done or as it should be, `[INFO]` (Gray) a
-  neutral fact, `Cancelled.` or `Skipped.`, `[WARN]` (Yellow) take care, or an entry to correct, `[FAIL]` (Red) it did
+  neutral fact, `Cancelled` or `Skipped`, `[WARN]` (Yellow) take care, or an entry to correct, `[FAIL]` (Red) it did
   not work. The fifth, `[ASK?]` (Magenta), comes before a question or a value to type.
 - A screen starts at the left edge and is 79 wide, or as wide as a narrower window (`Get-ScreenWidth`): the rules of `Write-Banner` and `Read-Footer`
   are that wide, and `Say` continues a message that is wider under its own text, cut at a space, never a script by hand.
+- One sentence on screen ends without a full stop (`Nothing removed`); two or more keep them, also the last (`Cannot open this folder. Try again.`).
+  This holds for messages, the lines under them, questions and `Fix:` lines (lint checks), not for reports or text quoted from elsewhere.
 - A message or question is one line of at most 72 characters, its values left out (lint checks): a summary. What goes on
   from it is a `Say-More` line.
 - The text says the result without repeating the tag: no `DONE`, `FAILED`, `Error:`, `Warning:`. The last line of a job
   with several steps or items starts with `Completed:` and gives what worked and what did not (`Completed: 3 updated, 1 failed`),
   never `3 of 4`, which reads as progress. It is Yellow when anything failed; `Nothing to copy` is Gray (lint checks both).
-  One plain action has no `Completed:` (`Firewall rule added.`).
+  One plain action has no `Completed:` (`Firewall rule added`).
 - All other text on a screen (a line that goes on, a list, a heading above a question, a path) has no tag and starts under
   the message text, 7 in (the 6 of the tag and a space), through `Say-More`, never typed spaces and never in a colour (lint
   checks): `Say-More '  - item'` for a list, `-Whole` for a path or command to copy. A result starts right under its title and
@@ -190,7 +192,7 @@ colours and spacing. A rule that differs here says why; anything else that diffe
   and is Back where there is neither. So never `(blank = menu)` in the text (lint checks).
 - Back returns nothing (`Read-Confirm` and `Read-Key`: no) and sets `$script:AskBack`. Back changes nothing: ask before the first
   change, or say what stays. It is never the blank answer or a yes: where blank means something, or the work goes on after a no
-  (not `appupdate`'s `Close ... to retry?`: there Esc is a no and the update goes on), check `$script:AskBack` right after the question (lint checks the first): `if ($script:AskBack) { Say-Cancelled 'Folder unchanged.'; return }`.
+  (not `appupdate`'s `Close ... to retry?`: there Esc is a no and the update goes on), check `$script:AskBack` right after the question (lint checks the first): `if ($script:AskBack) { Say-Cancelled 'Folder unchanged'; return }`.
   A script whose menu leads to questions asks them inside the menu's loop, so Back shows the menu again (`filemap`, `sysinfo`, `lagcheck`).
 - A status line whose result is a list has its first item beside the heading and the rest lined up under it, one to a line, all in one
   column: `Say-List 'Skills:' $names 'Green'` (`say` block; lint checks), never names with commas. `-Width` gives the lists of several headings the
@@ -241,7 +243,7 @@ colours and spacing. A rule that differs here says why; anything else that diffe
   depth, as in therepos/proxmox. Its row shows the result (`[on]`/`[off]` or the new value), so its branch ends with
   `Read-Footer -Stay`, which stops only after a warning or failure; the menu keeps the picked row highlighted (pass the
   last key to `Read-Menu`), so Space or Enter flips it back (lint checks). A question answered no or left blank ends with
-  `Say-Cancelled 'Nothing removed.'`, which shows the menu again at once too. Only a result to read that the menu does not
+  `Say-Cancelled 'Nothing removed'`, which shows the menu again at once too. Only a result to read that the menu does not
   show stops with a plain `Read-Footer`. What a switch does goes in its name, never in a message
   after it (`Shortcut added` vanishes unread; lint checks). Turning
   something on or off asks first only when the same key does not bring it straight back.

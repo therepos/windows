@@ -148,7 +148,7 @@ Show-AgentFlags; Say-More '--'
 foreach ($f in $script:AgentFlags) {{ Say-More $f -Whole }}
 """)
         screen, report = out.split("--")
-        self.assertEqual(screen.split(), "[WARN] HTTPS to example.com is decrypted and inspected [WARN] Zscaler reacted to the peer transfer. [WARN] Can typically read content: a b".split())
+        self.assertEqual(screen.split(), "[WARN] HTTPS to example.com is decrypted and inspected [WARN] Zscaler reacted to the peer transfer [WARN] Can typically read content: a b".split())
         self.shows(long, report)
 
 

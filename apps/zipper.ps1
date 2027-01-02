@@ -127,7 +127,7 @@ function Get-SevenZip {
     $found = Find-SevenZip
     if ($found) { return $found }
 
-    Say '  7-Zip not found, so its standalone version (about 2 MB) is downloaded.' 'Gray'
+    Say '  7-Zip not found, so its standalone version (about 2 MB) is downloaded' 'Gray'
     Write-LiveLine 'Downloading 7-Zip'
     try {
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -143,7 +143,7 @@ function Get-SevenZip {
     }
     $exe = if ([Environment]::Is64BitOperatingSystem) { Join-Path $ToolDir 'x64\7za.exe' } else { Join-Path $ToolDir '7za.exe' }
     if (-not (Test-Path -LiteralPath $exe)) { $exe = Join-Path $ToolDir '7za.exe' }
-    if (Test-Path -LiteralPath $exe) { Say "  7-Zip ready." 'Green'; return $exe }
+    if (Test-Path -LiteralPath $exe) { Say "  7-Zip ready" 'Green'; return $exe }
     Say "  Could not get 7-Zip. Install it from https://www.7-zip.org first." 'Red'
     return $null
 }
@@ -563,7 +563,7 @@ function Read-Footer([string]$Again, [switch]$Stay) {
     Read-Menu '1' -Footer
 }
 # A question answered no, or left blank: says so, and the next Read-Footer shows the menu again at once
-function Say-Cancelled([string]$Text = 'Cancelled.') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
+function Say-Cancelled([string]$Text = 'Cancelled') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
 # Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
 function Read-Confirm([string]$Prompt) { return ("$(Read-Ask "$Prompt [y/N]")".Trim() -in 'y', 'yes') }
 # <<< menukey
@@ -603,14 +603,14 @@ function Get-Password([switch]$Confirm) {
         try { return ConvertFrom-Secure ($Settings.Password | ConvertTo-SecureString) } catch {}
     }
     # First use: ask once, save it (encrypted) for next time
-    Say-More "Zip password needed once, then remembered."
+    Say-More "Zip password needed once, then remembered"
     while ($true) {
         $s = Read-Ask 'Zip password' -AsSecureString
         if ($s.Length -eq 0) { return $null }
         if ($Confirm) {
             $again = Read-Ask 'Confirm password' -AsSecureString
             if ($script:AskBack) { return $null }
-            if ((ConvertFrom-Secure $again) -cne (ConvertFrom-Secure $s)) { Say "  Passwords differ, try again." 'Yellow'; continue }
+            if ((ConvertFrom-Secure $again) -cne (ConvertFrom-Secure $s)) { Say "  Passwords differ, try again" 'Yellow'; continue }
         }
         $Settings.Password = $s | ConvertFrom-SecureString
         Export-Settings
@@ -643,22 +643,22 @@ function Get-OutputDir([string]$source) {
 function Set-PasswordSetting {
     while ($true) {
         $s = Read-Ask 'New password (blank = keep current)' -AsSecureString
-        if ($s.Length -eq 0) { Say-Cancelled 'Password unchanged.'; return }
+        if ($s.Length -eq 0) { Say-Cancelled 'Password unchanged'; return }
         $c = Read-Ask 'Confirm password' -AsSecureString
-        if ($script:AskBack) { Say-Cancelled 'Password unchanged.'; return }
+        if ($script:AskBack) { Say-Cancelled 'Password unchanged'; return }
         if ((ConvertFrom-Secure $c) -ceq (ConvertFrom-Secure $s)) {
             $Settings.Password = $s | ConvertFrom-SecureString
             $script:SayWarned = $false
             return
         }
-        Say "  Passwords differ, try again." 'Yellow'
+        Say "  Passwords differ, try again" 'Yellow'
     }
 }
 
 function Set-OutDirSetting {
     while ($true) {
         $answer = Read-Ask "Save to folder (blank = same folder as the file)"
-        if ($script:AskBack) { Say-Cancelled 'Folder unchanged.'; return }
+        if ($script:AskBack) { Say-Cancelled 'Folder unchanged'; return }
         if ([string]::IsNullOrWhiteSpace($answer)) { $Settings.OutDir = $null; $script:SayWarned = $false; return }
         $path = [Environment]::ExpandEnvironmentVariables($answer.Trim().Trim('"').Trim("'"))
         New-Item -ItemType Directory -Path $path -Force -ErrorAction SilentlyContinue | Out-Null
@@ -675,7 +675,7 @@ function Set-OutDirSetting {
 function Set-SplitSetting {
     while ($true) {
         $answer = "$(Read-Ask "Split into parts of how many MB? (0 = never) [$DefaultSplitMB]")".Trim()
-        if ($script:AskBack) { Say-Cancelled 'Split size unchanged.'; return }
+        if ($script:AskBack) { Say-Cancelled 'Split size unchanged'; return }
         if (-not $answer) { $answer = "$DefaultSplitMB" }
         $mb = 0
         if ([int]::TryParse($answer, [ref]$mb) -and $mb -ge 0) {
@@ -683,7 +683,7 @@ function Set-SplitSetting {
             $script:SayWarned = $false
             return
         }
-        Say "  Type a whole number, e.g. 500." 'Yellow'
+        Say "  Type a whole number, e.g. 500" 'Yellow'
     }
 }
 
@@ -791,7 +791,7 @@ function Switch-Shortcut([switch]$KeepCopy) {
         if ($stale) {
             $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
             $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
-            Say "  Could not download the latest version; kept the previous copy$v." 'Yellow'
+            Say "  Could not download the latest version; kept the previous copy$v" 'Yellow'
         }
         if ((Get-ExecutionPolicy) -in 'Restricted', 'AllSigned') {
             Say "  Windows policy blocks scripts here. Ask IT to allow RemoteSigned." 'Yellow'
@@ -897,8 +897,8 @@ function Invoke-Zip {
     $args7z += $targets
 
     Say ""
-    Say "  $($targets.Count) item(s), $(Format-Size $total) before compression." 'Gray'
-    if ($split) { Say "  Over $SplitMB MB - will split into $SplitMB MB parts." 'Gray' }
+    Say "  $($targets.Count) item(s), $(Format-Size $total) before compression" 'Gray'
+    if ($split) { Say "  Over $SplitMB MB - will split into $SplitMB MB parts" 'Gray' }
     $r = Invoke-SevenZip 'Zipping' $args7z
     if ($r.Code -ge 2) {
         Get-ChildItem -LiteralPath $outDir -Filter "$(Split-Path $base -Leaf).7z*" | Remove-Item -Force -ErrorAction SilentlyContinue
@@ -921,8 +921,8 @@ function Invoke-Zip {
     Say ""
     Say "  Completed: $($saved.Count) file(s) saved" 'Green'
     foreach ($f in $saved) { Say-More ("{0}  ({1})" -f $f.FullName, (Format-Size $f.Length)) -Whole }
-    if ($r.Code -eq 1) { Say '  Some files were skipped.' 'Yellow'; Say-More "Details: $SevenZipLog" -Whole }
-    if ($saved.Count -gt 1) { Say "  Keep all parts together in one folder to unzip." 'Gray' }
+    if ($r.Code -eq 1) { Say '  Some files were skipped' 'Yellow'; Say-More "Details: $SevenZipLog" -Whole }
+    if ($saved.Count -gt 1) { Say "  Keep all parts together in one folder to unzip" 'Gray' }
 }
 
 # =====================================================================
@@ -984,7 +984,7 @@ function Invoke-Unzip {
                 $ok++
                 Say "  $stem extracted to:" 'Green'
                 Say-More $dest -Whole
-                Say '  Some files were skipped.' 'Yellow'
+                Say '  Some files were skipped' 'Yellow'
                 Say-More "Details: $SevenZipLog" -Whole
                 break
             }
@@ -998,7 +998,7 @@ function Invoke-Unzip {
         }
         if ($script:AskBack) { break }
     }
-    if ($skipped -eq $archives.Count -or ($script:AskBack -and -not $ok)) { Say-Cancelled 'Nothing extracted.'; return }
+    if ($skipped -eq $archives.Count -or ($script:AskBack -and -not $ok)) { Say-Cancelled 'Nothing extracted'; return }
     Say ""
     Say "  Completed: $ok extracted$(if ($ok -lt $archives.Count) { ", $($archives.Count - $ok) not extracted" })" $(if ($ok -eq $archives.Count) { 'Green' } else { 'Yellow' })
 }

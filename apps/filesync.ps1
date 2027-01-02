@@ -453,7 +453,7 @@ function Read-Footer([string]$Again, [switch]$Stay) {
     Read-Menu '1' -Footer
 }
 # A question answered no, or left blank: says so, and the next Read-Footer shows the menu again at once
-function Say-Cancelled([string]$Text = 'Cancelled.') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
+function Say-Cancelled([string]$Text = 'Cancelled') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
 # Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
 function Read-Confirm([string]$Prompt) { return ("$(Read-Ask "$Prompt [y/N]")".Trim() -in 'y', 'yes') }
 # <<< menukey
@@ -516,14 +516,14 @@ $Settings = [pscustomobject]@{ FolderA = $null; FolderB = $null }
 function Set-FolderSetting([string]$Which) {
     $current = $Settings."Folder$Which"
     $other   = if ($Which -eq 'A') { $Settings.FolderB } else { $Settings.FolderA }
-    Say-More "Folder ${Which}: type or drag it here (a drive like Z:\ works too)."
+    Say-More "Folder ${Which}: type or drag it here (a drive like Z:\ works too)"
     while ($true) {
         $answer = Read-Ask "Folder $Which$(if ($current) { " [$current]" })"
         if ($script:AskBack -or [string]::IsNullOrWhiteSpace($answer)) { $script:SayWarned = $false; return }
         $p = Resolve-Folder $answer
         if (-not $p) { continue }
         if (Test-Overlap $p $other) {
-            Say "  Folder A and Folder B cannot be the same, or one inside the other." 'Yellow'
+            Say "  Folder A and Folder B cannot be the same, or one inside the other" 'Yellow'
             continue
         }
         $Settings."Folder$Which" = $p
@@ -537,7 +537,7 @@ function Confirm-Folders([string[]]$Which = @('A', 'B')) {
     foreach ($w in $Which) {
         $cur = $Settings."Folder$w"
         if ($cur -and (Test-PathQuiet $cur 'Container')) { continue }
-        if ($cur) { Say "  Folder $w is not available right now." 'Yellow'; Say-More $cur -Whole }
+        if ($cur) { Say "  Folder $w is not available right now" 'Yellow'; Say-More $cur -Whole }
         Set-FolderSetting $w
         if (-not (Test-PathQuiet $Settings."Folder$w" 'Container')) { Say-Cancelled; return $false }
     }
@@ -648,7 +648,7 @@ function Switch-Shortcut([switch]$KeepCopy) {
         if ($stale) {
             $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
             $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
-            Say "  Could not download the latest version; kept the previous copy$v." 'Yellow'
+            Say "  Could not download the latest version; kept the previous copy$v" 'Yellow'
         }
         if ((Get-ExecutionPolicy) -in 'Restricted', 'AllSigned') {
             Say "  Windows policy blocks scripts here. Ask IT to allow RemoteSigned." 'Yellow'
@@ -989,7 +989,7 @@ function Show-Errors([string[]]$errors, [switch]$Failed) {
     $show = @($errors | Select-Object -First $(if ($Failed) { $errors.Count } else { 10 }))
     if ($errors.Count -gt $show.Count) { $show += "... and $($errors.Count - 10) more" }
     Say-List "$(if ($Failed) { 'Failed' } else { 'Not read' }) ($($errors.Count)):" $show 'Yellow'
-    Say-More "Usual fixes: close the file if it is open, check the folder opens in File Explorer, or for OneDrive files choose 'Always keep on this device'."
+    Say-More "Usual fixes: close the file if it is open, check the folder opens in File Explorer, or for OneDrive files choose 'Always keep on this device'"
 }
 
 # Everything Compare found, as one text file in Downloads; returns its path
@@ -1032,7 +1032,7 @@ function Invoke-Compare {
         # The first menu follows the scan on its screen; after a view it gets a fresh one
         if ($first) { Say "" } else { Clear-Host; Write-Banner $top }
         $first = $false
-        if (-not $c.MissingA.Count -and -not $c.MissingB.Count -and -not $c.Different.Count) { Say "  A and B have the same files." 'Green' }
+        if (-not $c.MissingA.Count -and -not $c.MissingB.Count -and -not $c.Different.Count) { Say "  A and B have the same files" 'Green' }
         Say-More "A: $($c.A.Map.Count) file(s)    B: $($c.B.Map.Count) file(s)"
         Write-Option '1' "Missing from B (only in A)|$($c.MissingB.Count)"
         Write-Option '2' "Missing from A (only in B)|$($c.MissingA.Count)"
@@ -1066,18 +1066,18 @@ function Show-Done([string]$Head, [string[]]$Done, [string]$Current) {
 # Each step of a job returns 'done' (or has a note to read), 'none' (nothing to do) or 'no' (declined). When a
 # question was answered no and no step did anything, there is no result to read: back to the menu at once
 function Close-Job([string[]]$Steps) {
-    if ($Steps -contains 'no' -and $Steps -notcontains 'done') { Say-Cancelled 'Nothing changed.' }
+    if ($Steps -contains 'no' -and $Steps -notcontains 'done') { Say-Cancelled 'Nothing changed' }
 }
 
 # Copy the files in $Missing from $Source into Folder $ToName; nothing there is ever replaced
 function Copy-Missing([string]$FromName, [string]$ToName, $Source, [string[]]$Missing) {
     $to = $Settings."Folder$ToName"
     Say ""
-    if (-not $Missing.Count) { Say "  $FromName -> ${ToName}: nothing to copy, $ToName already has every file in $FromName." 'Gray'; return 'none' }
+    if (-not $Missing.Count) { Say "  $FromName -> ${ToName}: nothing to copy, $ToName already has every file in $FromName" 'Gray'; return 'none' }
     $title = "$FromName -> ${ToName}: FILES TO COPY"
     Show-List $title $Missing
     Say ""
-    if (-not (Confirm-Action "Copy $($Missing.Count) file(s) into Folder ${ToName}?" $title $Missing)) { Say "  Skipped." 'Gray'; return 'no' }
+    if (-not (Confirm-Action "Copy $($Missing.Count) file(s) into Folder ${ToName}?" $title $Missing)) { Say "  Skipped" 'Gray'; return 'no' }
 
     $n = 0; $current = ''
     $copied = New-Object System.Collections.Generic.List[string]
@@ -1119,7 +1119,7 @@ function Confirm-Scan($c) {
 function Invoke-Sync([bool]$AtoB, [bool]$BtoA) {
     $c = Get-Comparison
     if (-not (Confirm-Scan $c)) { return }
-    if ($c.Elsewhere.Count) { Say "  $($c.Elsewhere.Count) file(s) not copied: the other side has them in another folder." 'Yellow' }
+    if ($c.Elsewhere.Count) { Say "  $($c.Elsewhere.Count) file(s) not copied: the other side has them in another folder" 'Yellow' }
     Close-Job @(
         if ($AtoB) { Copy-Missing 'A' 'B' $c.A.Map $c.MissingB }
         # Back at a question ends the job; what was copied before it stays
@@ -1146,15 +1146,15 @@ function Invoke-Update([bool]$AtoB, [bool]$BtoA, $c = $null) {
     }
     if ($other.Count) {
         $side = if ($AtoB) { 'B' } else { 'A' }
-        Say "  $($other.Count) file(s) newer in $side left alone (use $(if ($AtoB) { '6' } else { '5' }) or 7 for those)." 'Yellow'
+        Say "  $($other.Count) file(s) newer in $side left alone (use $(if ($AtoB) { '6' } else { '5' }) or 7 for those)" 'Yellow'
         Say ""
     }
     if (-not $todo.Count) {
-        Say "  Nothing to replace." 'Gray'
+        Say "  Nothing to replace" 'Gray'
         $miss = $null
         if ($AtoB -and -not $BtoA) { $miss = @{ To = 'B'; N = $c.MissingB.Count; Key = '2 (Add: A -> B)' } }
         if ($BtoA -and -not $AtoB) { $miss = @{ To = 'A'; N = $c.MissingA.Count; Key = '3 (Add: B -> A)' } }
-        if ($miss -and $miss.N) { Say "  $($miss.N) file(s) are missing from $($miss.To); use $($miss.Key) to copy them." 'Yellow' }
+        if ($miss -and $miss.N) { Say "  $($miss.N) file(s) are missing from $($miss.To); use $($miss.Key) to copy them" 'Yellow' }
         return $(if ($tied.Count) { 'done' } else { 'none' })
     }
     $title = 'OLDER COPIES TO REPLACE WITH THE NEWER VERSION'
@@ -1164,10 +1164,10 @@ function Invoke-Update([bool]$AtoB, [bool]$BtoA, $c = $null) {
     # The older copy goes to the Recycle Bin where its drive has one; elsewhere it is overwritten
     $bin = @{ A = (Test-RecycleBin $Settings.FolderA); B = (Test-RecycleBin $Settings.FolderB) }
     foreach ($side in @($todo | ForEach-Object { if ($_.Newer -eq 'A') { 'B' } else { 'A' } } | Select-Object -Unique)) {
-        if ($bin[$side]) { Say "  Older copies in $side go to the Recycle Bin." 'Gray' }
-        else { Say "  No Recycle Bin on Folder ${side}'s drive: older copies there are gone for good." 'Yellow' }
+        if ($bin[$side]) { Say "  Older copies in $side go to the Recycle Bin" 'Gray' }
+        else { Say "  No Recycle Bin on Folder ${side}'s drive: older copies there are gone for good" 'Yellow' }
     }
-    if (-not (Confirm-Action "Replace $($todo.Count) older file(s)?" $title $lines -Critical)) { Say "  Skipped." 'Gray'; return 'no' }
+    if (-not (Confirm-Action "Replace $($todo.Count) older file(s)?" $title $lines -Critical)) { Say "  Skipped" 'Gray'; return 'no' }
 
     Add-Type -AssemblyName Microsoft.VisualBasic
     $script:HoldingN = 0
@@ -1207,7 +1207,7 @@ function Invoke-Update([bool]$AtoB, [bool]$BtoA, $c = $null) {
     } finally { Show-Done 'Replaced:' $done $current }
     foreach ($h in @($holdings.Keys)) { Clear-Holding $h }
     Say "  Completed: $($done.Count) updated$(if ($failed.Count) { ", $($failed.Count) failed" })" $(if ($failed.Count) { 'Yellow' } else { 'Green' })
-    if ($script:HoldingN) { Say "  $script:HoldingN older file(s) had paths too long for the Recycle Bin." 'Yellow'; Say-More "They went in through ~filesync-bin; restoring puts them back there." }
+    if ($script:HoldingN) { Say "  $script:HoldingN older file(s) had paths too long for the Recycle Bin" 'Yellow'; Say-More "They went in through ~filesync-bin; restoring puts them back there" }
     Show-Errors $failed -Failed
     return 'done'
 }
@@ -1218,7 +1218,7 @@ function Invoke-Update([bool]$AtoB, [bool]$BtoA, $c = $null) {
 function Invoke-FullSync {
     $c = Get-Comparison
     if (-not (Confirm-Scan $c)) { return }
-    if ($c.Elsewhere.Count) { Say "  $($c.Elsewhere.Count) file(s) not copied: the other side has them in another folder." 'Yellow' }
+    if ($c.Elsewhere.Count) { Say "  $($c.Elsewhere.Count) file(s) not copied: the other side has them in another folder" 'Yellow' }
     Close-Job @(
         Copy-Missing 'A' 'B' $c.A.Map $c.MissingB
         if (-not $script:AskBack) { Copy-Missing 'B' 'A' $c.B.Map $c.MissingA }
@@ -1333,8 +1333,8 @@ function Invoke-Duplicates([string]$Which) {
     $groupCount = @($groups.Keys | Where-Object { $groups[$_].Count -gt 1 }).Count
     Show-Errors $errors
     Say ""
-    Say-More "$Which has $($m.Map.Count) file(s)."
-    if (-not $todo.Count) { Say "  No duplicates in $Which." 'Green'; return }
+    Say-More "$Which has $($m.Map.Count) file(s)"
+    if (-not $todo.Count) { Say "  No duplicates in $Which" 'Green'; return }
 
     Say ""
     Say-More "DUPLICATES IN $Which ($groupCount file(s) exist more than once, $($todo.Count) extra cop$(if ($todo.Count -eq 1) { 'y' } else { 'ies' }), $(Format-Size $bytes))"
@@ -1345,15 +1345,15 @@ function Invoke-Duplicates([string]$Which) {
 
     $bin = Test-RecycleBin $root
     if ($bin) {
-        if (-not (Confirm-Action "Send $($todo.Count) file(s) to the Recycle Bin?" $title $lines -Critical)) { Say-Cancelled 'Nothing deleted.'; return }
+        if (-not (Confirm-Action "Send $($todo.Count) file(s) to the Recycle Bin?" $title $lines -Critical)) { Say-Cancelled 'Nothing deleted'; return }
     } else {
         if ($lines.Count -gt $Preview) {
             $view = Read-Key 'View the full list first? [y/N]' 'yn' 'n'
-            if ($script:AskBack) { Say-Cancelled 'Nothing deleted.'; return }
+            if ($script:AskBack) { Say-Cancelled 'Nothing deleted'; return }
             if ($view -eq 'y') { Show-Page $title $lines; Say "" }
         }
-        Say "  No Recycle Bin on this drive: deleted files cannot be restored." 'Yellow'
-        if ("$(Read-Ask "Type yes to delete $($todo.Count) file(s) for good")".Trim() -ne 'yes') { Say-Cancelled 'Nothing deleted.'; return }
+        Say "  No Recycle Bin on this drive: deleted files cannot be restored" 'Yellow'
+        if ("$(Read-Ask "Type yes to delete $($todo.Count) file(s) for good")".Trim() -ne 'yes') { Say-Cancelled 'Nothing deleted'; return }
     }
 
     Add-Type -AssemblyName Microsoft.VisualBasic
@@ -1396,7 +1396,7 @@ function Invoke-Duplicates([string]$Which) {
     Clear-Holding $holding
     $where = if ($bin) { 'sent to the Recycle Bin' } else { 'deleted' }
     Say "  Completed: $($done.Count) $where$(if ($removed) { ", $removed empty folder(s) removed" })$(if ($failed.Count) { ", $($failed.Count) failed" })" $(if ($failed.Count) { 'Yellow' } else { 'Green' })
-    if ($script:HoldingN) { Say "  $script:HoldingN file(s) had paths too long for the Recycle Bin." 'Yellow'; Say-More "They went in through $holding; restoring puts them back there." }
+    if ($script:HoldingN) { Say "  $script:HoldingN file(s) had paths too long for the Recycle Bin" 'Yellow'; Say-More "They went in through $holding; restoring puts them back there" }
     Show-Errors $failed -Failed
 }
 

@@ -479,7 +479,7 @@ function Read-Footer([string]$Again, [switch]$Stay) {
     Read-Menu '1' -Footer
 }
 # A question answered no, or left blank: says so, and the next Read-Footer shows the menu again at once
-function Say-Cancelled([string]$Text = 'Cancelled.') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
+function Say-Cancelled([string]$Text = 'Cancelled') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
 # Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
 function Read-Confirm([string]$Prompt) { return ("$(Read-Ask "$Prompt [y/N]")".Trim() -in 'y', 'yes') }
 # <<< menukey
@@ -728,7 +728,7 @@ Write-Banner 'Win11 Setup'
 Say-List 'Remove:' @($RemoveList.Keys) -Width 8
 Say-List 'Install:' @($InstallList.Keys) -Width 8
 Say ''
-if (-not (Read-Confirm 'Remove and install these apps?')) { Say-Cancelled 'Nothing changed.'; return }
+if (-not (Read-Confirm 'Remove and install these apps?')) { Say-Cancelled 'Nothing changed'; return }
 Say ''
 Write-LogLine "Started (version $Version)"
 $failed = 0
@@ -764,5 +764,5 @@ if ($failed) {
     Say "  Completed: $($RemoveList.Count + $InstallList.Count - $failed) done, $failed failed" 'Yellow'
     Say-More "Log: $LogFile" -Whole
 } else { Say '  Completed: apps removed and installed' 'Green' }
-Say '  Restart Windows to finish.' 'Gray'
+Say '  Restart Windows to finish' 'Gray'
 Say ''

@@ -175,6 +175,17 @@ class Unit:
         if re.search(r"\b(?:blank|empty|nothing)\b[^).]*(?:\b(?:menu|(?:go|goes) back|cancels?)|= ?(?:back|exit))\b|\b(?:blank|empty) to return\b", plain, re.I):
             says(CANCEL)
 
+    def full_stop(self, c, text):
+        """One sentence ends without a full stop, two or more keep them, also the last."""
+        text = text.strip()
+        while (bare := re.sub(r"\s*\[[^\]]*\]$|(?<=\?)\s*\([^)]*\)$", "", text)) != text:      # [y/N], [8080] and (blank = ...) after a question
+            text = bare
+        parts = re.split(rf"(?<=[.!?])(?<!e\.g\.)(?<!^\d\.)['\")]*\s+(?=[A-Z\d'\"({V}])", text)
+        if len(parts) == 1 and re.search(r"[^.]\.['\")]*$", text):
+            self.bad(c, "a message of one sentence ends without a full stop")
+        elif len(parts) > 1 and re.search(r"[\w)'\"%]$", text) and not re.search(r"[.!?]['\")]*$", text):
+            self.bad(c, "a message of two or more sentences keeps its full stops, also at its end")
+
     def counter(self, s):
         """Does '$n of $all' count the loop it is printed in?"""
         loops = {w[1] for w in s.call["where"] if w[0] == "loop"}
@@ -371,8 +382,14 @@ class Unit:
             for s in self.shown:
                 if s.kind != "title":
                     self.message(s)
+                    self.full_stop(s.call, s.text)
                 if s.kind == "ask":
                     self.question(s)
+            # Texts that a message shows later: the reason of a failure, the tables of advice, the result of a report
+            for c in self.named("throw", "said", "show-reportresult", "write-healthreport"):
+                for arg in [*c["args"], *c["named"].values()]:
+                    for raw in arg[0]:
+                        self.full_stop(c, fill(raw))
             self.headings()
             self.commands()
         if not self.block:
