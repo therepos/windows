@@ -14,7 +14,7 @@
 #   The list of agents alone: sysinfo, option 4
 # =============================================================================
 
-$Version      = '2027.01.01.5'
+$Version      = '2027.01.02'
 $ScriptUrl    = 'https://github.com/therepos/windows/raw/main/apps/agentinfo.ps1'
 $ToolDir      = Join-Path $env:LOCALAPPDATA 'agentinfo'
 # In ProgramData, so an admin window of another account reads it too
@@ -46,7 +46,7 @@ function Get-ScreenWidth {
     $w
 }
 # The [ASK?] tag in front of every question and typed value, where the tag of a message comes
-function Write-Ask { Write-Host '  [ASK?]' -ForegroundColor Cyan -NoNewline; Write-Host ' ' -NoNewline }
+function Write-Ask { Write-Host '  [ASK?]' -ForegroundColor Magenta -NoNewline; Write-Host ' ' -NoNewline }
 # A typed value: the tag, then Read-Host with the prompt
 function Read-Ask([string]$Prompt, [switch]$AsSecureString) {
     Write-Ask
@@ -672,7 +672,7 @@ $Categories = [ordered]@{
             'Suspicious files may be uploaded to the vendor for analysis',
             'Network protection modules check the addresses programs connect to')
         NotSees = @(
-            'Typically keeps no record of what you do with clean files',
+            'Typically keeps no record of activity on clean files',
             'Keystrokes and the screen')
         React = 'Usually a malware scan of the test file when it was written or read, not monitoring of the transfer.'
     }
@@ -1055,8 +1055,7 @@ function Show-Settings {
         Clear-Host
         if ($k -eq '1') {
             Write-Banner 'AGENT INFO > Settings > Peer'
-            Say '  A device on this network that accepts a TCP connection, so the test' 'Gray'
-            Say "         traffic really leaves this PC. A PC with filesend Receive open works (port $DefaultPeerPort)." 'Gray'
+            Say "  A device on this network that accepts a TCP connection, so the test traffic really leaves this PC. A PC with filesend Receive open works (port $DefaultPeerPort)." 'Gray'
             Say ''
             while ($true) {
                 $a = "$(Read-Ask "Peer name or address[:port] (blank = keep $peer, - = none)")".Trim()
@@ -1314,7 +1313,7 @@ function Show-TestPlan($set) {
     if (-not $set.Peer)   { Say '    peer: not set, so no transfer leaves this PC on the local network (Settings)' 'DarkGray' }
     if (-not $set.Upload) { Say '    internet upload: off (Settings)' 'DarkGray' }
     if ($set.Content -eq 'markers' -and ($set.Upload -or $set.Peer)) {
-        Say '  The DLP markers can raise a real alert in your name.' 'Yellow'
+        Say '  The DLP markers can raise a real alert in the name of this account.' 'Yellow'
     }
     $mins = [Math]::Max(1, [int][Math]::Ceiling($secs / 60))
     Say ("  Takes about {0} minute{1}. Leave the PC idle meanwhile. Needs admin." -f $mins, $(if ($mins -ne 1) { 's' })) 'Gray'

@@ -13,7 +13,7 @@
 #   The Office app must be closed: Excel rewrites its add-in list on closing. Restart it afterwards
 # =============================================================================
 
-$Version   = '2027.01.01.5'
+$Version   = '2027.01.02'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/addinsetup.ps1'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'addinsetup'
 $SettingsFile = Join-Path $ToolDir 'settings.json'
@@ -45,7 +45,7 @@ function Get-ScreenWidth {
     $w
 }
 # The [ASK?] tag in front of every question and typed value, where the tag of a message comes
-function Write-Ask { Write-Host '  [ASK?]' -ForegroundColor Cyan -NoNewline; Write-Host ' ' -NoNewline }
+function Write-Ask { Write-Host '  [ASK?]' -ForegroundColor Magenta -NoNewline; Write-Host ' ' -NoNewline }
 # A typed value: the tag, then Read-Host with the prompt
 function Read-Ask([string]$Prompt, [switch]$AsSecureString) {
     Write-Ask
@@ -648,12 +648,13 @@ function Invoke-Install {
         foreach ($a in $chosen) { if (Install-Addin $a) { $ok++ } }
         # All went well: straight back to the list, whose rows now say installed
         if ($ok -eq $chosen.Count) {
-            $done = if ($ok -eq 1) { "$($chosen[0].Name) installed. It loads when you open $($chosen[0].App)." }
-                    else { "Completed: $ok add-ins installed. They load when you open the Office app." }
+            $done = if ($ok -eq 1) { "$($chosen[0].Name) installed. It loads when $($chosen[0].App) opens." }
+                    else { "Completed: $ok add-ins installed. They load when the Office app opens." }
             continue
         }
         Say ''
-        Say '  Close the Office apps and try again.' 'Yellow'
+        $sum = if ($chosen.Count -gt 1) { "Completed: $ok installed, $($chosen.Count - $ok) failed. " } else { '' }
+        Say "  ${sum}Close the Office apps and try again." 'Yellow'
         $next = Read-Footer -Again 'Install'
         if ($next -eq '0') { return 'quit' }
         if ($next -eq '2') { return }

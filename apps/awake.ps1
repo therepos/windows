@@ -13,7 +13,7 @@
 #   Closing the lid or choosing Sleep still puts the PC to sleep
 # =============================================================================
 
-$Version   = '2027.01.01.2'
+$Version   = '2027.01.02'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/awake.ps1'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'awake'
 $TrayFile  = Join-Path $ToolDir 'tray.ps1'
@@ -48,7 +48,7 @@ function Get-ScreenWidth {
     $w
 }
 # The [ASK?] tag in front of every question and typed value, where the tag of a message comes
-function Write-Ask { Write-Host '  [ASK?]' -ForegroundColor Cyan -NoNewline; Write-Host ' ' -NoNewline }
+function Write-Ask { Write-Host '  [ASK?]' -ForegroundColor Magenta -NoNewline; Write-Host ' ' -NoNewline }
 # A typed value: the tag, then Read-Host with the prompt
 function Read-Ask([string]$Prompt, [switch]$AsSecureString) {
     Write-Ask

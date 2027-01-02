@@ -142,7 +142,7 @@ One standard here and in therepos/proxmox; change both together.
 
 - Five tags, each 6 wide. Four are added by `Say` from the colour: `[ OK ]` (Green) done or as it should be, `[INFO]` (Gray) a
   neutral fact, a wait, `Cancelled.` or `Skipped.`, `[WARN]` (Yellow) take care, or an entry to correct, `[FAIL]` (Red) it did
-  not work. The fifth, `[ASK?]` (Cyan), comes before a question or a value to type.
+  not work. The fifth, `[ASK?]` (Magenta), comes before a question or a value to type.
 - A screen is 79 wide, or as wide as a narrower window (`Get-ScreenWidth`): the rules of `Write-Banner` and `Read-Footer`
   are that wide, and `Say` continues a message that is wider under its own text, cut at a space, never a script by hand.
 - The text says the result without repeating the tag: no `DONE`, `FAILED`, `Error:`, `Warning:`. The last line of a job
@@ -154,6 +154,10 @@ One standard here and in therepos/proxmox; change both together.
   own (`say` block). `Read-Confirm` and `Read-MenuKey` add the tag themselves; `Choose 0-N` under a menu keeps its 2 spaces.
 - While something runs there is one live line, `[ /  ] 3 of 7  Label  0:15`: the turning `/` sits where the tag comes, no drawn
   bar. It is replaced by `[ OK ] Label  0:15` or `[FAIL]`. Only `Write-LiveLine` draws it.
+- On-screen text has no "you", "your", "yours" or "yourself" (lint checks), menus, questions, reports and the
+  `# Purpose:` line (shown by `shortcuts.ps1`) included: name the thing instead (`Zip password needed once`, not
+  `Your zip password is needed once`). Comments and docs are not covered. A word the script matches, or text quoted from
+  another program, stays as it is: end that line with `# not own text`.
 - Lint checks hand-written tags, repeated tags and own live lines.
 
 ## Menus (see zipper.ps1)
@@ -195,7 +199,8 @@ One standard here and in therepos/proxmox; change both together.
   Space marks the highlighted row (arrows move, Shift+arrows a range); Enter or `Done` goes on with the marked ones.
   Nothing but a critical y/N needs Enter after a typed answer.
 - Colours (16 console colours, the same in therepos/proxmox): banner Cyan, info Gray, warnings Yellow, errors Red,
-  done Green, `[ASK?]` Cyan, rules and dimmed options DarkGray.
+  done Green, `[ASK?]` Magenta (bright, so a question stands out; never the yellow of `[WARN]`), rules and dimmed
+  options DarkGray.
 - Output files: `<Kind> <Subject> yyyyMMdd-HHmm`, device model names as one word with dashes; a second file in the
   same minute gets ` (2)`. Exceptions: zipper archives are `yyyyMMdd-HHmmss` (the transfer-archive name), and
   filesync keeps folders A and B for the session only (shared PCs).

@@ -8,7 +8,7 @@
 #   Log: %LOCALAPPDATA%\win11setup\win11setup.log. apps/win11setup.json: an optional WinUtil preset, separate from this script
 # =============================================================================
 
-$Version   = '2027.01.01.5'
+$Version   = '2027.01.02'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/win11setup.ps1'
 $LogFile   = Join-Path (Join-Path $env:LOCALAPPDATA 'win11setup') 'win11setup.log'
 
@@ -92,7 +92,7 @@ function Get-ScreenWidth {
     $w
 }
 # The [ASK?] tag in front of every question and typed value, where the tag of a message comes
-function Write-Ask { Write-Host '  [ASK?]' -ForegroundColor Cyan -NoNewline; Write-Host ' ' -NoNewline }
+function Write-Ask { Write-Host '  [ASK?]' -ForegroundColor Magenta -NoNewline; Write-Host ' ' -NoNewline }
 # A typed value: the tag, then Read-Host with the prompt
 function Read-Ask([string]$Prompt, [switch]$AsSecureString) {
     Write-Ask
@@ -554,7 +554,7 @@ if (Get-Command winget.exe -ErrorAction SilentlyContinue) {
     $failed += $InstallList.Count
 }
 Say ''
-if ($failed) { Say "  Completed: $failed step(s) failed. Log: $LogFile" 'Yellow' }
+if ($failed) { Say "  Completed: $($RemoveList.Count + $InstallList.Count - $failed) done, $failed failed. Log: $LogFile" 'Yellow' }
 else { Say '  Completed: apps removed and installed' 'Green' }
 Say '  Restart Windows to finish.' 'Gray'
 Say ''

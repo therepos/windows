@@ -232,6 +232,42 @@ for f in sys.argv[1:]:
 PY
 )
 
+# --- Text on screen has no "you" or "your": shared blocks, here-strings and the Purpose line too ---
+while IFS='|' read -r f msg; do [[ -z "$f" ]] || bad "$f" "$msg"; done < <(python3 - "${FILES[@]}" <<'PY'
+import ast, re, sys
+YOU = re.compile(r"\b(you|your|yours|yourself|yourselves)\b", re.I)
+def code(line):  # a PowerShell line without its comment (a # outside quotes, at the start of a word)
+    quote = ""
+    for i, c in enumerate(line):
+        if quote:
+            quote = "" if c == quote else quote
+        elif c in "'\"":
+            quote = c
+        elif c == "#" and (i == 0 or line[i - 1] in " \t;{}()"):
+            return line[:i]
+    return line
+for f in sys.argv[1:]:
+    if not re.match(r"apps/.*\.(ps1|py)$", f):
+        continue
+    src = open(f, encoding="utf-8", errors="replace").read().replace("\r", "")
+    lines = src.split("\n")
+    hits = {i for i, l in enumerate(lines, 1) if l.startswith("# Purpose:") and YOU.search(l)}
+    if f.endswith(".ps1"):
+        hits |= {i for i, l in enumerate(lines, 1) if YOU.search(code(l))}
+    else:
+        try:
+            tree = ast.parse(src)
+        except SyntaxError:
+            continue  # reported below
+        docs = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr)}
+        hits |= {n.lineno for n in ast.walk(tree)
+                 if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs and YOU.search(n.value)}
+    for i in sorted(hits):
+        if "# not own text" not in lines[i - 1]:
+            print(f"{f}|line {i}: text on screen has no 'you' or 'your': name the thing ('Zip password needed once')")
+PY
+)
+
 # --- Batch -------------------------------------------------------------------
 for f in "${FILES[@]}"; do
     [[ "$f" == *.bat || "$f" == *.cmd ]] || continue

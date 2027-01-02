@@ -17,7 +17,7 @@
 # =============================================================================
 
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/sysinfo.ps1'
-$Version   = '2027.01.01.5'
+$Version   = '2027.01.02'
 
 # >>> elevate
 function Test-Admin {
@@ -95,7 +95,7 @@ function Get-ScreenWidth {
     $w
 }
 # The [ASK?] tag in front of every question and typed value, where the tag of a message comes
-function Write-Ask { Write-Host '  [ASK?]' -ForegroundColor Cyan -NoNewline; Write-Host ' ' -NoNewline }
+function Write-Ask { Write-Host '  [ASK?]' -ForegroundColor Magenta -NoNewline; Write-Host ' ' -NoNewline }
 # A typed value: the tag, then Read-Host with the prompt
 function Read-Ask([string]$Prompt, [switch]$AsSecureString) {
     Write-Ask
@@ -923,18 +923,18 @@ $LaptopSections = @(
 
 # Screen result per finding key (Add-Flag <text> <key> <detail>): Rank 1 = act now, 2 = worth fixing
 $HealthAdvice = @{
-    diskbad   = @{ Rank = 1; Say = 'The disk reports faults'; Do = 'Back up your files now, then have the disk replaced.' }
+    diskbad   = @{ Rank = 1; Say = 'The disk reports faults'; Do = 'Back up all files now, then have the disk replaced.' }
     diskfull  = @{ Rank = 1; Say = 'A drive is almost full'; Do = "Free up space (the 'cleanup' script helps)." }
     antivirus = @{ Rank = 1; Say = 'Virus protection is off or out of date'; Do = 'Open Windows Security, turn protection on and update it.' }
     restart   = @{ Rank = 1; Say = 'A restart is waiting'; Do = 'Restart now (Start > Power > Restart).' }
     updates   = @{ Rank = 1; Say = 'Windows has not been updated for a while'; Do = 'Settings > Windows Update > Check for updates.' }
     hot       = @{ Rank = 1; Say = 'The battery is hot'; Do = 'Unplug the phone and let it cool.' }
-    storage   = @{ Rank = 1; Say = 'Storage is almost full'; Do = 'Delete photos, videos or apps you do not need.' }
+    storage   = @{ Rank = 1; Say = 'Storage is almost full'; Do = 'Delete unneeded photos, videos or apps.' }
     patch     = @{ Rank = 1; Say = 'The phone has not had a security update for a while'; Do = 'Settings > System > Software update.' }
     battery   = @{ Rank = 2; Say = 'The battery is worn'; Do = 'Have it replaced when it no longer lasts long enough.' }
     protect   = @{ Rank = 2; Say = 'A security protection is off'; Do = 'Tell IT, or whoever set up this PC.' }
     driver    = @{ Rank = 2; Say = 'A device has a driver problem'; Do = 'Install driver updates from the PC maker.' }
-    crash     = @{ Rank = 2; Say = 'The PC has crashed or lost power recently'; Do = 'If it keeps happening, show the report to whoever helps you.' }
+    crash     = @{ Rank = 2; Say = 'The PC has crashed or lost power recently'; Do = 'If it keeps happening, show the report to whoever supports this PC.' }
     appcrash  = @{ Rank = 2; Say = 'Apps have crashed'; Do = 'Update or reinstall the app that keeps crashing.' }
 }
 
@@ -989,7 +989,7 @@ function Ensure-Adb {
 # Returns the serial of the first authorised phone, or nothing on timeout
 function Wait-ForPhone {
     Say ""
-    Say "  On your phone, do this first:" 'Cyan'
+    Say "  On the phone, do this first:" 'Cyan'
     Say "   1. Settings > About phone > Software information" 'Gray'
     Say "      Tap 'Build number' 7 times to unlock Developer options." 'Gray'
     Say "   2. Settings > Developer options > turn on 'USB debugging'." 'Gray'
@@ -1480,7 +1480,7 @@ $Categories = [ordered]@{
             'Suspicious files may be uploaded to the vendor for analysis',
             'Network protection modules check the addresses programs connect to')
         NotSees = @(
-            'Typically keeps no record of what you do with clean files',
+            'Typically keeps no record of activity on clean files',
             'Keystrokes and the screen')
         React = 'Usually a malware scan of the test file when it was written or read, not monitoring of the transfer.'
     }
@@ -1817,7 +1817,7 @@ function Add-ContentFlags($found) {
 # =====================================================================
 function Invoke-AgentScan {
     Reset-AgentReport
-    Say '  Reading processes, services and drivers...' 'DarkGray'
+    Say '  Reading processes, services and drivers...' 'Gray'
     $inv = $null
     try { $inv = Get-Inventory } catch {
         Say "  Could not read the process list: $(Get-ErrorText $_)" 'Red'
@@ -1876,7 +1876,7 @@ function Invoke-AgentScan {
     Add-AgentSection 'NOTES'
     Add-AgentLine '- "Typically" describes the kind of product, not how it is set up on this PC.'
     Add-AgentLine '- Only known products are named. Monitoring tools that hide under other names show up in the'
-    Add-AgentLine '  third-party lists and the process list: look up any publisher you do not recognise.'
+    Add-AgentLine '  third-party lists and the process list: look up any unfamiliar publisher.'
     Add-AgentLine '- Kernel drivers and cloud-side inspection (firewalls, proxies, mail gateways) leave no process here.'
     Add-AgentLine '- This report holds names of programs, services and drivers and the PC name. No file contents,'
     Add-AgentLine '  no user files, no network data.'

@@ -7,7 +7,7 @@
 # =============================================================================
 
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/cpreset.ps1'
-$Version   = '2027.01.01.5'
+$Version   = '2027.01.02'
 
 # >>> say
 function Say($msg, $color = 'Gray') {
@@ -34,7 +34,7 @@ function Get-ScreenWidth {
     $w
 }
 # The [ASK?] tag in front of every question and typed value, where the tag of a message comes
-function Write-Ask { Write-Host '  [ASK?]' -ForegroundColor Cyan -NoNewline; Write-Host ' ' -NoNewline }
+function Write-Ask { Write-Host '  [ASK?]' -ForegroundColor Magenta -NoNewline; Write-Host ' ' -NoNewline }
 # A typed value: the tag, then Read-Host with the prompt
 function Read-Ask([string]$Prompt, [switch]$AsSecureString) {
     Write-Ask
@@ -424,7 +424,7 @@ if (-not (Test-Path -LiteralPath $data)) {
     return
 }
 
-if (-not (Read-Confirm "Reset Copilot? You'll need to sign in again")) { Say-Cancelled 'Nothing changed.'; return }
+if (-not (Read-Confirm 'Reset Copilot? It needs a new sign-in afterwards')) { Say-Cancelled 'Nothing changed.'; return }
 Say ''
 
 if ($running.Count) {

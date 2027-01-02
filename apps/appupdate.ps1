@@ -19,7 +19,7 @@
 # =============================================================================
 
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/appupdate.ps1'
-$Version   = '2027.01.01.5'
+$Version   = '2027.01.02'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'appupdate'
 $LocalCopy = Join-Path $ToolDir 'appupdate.ps1'
 $LogFile   = Join-Path $ToolDir 'update.log'
@@ -108,7 +108,7 @@ function Get-ScreenWidth {
     $w
 }
 # The [ASK?] tag in front of every question and typed value, where the tag of a message comes
-function Write-Ask { Write-Host '  [ASK?]' -ForegroundColor Cyan -NoNewline; Write-Host ' ' -NoNewline }
+function Write-Ask { Write-Host '  [ASK?]' -ForegroundColor Magenta -NoNewline; Write-Host ' ' -NoNewline }
 # A typed value: the tag, then Read-Host with the prompt
 function Read-Ask([string]$Prompt, [switch]$AsSecureString) {
     Write-Ask
@@ -536,7 +536,7 @@ function Close-FileUsers($pkg, $dirs, $protect) {
     if ($held.Count) {
         $heldProcs = @($procs | Where-Object { $held -contains $_.Path })
         $ok = $false
-        if (-not $RunMode) { $ok = Read-Confirm "Close $(Get-ProcNames $heldProcs) to retry? Save your work first" }
+        if (-not $RunMode) { $ok = Read-Confirm "Close $(Get-ProcNames $heldProcs) to retry? Save open work first" }
         if (-not $ok) {
             Log "Left open: $(Get-ProcNames $heldProcs)" 'Yellow'
             $procs = @($procs | Where-Object { $held -notcontains $_.Path })
@@ -831,7 +831,7 @@ function Invoke-Update {
             if ($open.Count) {
                 Say '  Open apps to close and reopen:' 'Yellow'
                 foreach ($o in $open) { Say "         $($o.Name)  ($($o.Procs))" 'Gray' }
-                if (Read-Confirm 'Close them to update? Save your work first') {
+                if (Read-Confirm 'Close them to update? Save open work first') {
                     foreach ($o in $open) { $closeOk[$o.Id] = $true }
                 } else {
                     Say '  Those apps stay open and are skipped.' 'Gray'

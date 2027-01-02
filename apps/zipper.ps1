@@ -12,7 +12,7 @@
 #   Uses an installed 7-Zip, else downloads 7za.exe into %LOCALAPPDATA%\zipper (no admin)
 # =============================================================================
 
-$Version         = '2027.01.01.5'
+$Version         = '2027.01.02'
 $DefaultSplitMB  = 500
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/zipper.ps1'
 $ToolDir         = Join-Path $env:LOCALAPPDATA 'zipper'
@@ -46,7 +46,7 @@ function Get-ScreenWidth {
     $w
 }
 # The [ASK?] tag in front of every question and typed value, where the tag of a message comes
-function Write-Ask { Write-Host '  [ASK?]' -ForegroundColor Cyan -NoNewline; Write-Host ' ' -NoNewline }
+function Write-Ask { Write-Host '  [ASK?]' -ForegroundColor Magenta -NoNewline; Write-Host ' ' -NoNewline }
 # A typed value: the tag, then Read-Host with the prompt
 function Read-Ask([string]$Prompt, [switch]$AsSecureString) {
     Write-Ask
@@ -114,7 +114,7 @@ function Get-SevenZip {
         & $sevenZr x $extra "-o$ToolDir" -y | Out-Null
         Remove-Item -LiteralPath $extra, $sevenZr -Force -ErrorAction SilentlyContinue
     } catch {
-        Say "  Download failed: $($_.Exception.Message)" 'Red'
+        Say "  7-Zip not downloaded: $($_.Exception.Message)" 'Red'
     }
     $exe = if ([Environment]::Is64BitOperatingSystem) { Join-Path $ToolDir 'x64\7za.exe' } else { Join-Path $ToolDir '7za.exe' }
     if (-not (Test-Path -LiteralPath $exe)) { $exe = Join-Path $ToolDir '7za.exe' }
@@ -370,7 +370,7 @@ function Get-Password([switch]$Confirm) {
     }
     # First use: ask once, save it (encrypted) for next time
     Say ""
-    Say "  Your zip password is needed once. It will be remembered." 'Cyan'
+    Say "  Zip password needed once, then remembered." 'Cyan'
     while ($true) {
         $s = Read-Ask 'Zip password (blank = menu)' -AsSecureString
         if ($s.Length -eq 0) { return $null }
@@ -447,7 +447,7 @@ function Set-SplitSetting {
             $script:SayWarned = $false
             return
         }
-        Say "  Please type a whole number, e.g. 500." 'Yellow'
+        Say "  Type a whole number, e.g. 500." 'Yellow'
     }
 }
 
