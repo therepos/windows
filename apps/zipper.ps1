@@ -12,7 +12,7 @@
 #   Uses an installed 7-Zip, else downloads 7za.exe into %LOCALAPPDATA%\zipper (no admin)
 # =============================================================================
 
-$Version         = '2027.01.03.2'
+$Version         = '2027.01.03.3'
 $DefaultSplitMB  = 500
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/zipper.ps1'
 $ToolDir         = Join-Path $env:LOCALAPPDATA 'zipper'
@@ -177,9 +177,8 @@ function Show-SevenZipProgress([string]$Label, $Reader, $Watch) {
     } finally { Clear-LiveLine }
 }
 
-# Run 7-Zip, its progress in the live line; return exit code, the most useful error line and the log
-# Exit 1 is a warning (some files skipped or in use), 2 and up a failure
 $SevenZipLog = Join-Path $ToolDir '7zip.log'
+# Returns the exit code (1: some files skipped or in use, 2 and up: a failure) and the most useful error line
 function Invoke-SevenZip([string]$Label, [string[]]$Arguments) {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName  = $SevenZip

@@ -126,11 +126,11 @@ class Unit:
         # The same colour and words for the same thing, in every script
         if kind == "say":
             colours = {fill(t).lower() for t in c["args"][1][0]} if len(c["args"]) > 1 else {"gray"}
-            if plain.startswith("Completed:") and ("red" in colours or "failed" in plain and colours == {"green"}):
+            if plain.startswith("Completed:") and ("red" in colours or re.search("failed|could not", plain) and colours == {"green"}):
                 says("a job with failures ends Yellow: Red is for what did not work at all")
-            if re.search(r"\bnothing to \w+", plain, re.I) and colours & {"green", "yellow", "red"}:
+            if re.search(r"\bnothing to (?!worry\b)\w+", plain, re.I) and colours & {"green", "yellow", "red"}:
                 says("'Nothing to copy' is a neutral fact: Gray")
-            saves = any(x["func"] == c["func"] and "$settingsfile" in x["src"].lower() for x in self.named("set-content"))
+            saves = any(x["func"] == c["func"] and "$settingsfile" in x["src"].lower() for x in self.named("set-content", "out-file", "[io.file]::writealltext"))
             if (saves and "red" in colours or re.search(r"\bsettings?\b", plain, re.I)) and re.search(r"\bnot (?:be )?saved?\b|\bcannot save", plain, re.I) and not plain.startswith("Could not save settings:"):
                 says("a failed save of settings says: Could not save settings: <reason>")
         if kind == "say" and s.colour in ("gray", "") and WAIT.search(re.sub(r"\.$", "", plain)):
@@ -157,7 +157,6 @@ class Unit:
         elif kind == "host" and not drawn and (words(s.raw).strip() or c["name"] not in ("write-output", "echo")) \
                 and not ("nonewline" in c["named"] and lead == 1):
             says(BESIDE)
-        # Progress and results
         if kind != "ask" and (self.counter(s) or re.match(r"\[\d+/\d+\]|\(?Step \d+ ?(?:/|of) ?\d+", plain)):
             says("a job counter printed as lines: the one live line shows it (Write-LiveLine '3 of 40  Copying')")
         elif kind == "say" and re.search(rf"[{V}\d] of [{V}\d]+(?:\.?$|(?: \S+){{0,2}} (?:(?!used\b)\w+ed|done|sent|ok)\b)", plain) and "Page " not in plain:
@@ -245,8 +244,8 @@ class Unit:
             if (name in ("set-content", "add-content", "out-file", ">") or method.startswith(("writeall", "appendall")) and len(c["args"]) < 3) \
                     and re.search(r"\$profile\b", src + str(c["args"]) + str(c["named"]), re.I):
                 self.bad(c, "never write a profile like this (5.1 changes its encoding): Add-ProfileLine and Remove-ProfileLine (shortcut block)")
-            if name == "set-content" and "$settingsfile" in src.lower() and not re.search(r"-ErrorAction Stop\b", src, re.I):
-                self.bad(c, "a failed save must be seen: Set-Content ... -ErrorAction Stop, so catch says 'Could not save settings'")
+            if name in ("set-content", "out-file") and "$settingsfile" in src.lower() and not re.search(r"-ErrorAction Stop\b", src, re.I):
+                self.bad(c, "a failed save must be seen: Set-Content (or Out-File) ... -ErrorAction Stop, so catch says 'Could not save settings'")
             if name == "split-path" and "literalpath" in c["named"] and len(c["named"]) > 1:
                 self.bad(c, "Split-Path -LiteralPath cannot take -Parent/-Leaf in 5.1: use [IO.Path]::GetDirectoryName / GetFileName")
             if name == "$?":
@@ -421,7 +420,9 @@ class Unit:
 
 YOU = re.compile(r"\b(you|your|yours|yourself|yourselves)\b", re.I)
 PRESS = re.compile(r"\b(?:press|hit|push) (?:the )?\W?(?:any key|a key|enter|return|space)\b|(?-i:\bthen Enter\b)|\bthen enter\b(?! \w)", re.I)
-WAIT = re.compile(r"^(?!(?:Noth|Miss|Everyth|Anyth|Exist|Remain)ing)[A-Z][a-z]+ing(?! (?:needs?|is|was|takes?|can|works?)\b| {2})\b[^:]*$|\b[Ww]aiting\b")
+# 'Reading A', not a sentence about a thing ('Building 3 has no printer')
+WAIT = re.compile(r"^(?!(?:Noth|Miss|Everyth|Anyth|Exist|Remain)ing)(?!(?:(?!\b(?:if|whether|that|what|which)\b)[^.])*\b(?:is|are|was|has|have|needs?|takes?|can|works?)\b)"
+                  r"[A-Z][a-z]+ing\b(?! {2})[^:]*$|\bwaiting (?:up to|for|[\d\0])")
 NO_YOU = "text on screen has no 'you' or 'your': name the thing ('Zip password needed once')"
 
 

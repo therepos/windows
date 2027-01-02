@@ -32,7 +32,6 @@ function Texts($ast) {
             $one = $ast.PipelineElements[0]
             if ($ast.PipelineElements.Count -gt 1) { break }
             if ($one -is [CommandExpressionAst]) { return Texts $one }
-            # A function that is one expression
             $f = $Funcs["$($one.GetCommandName())"]
             if ($f -and -not $Busy.Contains($f)) { [void]$Busy.Add($f); try { return Body $f.Body.EndBlock $ast } finally { [void]$Busy.Remove($f) } }
         }

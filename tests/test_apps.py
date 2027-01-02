@@ -159,14 +159,14 @@ function Copy-File { throw 'disk full' }
         long = "HTTPS to example.com is decrypted and inspected (certificate issued by CN=Example Gateway CA, O=Example)."
         out = self.run_code("agentinfo", f"""
 $script:AgentFlags = New-Object System.Collections.Generic.List[string]; $script:AgentFlagLists = @{{}}
-Add-AgentFlag '{long}' -Short 'HTTPS to example.com is decrypted and inspected'
+Add-AgentFlag '{long}' -Short 'HTTPS to example.com is decrypted and inspected' -More 'Certificate issued by: CN=Example Gateway CA, O=Example'
 Add-AgentFlag 'Zscaler reacted to the peer transfer.' -Short 'Zscaler reacted: peer'
 Add-AgentFlag 'Can typically read content:' @('a', 'b')
 Show-AgentFlags; Say-More '--'
 foreach ($f in $script:AgentFlags) {{ Say-More $f -Whole }}
 """)
         screen, report = out.split("--")
-        self.assertEqual(screen.split(), "[WARN] HTTPS to example.com is decrypted and inspected [WARN] Zscaler reacted to the peer transfer [WARN] Can typically read content: a b".split())
+        self.assertEqual(screen.split(), "[WARN] HTTPS to example.com is decrypted and inspected Certificate issued by: CN=Example Gateway CA, O=Example [WARN] Zscaler reacted to the peer transfer [WARN] Can typically read content: a b".split())
         self.shows(long, report)
 
 

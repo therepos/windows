@@ -24,7 +24,7 @@
 #   Folders are kept only while the window is open (fine on a shared PC). No admin, no downloads
 # =============================================================================
 
-$Version      = '2027.01.03.2'
+$Version      = '2027.01.03.3'
 $ToolDir      = Join-Path $env:LOCALAPPDATA 'filesync'
 $ScriptUrl    = 'https://github.com/therepos/windows/raw/main/apps/filesync.ps1'
 $Preview      = 10                      # lines shown before "... and N more"
@@ -1411,8 +1411,7 @@ function Invoke-Duplicates([string]$Which) {
     Show-Errors $failed -Failed
 }
 
-# A job that stopped: what to do and the reason on screen, the technical part in a log. No folder or file name goes in
-# the log: folders are kept for the session only
+# No folder or file name goes in the log: folders are kept for the session only
 function Show-Failure([string]$Job, $err) {
     $detail = @("$($err.Exception.GetType().FullName)  (line $($err.InvocationInfo.ScriptLineNumber))") + @("$($err.ScriptStackTrace)" -split '\r?\n')
     $log = Join-Path $ToolDir 'error.log'

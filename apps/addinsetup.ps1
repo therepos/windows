@@ -13,7 +13,7 @@
 #   The Office app must be closed: Excel rewrites its add-in list on closing. Restart it afterwards
 # =============================================================================
 
-$Version   = '2027.01.03.2'
+$Version   = '2027.01.03.3'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/addinsetup.ps1'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'addinsetup'
 $SettingsFile = Join-Path $ToolDir 'settings.json'
@@ -676,8 +676,7 @@ function Show-Settings {
 
 # =====================================================================
 #  LIST PICKER: one page of rows, a key picks a row. Returns its index, 'all', 'back' or 'quit'
-#  $At: the row picked last (its page, highlighted; -1 = none). $Done: what that pick did, shown above the list.
-#  $Where: the folder the list comes from
+#  $At: the row picked last (-1 = none). $Done: what that pick did, shown above the list. $Where: the folder it comes from
 # =====================================================================
 function Read-ListPick([string]$Title, [string]$Hint, [string[]]$Rows, [switch]$All, [int]$At = -1, [string]$Done, [string]$Where) {
     $All = $All -and $Rows.Count -gt 1

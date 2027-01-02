@@ -12,14 +12,14 @@
 #   Apps open in a window: Update now lists them and asks before closing; the weekly task skips them that week
 #   Other running parts of an app are closed first (forced after 20 s), then reopened as they were (minimized or tray)
 #   A failed update is retried twice (second with winget --force), closing apps that hold its files (same rule)
-#   Update now shows a bar per app; the weekly task runs hidden and ends with a notification
+#   Update now shows the live line for each app; the weekly task runs hidden and ends with a notification
 #   Skipped: apps pinned with 'winget pin add <id>', and Microsoft Store apps
 #   Needs admin (asks); installs Microsoft.WinGet.Client if missing
 #   The task runs a local copy; turning the weekly update on downloads the latest copy (keeps the old one if that fails)
 # =============================================================================
 
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/appupdate.ps1'
-$Version   = '2027.01.03.2'
+$Version   = '2027.01.03.3'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'appupdate'
 $LocalCopy = Join-Path $ToolDir 'appupdate.ps1'
 $LogFile   = Join-Path $ToolDir 'update.log'
