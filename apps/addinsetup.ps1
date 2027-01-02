@@ -13,7 +13,7 @@
 #   The Office app must be closed: Excel rewrites its add-in list on closing. Restart it afterwards
 # =============================================================================
 
-$Version   = '2027.01.02.4'
+$Version   = '2027.01.02.5'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/addinsetup.ps1'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'addinsetup'
 $SettingsFile = Join-Path $ToolDir 'settings.json'
@@ -107,6 +107,13 @@ function Get-DownloadsFolder {
         if (Test-Path -LiteralPath $path) { return $path }
     }
     return (Join-Path $env:USERPROFILE 'Downloads')
+}
+# The path to write an output file to: a second file in the same minute gets ' (2)' instead of replacing the first
+function Get-FreeFile([string]$Path) {
+    $base = Join-Path ([IO.Path]::GetDirectoryName($Path)) ([IO.Path]::GetFileNameWithoutExtension($Path))
+    $free = $Path
+    for ($n = 2; [IO.File]::Exists($free) -or [IO.Directory]::Exists($free); $n++) { $free = "$base ($n)$([IO.Path]::GetExtension($Path))" }
+    return $free
 }
 # <<< downloads
 

@@ -98,7 +98,8 @@ These apply in every therepos repo. This repo's own rules, outside this section,
     list that fit a page), `Read-Footer` (ends a result screen; `-Again '<Action>'` offers the action again; `-Stay` after a switch
     or a setting: no stop, see Menus), `Say-Cancelled` (a question answered no: back to the menu at once), `Read-Ask <prompt>` (a
     typed value, with `Esc Back` under it, see Status messages), `Read-Key` (a one-key question), `Read-Confirm` (critical y/N, needs Enter)
-  - `downloads`: `Get-DownloadsFolder`, the real Downloads folder (default output)
+  - `downloads`: `Get-DownloadsFolder`, the real Downloads folder (default output); `Get-FreeFile <path>`, the path with ` (2)` when
+    that file exists (see Output files)
   - `elevate`: `if (-not (Test-Admin)) { Start-Elevated $ScriptUrl; return }`, only when admin is needed.
     Re-runs the bootstrap, or the local copy when
     started from a shortcut, in an admin Windows Terminal window (Windows ignores the default-terminal

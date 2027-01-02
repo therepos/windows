@@ -446,7 +446,7 @@ function Read-Confirm([string]$Prompt) { return ("$(Read-Ask "$Prompt [y/N]")".T
 BLOCK
 )
 
-# downloads: the user's real Downloads folder (registry Shell Folders)
+# downloads: the user's real Downloads folder (registry Shell Folders), and a free name for an output file
 # shellcheck disable=SC2034  # read via ${!var} below
 BLOCK_downloads=$(cat <<'BLOCK'
 function Get-DownloadsFolder {
@@ -457,6 +457,13 @@ function Get-DownloadsFolder {
         if (Test-Path -LiteralPath $path) { return $path }
     }
     return (Join-Path $env:USERPROFILE 'Downloads')
+}
+# The path to write an output file to: a second file in the same minute gets ' (2)' instead of replacing the first
+function Get-FreeFile([string]$Path) {
+    $base = Join-Path ([IO.Path]::GetDirectoryName($Path)) ([IO.Path]::GetFileNameWithoutExtension($Path))
+    $free = $Path
+    for ($n = 2; [IO.File]::Exists($free) -or [IO.Directory]::Exists($free); $n++) { $free = "$base ($n)$([IO.Path]::GetExtension($Path))" }
+    return $free
 }
 BLOCK
 )
@@ -1211,7 +1218,7 @@ function Save-AgentReport([string]$Kind, [string]$NoIssues) {
     foreach ($dir in @($script:AgentOutDir, (Get-DownloadsFolder), $env:USERPROFILE, [IO.Path]::GetTempPath())) {
         try {
             if (-not $dir -or -not (Test-Path -LiteralPath $dir -ErrorAction SilentlyContinue)) { continue }
-            $file = Join-Path $dir $name
+            $file = Get-FreeFile (Join-Path $dir $name)
             [IO.File]::WriteAllText($file, ($script:AgentOut -join "`r`n") + "`r`n")
             if ($script:AgentOutDir -and $dir -ne $script:AgentOutDir) { Say "  Could not save in $($script:AgentOutDir); saved in $dir instead." 'Yellow' }
             return $file

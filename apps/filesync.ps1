@@ -24,7 +24,7 @@
 #   Folders are kept only while the window is open (fine on a shared PC). No admin, no downloads
 # =============================================================================
 
-$Version      = '2027.01.02.4'
+$Version      = '2027.01.02.5'
 $ToolDir      = Join-Path $env:LOCALAPPDATA 'filesync'
 $ScriptUrl    = 'https://github.com/therepos/windows/raw/main/apps/filesync.ps1'
 $Preview      = 10                      # lines shown before "... and N more"
@@ -490,6 +490,13 @@ function Get-DownloadsFolder {
         if (Test-Path -LiteralPath $path) { return $path }
     }
     return (Join-Path $env:USERPROFILE 'Downloads')
+}
+# The path to write an output file to: a second file in the same minute gets ' (2)' instead of replacing the first
+function Get-FreeFile([string]$Path) {
+    $base = Join-Path ([IO.Path]::GetDirectoryName($Path)) ([IO.Path]::GetFileNameWithoutExtension($Path))
+    $free = $Path
+    for ($n = 2; [IO.File]::Exists($free) -or [IO.Directory]::Exists($free); $n++) { $free = "$base ($n)$([IO.Path]::GetExtension($Path))" }
+    return $free
 }
 # <<< downloads
 
@@ -979,7 +986,7 @@ function Show-Errors([string[]]$errors) {
 # Everything Compare found, as one text file in Downloads; returns its path
 function Save-Report($c, $sections) {
     $name = "Report FileSync $(Get-Date -Format 'yyyyMMdd-HHmm').txt"
-    $path = Join-Path (Get-DownloadsFolder) $name
+    $path = Get-FreeFile (Join-Path (Get-DownloadsFolder) $name)
     $lines = New-Object System.Collections.Generic.List[string]
     $lines.Add("File Sync report  $(Get-Date -Format 'yyyy-MM-dd HH:mm')")
     $lines.Add("A: $($Settings.FolderA)  ($($c.A.Map.Count) files)")

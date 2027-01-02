@@ -491,6 +491,13 @@ function Get-DownloadsFolder {
     }
     return (Join-Path $env:USERPROFILE 'Downloads')
 }
+# The path to write an output file to: a second file in the same minute gets ' (2)' instead of replacing the first
+function Get-FreeFile([string]$Path) {
+    $base = Join-Path ([IO.Path]::GetDirectoryName($Path)) ([IO.Path]::GetFileNameWithoutExtension($Path))
+    $free = $Path
+    for ($n = 2; [IO.File]::Exists($free) -or [IO.Directory]::Exists($free); $n++) { $free = "$base ($n)$([IO.Path]::GetExtension($Path))" }
+    return $free
+}
 # <<< downloads
 
 # >>> progress
@@ -1737,7 +1744,7 @@ function Get-LagReport {
         ModelName = $name; os = $os; cs = $cs; cpu = $cpu; cores = [int]$env:NUMBER_OF_PROCESSORS
         sysDrive = $env:SystemDrive.Substring(0, 1); isWin11 = [int]$os.BuildNumber -ge 22000
     }
-    $path = Join-Path $OutDir "Diag Lag $(ConvertTo-OneWord $name) $Stamp.txt"
+    $path = Get-FreeFile (Join-Path $OutDir "Diag Lag $(ConvertTo-OneWord $name) $Stamp.txt")
     Say ''
     Say '  Checking: 3-5 minutes, opens a few windows. Leave the PC alone.' 'Gray'
     Write-Host ''

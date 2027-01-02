@@ -497,6 +497,13 @@ function Get-DownloadsFolder {
     }
     return (Join-Path $env:USERPROFILE 'Downloads')
 }
+# The path to write an output file to: a second file in the same minute gets ' (2)' instead of replacing the first
+function Get-FreeFile([string]$Path) {
+    $base = Join-Path ([IO.Path]::GetDirectoryName($Path)) ([IO.Path]::GetFileNameWithoutExtension($Path))
+    $free = $Path
+    for ($n = 2; [IO.File]::Exists($free) -or [IO.Directory]::Exists($free); $n++) { $free = "$base ($n)$([IO.Path]::GetExtension($Path))" }
+    return $free
+}
 # <<< downloads
 
 # >>> progress
@@ -1157,7 +1164,7 @@ function Write-HealthReport([string]$Path, [string]$Title, [string]$Subject, [st
 
 function Get-LaptopReport {
     $name = Get-LaptopModelName
-    Write-HealthReport (Join-Path $OutDir "Data System $(ConvertTo-OneWord $name) $Stamp.txt") 'WINDOWS' "Computer: $env:COMPUTERNAME" `
+    Write-HealthReport (Get-FreeFile (Join-Path $OutDir "Data System $(ConvertTo-OneWord $name) $Stamp.txt")) 'WINDOWS' "Computer: $env:COMPUTERNAME" `
         '1-2 minutes.' 'laptop' 'Holds serials, MACs and IPs: review before sharing.' @{ ModelName = $name } $LaptopSections
 }
 
@@ -1359,7 +1366,7 @@ function Get-PhoneReport {
     if (-not $serial) { return }
     $adb = (Get-Command adb).Source
     $model = "$(& $adb -s $serial shell getprop ro.product.model)".Trim()
-    Write-HealthReport (Join-Path $OutDir "Data Phone $(ConvertTo-OneWord $model) $Stamp.txt") 'ANDROID' "Device: $model" `
+    Write-HealthReport (Get-FreeFile (Join-Path $OutDir "Data Phone $(ConvertTo-OneWord $model) $Stamp.txt")) 'ANDROID' "Device: $model" `
         'about a minute. Keep it plugged in and unlocked.' 'phone' 'Holds serials and IPs: review before sharing.' `
         @{ Adb = $adb; Serial = $serial } $PhoneSections
 }
@@ -1985,7 +1992,7 @@ function Save-AgentReport([string]$Kind, [string]$NoIssues) {
     foreach ($dir in @($script:AgentOutDir, (Get-DownloadsFolder), $env:USERPROFILE, [IO.Path]::GetTempPath())) {
         try {
             if (-not $dir -or -not (Test-Path -LiteralPath $dir -ErrorAction SilentlyContinue)) { continue }
-            $file = Join-Path $dir $name
+            $file = Get-FreeFile (Join-Path $dir $name)
             [IO.File]::WriteAllText($file, ($script:AgentOut -join "`r`n") + "`r`n")
             if ($script:AgentOutDir -and $dir -ne $script:AgentOutDir) { Say "  Could not save in $($script:AgentOutDir); saved in $dir instead." 'Yellow' }
             return $file
