@@ -232,6 +232,29 @@ for f in sys.argv[1:]:
 PY
 )
 
+# --- Text beside messages starts under their text: Say-More holds the indent, never typed spaces (shared blocks too) ---
+while IFS='|' read -r f msg; do [[ -z "$f" ]] || bad "$f" "$msg"; done < <(python3 - "${PS[@]}" <<'PY'
+import re, sys
+typed = re.compile(r"""\b(Say|Log|Write-Host)\s+\(?(['"])(?:`n)*( +)(?=[^\s'"])""")
+plain = re.compile(r"""'(?:White|Cyan|DarkGray|Magenta|DarkCyan)'""")
+for f in sys.argv[1:]:
+    for i, line in enumerate(open(f, encoding="utf-8").read().replace("\r", "").split("\n"), 1):
+        if line.lstrip().startswith("#"):
+            continue
+        for m in typed.finditer(line):
+            cmd, quote, gap = m.groups()
+            rest = line[m.end():]
+            # Say '  text' in a tag's colour is a message itself: look for the colour behind the text
+            end = re.search(re.escape(quote) + r"(?=[\s;)}]|$)", rest)
+            if cmd == "Say" and len(gap) == 2 and not plain.search(rest[end.end():].split(";")[0] if end else ""):
+                continue
+            # a title, a tag, or a word after other text on the same line
+            if cmd == "Write-Host" and (len(gap) == 1 or rest.startswith(("$Title", "["))):
+                continue
+            print(f"{f}|line {i}: text beside messages starts under their text: Say-More 'text' (say block), no typed spaces")
+PY
+)
+
 # --- Text on screen has no "you" or "your": shared blocks, here-strings and the Purpose line too ---
 while IFS='|' read -r f msg; do [[ -z "$f" ]] || bad "$f" "$msg"; done < <(python3 - "${FILES[@]}" <<'PY'
 import ast, re, sys

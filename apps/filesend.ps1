@@ -15,7 +15,7 @@
 #   PC only connects out, so a locked-down PC can Send and Fetch even when it cannot open a port
 # =============================================================================
 
-$Version   = '2027.01.02'
+$Version   = '2027.01.02.2'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/filesend.ps1'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'filesend'
 $Port      = 53318
@@ -32,17 +32,34 @@ function Say($msg, $color = 'Gray') {
     if ("$color" -in 'Yellow', 'Red') { $script:SayWarned = $true }
     $tag = @{ Green = ' OK '; Yellow = 'WARN'; Red = 'FAIL'; Gray = 'INFO' }["$color"]
     if ($tag -and "$msg" -match '^  \S') {
-        Write-Host "  [$tag]" -ForegroundColor $color -NoNewline
-        # Text wider than the screen goes on under itself, cut at a space
-        $text = "$msg".Substring(2); $w = (Get-ScreenWidth) - 9
-        while ($text.Length -gt $w) {
-            $cut = $text.Substring(0, $w + 1); $at = $cut.LastIndexOf(' ')
-            if ($at -gt 0) { $cut = $cut.Substring(0, $at) } else { $cut = $text.Substring(0, $w) }
-            Write-Host " $cut"; Write-Host (' ' * 8) -NoNewline
-            $text = $text.Substring($cut.Length).TrimStart(' ')
-        }
-        Write-Host " $text"
+        Write-Host "  [$tag] " -ForegroundColor $color -NoNewline
+        Write-Under "$msg".Substring(2)
     } else { Write-Host $msg -ForegroundColor $color }
+}
+# A line that goes on from the message above it, under its text: Say '  3 drives found' 'Green'; Say-More 'Largest: D:'. A
+# list or a heading beside messages too (Say-More '  - D:' 'White'). -Whole: never cut, for a path or command to copy
+function Say-More($msg, $color = 'Gray', [switch]$Whole, [switch]$NoNewline) {
+    if ($script:SayHidden) { return }
+    if ("$color" -in 'Yellow', 'Red') { $script:SayWarned = $true }
+    Write-Host (' ' * 9) -NoNewline
+    if ($Whole -or $NoNewline) { Write-Host $msg -ForegroundColor $color -NoNewline:$NoNewline } else { Write-Under "$msg" $color }
+}
+# Text that starts under a message's text, 9 in. Wider than the screen it goes on under itself, cut at a space: past the
+# spaces in front of it and the "1. " or "- " of a list. A line of its own in the text starts there too.
+function Write-Under([string]$Text, $color = $null) {
+    $w = (Get-ScreenWidth) - 9; $look = @{}; if ($color) { $look.ForegroundColor = $color }
+    $gap = ''
+    foreach ($line in ($Text -split '\r?\n')) {
+        $line = $line.TrimEnd(' '); $in = ' ' * ([regex]::Match($line, '^ *(\d+\. +|- +)?').Length)
+        if ($in.Length -ge $w / 2) { $in = '' }
+        while ($line.Length -gt $w) {
+            $at = $line.Substring(0, $w + 1).LastIndexOf(' ')
+            $cut = $line.Substring(0, $(if ($at -gt $in.Length) { $at } else { $w }))
+            Write-Host "$gap$cut" @look; $gap = ' ' * 9
+            $line = $in + $line.Substring($cut.Length).TrimStart(' ')
+        }
+        Write-Host "$gap$line" @look; $gap = ' ' * 9
+    }
 }
 # A screen is 79 wide, or as wide as a narrower window: titles, rules and messages all keep to it
 function Get-ScreenWidth {
@@ -312,7 +329,7 @@ function Invoke-Step([string]$Label, [string]$FilePath, [string[]]$ArgumentList,
     if (-not $script:ProgressHidden) {
         Write-StepResult $ok $Label $sw.Elapsed
         if (-not $ok) {
-            $lines | Select-Object -Last 10 | ForEach-Object { Write-Host "         $_" -ForegroundColor Gray }
+            $lines | Select-Object -Last 10 | ForEach-Object { Say-More "$_" 'Gray' }
             Say "  Full log: $LogPath" 'Gray'
         }
     }
@@ -368,7 +385,7 @@ function Get-Code {
         try { return ConvertFrom-Secure ($Settings.Code | ConvertTo-SecureString) } catch {}
     }
     Say ""
-    Say "  A transfer code is needed once. Use the same code on both PCs." 'Cyan'
+    Say-More "A transfer code is needed once. Use the same code on both PCs." 'Cyan'
     $s = Read-NewCode 'Transfer code (10 or more characters, blank = menu)'
     if (-not $s) { return $null }
     $Settings.Code = $s | ConvertFrom-SecureString
@@ -572,7 +589,7 @@ function Split-Dropped([string]$line) {
 function Read-DroppedPaths([string]$What, [switch]$AllowEmpty) {
     $items = New-Object System.Collections.Generic.List[string]
     Say ""
-    Say "  Drop $What here, one or many, then a blank line$(if (-not $AllowEmpty) { ' (blank = menu)' }):" 'Cyan'
+    Say-More "Drop $What here, one or many, then a blank line$(if (-not $AllowEmpty) { ' (blank = menu)' }):" 'Cyan'
     while ($true) {
         Write-Ask; Write-Host '> ' -NoNewline
         $line = [Console]::ReadLine()
@@ -581,8 +598,8 @@ function Read-DroppedPaths([string]$What, [switch]$AllowEmpty) {
         foreach ($raw in Split-Dropped $line) {
             $p = [Environment]::ExpandEnvironmentVariables($raw)
             $p = if (Test-PathQuiet $p) { (Resolve-Path -LiteralPath $p).ProviderPath } else { $null }
-            if (-not $p) { Say "    not found: $raw" 'Red' }
-            elseif ($items -notcontains $p) { $items.Add($p); Say "    + $([IO.Path]::GetFileName($p.TrimEnd('\', '/')))" 'Green' }
+            if (-not $p) { Say-More "  not found: $raw" 'Red' }
+            elseif ($items -notcontains $p) { $items.Add($p); Say-More "  + $([IO.Path]::GetFileName($p.TrimEnd('\', '/')))" 'Green' }
         }
     }
 }
@@ -1023,8 +1040,8 @@ function Select-Host([string]$Action, [string]$Summary, [switch]$Pull) {
 
 # Files the sending PC skipped (in use, no access, or changed while sent), as it reported them
 function Write-Skipped($r) {
-    foreach ($s in @($r.Skipped | Select-Object -First 10)) { Say "         skipped (in use or no access): $s" 'Yellow' }
-    if ($r.SkippedCount -gt 10) { Say "         and $($r.SkippedCount - 10) more skipped" 'Yellow' }
+    foreach ($s in @($r.Skipped | Select-Object -First 10)) { Say-More "skipped (in use or no access): $s" 'Yellow' }
+    if ($r.SkippedCount -gt 10) { Say-More "and $($r.SkippedCount - 10) more skipped" 'Yellow' }
 }
 
 function Save-Peer([string]$Address) {
@@ -1066,7 +1083,7 @@ function Invoke-Send {
         $r = Write-Items $ch $items
         $name = Format-PeerName ([string]$reply.name)
         Write-StepResult $true ('{0} file{1} to {2}, {3}' -f $r.Count, $(if ($r.Count -ne 1) { 's' }), $name, (Format-Size $r.Bytes)) $sw.Elapsed
-        foreach ($s in $r.Skipped) { Say "         skipped (in use or no access): $s" 'Yellow' }
+        foreach ($s in $r.Skipped) { Say-More "skipped (in use or no access): $s" 'Yellow' }
         Save-Peer $to.Address
     } catch {
         Write-StepResult $false "Not sent to $($to.Name)" $sw.Elapsed
@@ -1104,8 +1121,8 @@ function Invoke-Fetch {
         $r = Read-Items $ch $dir ([long]$reply.total)
         $name = Format-PeerName ([string]$reply.name)
         Write-StepResult $true ('{0} file{1} from {2}, {3}' -f $r.Count, $(if ($r.Count -ne 1) { 's' }), $name, (Format-Size $r.Bytes)) $sw.Elapsed
-        foreach ($s in @($r.Saved | Select-Object -First 10)) { Say "         $s" 'Gray' }
-        if ($r.Saved.Count -gt 10) { Say "         and $($r.Saved.Count - 10) more" 'Gray' }
+        foreach ($s in @($r.Saved | Select-Object -First 10)) { Say-More $s 'Gray' }
+        if ($r.Saved.Count -gt 10) { Say-More "and $($r.Saved.Count - 10) more" 'Gray' }
         Write-Skipped $r
         Save-Peer $from.Address
     } catch {
@@ -1206,7 +1223,7 @@ function Invoke-Receive {
     if (-not $code) { return 'back' }
     $dir  = Get-SaveDir
     Say ""
-    Say "  Files for the other PC to Fetch: drop them here, or a blank line to only receive." 'Cyan'
+    Say-More "Files for the other PC to Fetch: drop them here, or a blank line to only receive." 'Cyan'
     $dropped = @(Read-DroppedPaths 'files to share' -AllowEmpty)
     $shareItems = @(); if ($dropped.Count) { $shareItems = @(Get-SendItems $dropped) }
     Enable-Firewall
@@ -1218,7 +1235,7 @@ function Invoke-Receive {
     try { $udp = New-Object Net.Sockets.UdpClient $Port } catch {}
     $addresses = (@(Get-LocalAddresses | ForEach-Object { $_.Address }) -join ', ')
     Say ""
-    Say "  This PC   $([Environment]::MachineName)   $addresses" 'White'
+    Say-More "This PC   $([Environment]::MachineName)   $addresses" 'White'
     Say "  Save to   $dir" 'Gray'
     if (@($shareItems).Count) {
         $st = [long]0; foreach ($it in $shareItems) { $st += $it.Size }
@@ -1249,7 +1266,7 @@ function Invoke-Receive {
             }
             if ($stop) { $client.Close(); break }
             $seen = $true
-            if ($client.Available -lt 1) { $client.Close(); Say "  $who connected but sent nothing; dropped." 'DarkGray'; continue }
+            if ($client.Available -lt 1) { $client.Close(); Say "  $who connected but sent nothing; dropped." 'Gray'; continue }
             $sw = [Diagnostics.Stopwatch]::StartNew()
             try {
                 $r = Serve-Connection $client $code $dir $shareItems
@@ -1257,16 +1274,16 @@ function Invoke-Receive {
                     Say "  $($r.Peer) tried to Fetch, but nothing is shared." 'Yellow'
                 } elseif ($r.Kind -eq 'sent') {
                     Write-StepResult $true ('{0} file{1} to {2} (fetched), {3}' -f $r.Count, $(if ($r.Count -ne 1) { 's' }), $r.Peer, (Format-Size $r.Bytes)) $sw.Elapsed
-                    foreach ($s in $r.Skipped) { Say "         skipped (in use or no access): $s" 'Yellow' }
+                    foreach ($s in $r.Skipped) { Say-More "skipped (in use or no access): $s" 'Yellow' }
                 } else {
                     Write-StepResult $true ('{0} file{1} from {2}, {3}' -f $r.Count, $(if ($r.Count -ne 1) { 's' }), $r.Peer, (Format-Size $r.Bytes)) $sw.Elapsed
-                    foreach ($s in @($r.Saved | Select-Object -First 10)) { Say "         $s" 'Gray' }
-                    if ($r.Saved.Count -gt 10) { Say "         and $($r.Saved.Count - 10) more" 'Gray' }
+                    foreach ($s in @($r.Saved | Select-Object -First 10)) { Say-More $s 'Gray' }
+                    if ($r.Saved.Count -gt 10) { Say-More "and $($r.Saved.Count - 10) more" 'Gray' }
                     Write-Skipped $r
                 }
             } catch {
                 Write-StepResult $false "From $who" $sw.Elapsed
-                Say "         $($_.Exception.Message)" 'Red'
+                Say-More $_.Exception.Message 'Red'
             } finally { $client.Close() }
             # Keys pressed during the transfer would stop the wait
             try { while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) } } catch {}

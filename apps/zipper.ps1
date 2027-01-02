@@ -12,7 +12,7 @@
 #   Uses an installed 7-Zip, else downloads 7za.exe into %LOCALAPPDATA%\zipper (no admin)
 # =============================================================================
 
-$Version         = '2027.01.02'
+$Version         = '2027.01.02.2'
 $DefaultSplitMB  = 500
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/zipper.ps1'
 $ToolDir         = Join-Path $env:LOCALAPPDATA 'zipper'
@@ -27,17 +27,34 @@ function Say($msg, $color = 'Gray') {
     if ("$color" -in 'Yellow', 'Red') { $script:SayWarned = $true }
     $tag = @{ Green = ' OK '; Yellow = 'WARN'; Red = 'FAIL'; Gray = 'INFO' }["$color"]
     if ($tag -and "$msg" -match '^  \S') {
-        Write-Host "  [$tag]" -ForegroundColor $color -NoNewline
-        # Text wider than the screen goes on under itself, cut at a space
-        $text = "$msg".Substring(2); $w = (Get-ScreenWidth) - 9
-        while ($text.Length -gt $w) {
-            $cut = $text.Substring(0, $w + 1); $at = $cut.LastIndexOf(' ')
-            if ($at -gt 0) { $cut = $cut.Substring(0, $at) } else { $cut = $text.Substring(0, $w) }
-            Write-Host " $cut"; Write-Host (' ' * 8) -NoNewline
-            $text = $text.Substring($cut.Length).TrimStart(' ')
-        }
-        Write-Host " $text"
+        Write-Host "  [$tag] " -ForegroundColor $color -NoNewline
+        Write-Under "$msg".Substring(2)
     } else { Write-Host $msg -ForegroundColor $color }
+}
+# A line that goes on from the message above it, under its text: Say '  3 drives found' 'Green'; Say-More 'Largest: D:'. A
+# list or a heading beside messages too (Say-More '  - D:' 'White'). -Whole: never cut, for a path or command to copy
+function Say-More($msg, $color = 'Gray', [switch]$Whole, [switch]$NoNewline) {
+    if ($script:SayHidden) { return }
+    if ("$color" -in 'Yellow', 'Red') { $script:SayWarned = $true }
+    Write-Host (' ' * 9) -NoNewline
+    if ($Whole -or $NoNewline) { Write-Host $msg -ForegroundColor $color -NoNewline:$NoNewline } else { Write-Under "$msg" $color }
+}
+# Text that starts under a message's text, 9 in. Wider than the screen it goes on under itself, cut at a space: past the
+# spaces in front of it and the "1. " or "- " of a list. A line of its own in the text starts there too.
+function Write-Under([string]$Text, $color = $null) {
+    $w = (Get-ScreenWidth) - 9; $look = @{}; if ($color) { $look.ForegroundColor = $color }
+    $gap = ''
+    foreach ($line in ($Text -split '\r?\n')) {
+        $line = $line.TrimEnd(' '); $in = ' ' * ([regex]::Match($line, '^ *(\d+\. +|- +)?').Length)
+        if ($in.Length -ge $w / 2) { $in = '' }
+        while ($line.Length -gt $w) {
+            $at = $line.Substring(0, $w + 1).LastIndexOf(' ')
+            $cut = $line.Substring(0, $(if ($at -gt $in.Length) { $at } else { $w }))
+            Write-Host "$gap$cut" @look; $gap = ' ' * 9
+            $line = $in + $line.Substring($cut.Length).TrimStart(' ')
+        }
+        Write-Host "$gap$line" @look; $gap = ' ' * 9
+    }
 }
 # A screen is 79 wide, or as wide as a narrower window: titles, rules and messages all keep to it
 function Get-ScreenWidth {
@@ -370,7 +387,7 @@ function Get-Password([switch]$Confirm) {
     }
     # First use: ask once, save it (encrypted) for next time
     Say ""
-    Say "  Zip password needed once, then remembered." 'Cyan'
+    Say-More "Zip password needed once, then remembered." 'Cyan'
     while ($true) {
         $s = Read-Ask 'Zip password (blank = menu)' -AsSecureString
         if ($s.Length -eq 0) { return $null }
@@ -611,7 +628,7 @@ function Split-Dropped([string]$line) {
 function Read-DroppedPaths([string]$What, [scriptblock]$Resolve) {
     $items = New-Object System.Collections.Generic.List[string]
     Say ""
-    Say "  Drop $What here, one or many, then a blank line (blank = menu):" 'Cyan'
+    Say-More "Drop $What here, one or many, then a blank line (blank = menu):" 'Cyan'
     while ($true) {
         Write-Ask; Write-Host '> ' -NoNewline
         $line = [Console]::ReadLine()
@@ -619,8 +636,8 @@ function Read-DroppedPaths([string]$What, [scriptblock]$Resolve) {
         if ([string]::IsNullOrWhiteSpace($line)) { return $items.ToArray() }
         foreach ($raw in Split-Dropped $line) {
             $p = & $Resolve $raw
-            if (-not $p) { Say "    not found: $raw" 'Red' }
-            elseif ($items -notcontains $p) { $items.Add($p); Say "    + $(Split-Path $p -Leaf)" 'Green' }
+            if (-not $p) { Say-More "  not found: $raw" 'Red' }
+            elseif ($items -notcontains $p) { $items.Add($p); Say-More "  + $(Split-Path $p -Leaf)" 'Green' }
         }
     }
 }
@@ -687,7 +704,7 @@ function Invoke-Zip {
 
     Say ""
     Say "  Completed: $($saved.Count) file(s) saved" 'Green'
-    foreach ($f in $saved) { Say ("         {0}  ({1})" -f $f.FullName, (Format-Size $f.Length)) 'Gray' }
+    foreach ($f in $saved) { Say-More ("{0}  ({1})" -f $f.FullName, (Format-Size $f.Length)) 'Gray' -Whole }
     if ($r.Code -eq 1) { Say "  Some files were skipped. Details: $SevenZipLog" 'Yellow' }
     if ($saved.Count -gt 1) { Say "  Keep all parts together in one folder to unzip." 'Gray' }
 }
@@ -718,7 +735,7 @@ function Test-SplitSet([string]$first) {
     if (-not $nums -or $nums[0] -ne 1) { return "part 001 is missing" }
     $missing = @(1..$nums[-1] | Where-Object { $nums -notcontains $_ } | ForEach-Object { '{0:D3}' -f $_ })
     if ($missing) { return "part(s) $($missing -join ', ') missing (found up to $('{0:D3}' -f $nums[-1]))" }
-    Say "    $leaf - split set of $($nums.Count) part(s)" 'DarkGray'
+    Say "  $leaf - split set of $($nums.Count) part(s)" 'Gray'
     return $null
 }
 
