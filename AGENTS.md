@@ -245,7 +245,8 @@ colours and spacing. A rule that differs here says why; anything else that diffe
   last key to `Read-Menu`), so Space or Enter flips it back (lint checks). A question answered no or left blank ends with
   `Say-Cancelled 'Nothing removed'`, which shows the menu again at once too. Only a result to read that the menu does not
   show stops with a plain `Read-Footer`. What a switch does goes in its name, never in a message
-  after it (`Shortcut added` vanishes unread; lint checks). Turning
+  after it (`Shortcut added` vanishes unread; lint checks). Exception: a fact the row does not show
+  (`In a new PowerShell window, type: zipper`): `Say-Above` puts it above the menu that shows again, once. Turning
   something on or off asks first only when the same key does not bring it straight back.
 - Critical y/N (replace, delete, Recycle Bin, uninstall, `agentinfo`'s full test, which can raise a real alert) uses `Read-Confirm` (typed,
   needs Enter; blank is no; lint checks). A delete that skips the Recycle Bin or cannot be undone may ask to type a word (`Type yes to delete 3 files for good`).

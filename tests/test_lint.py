@@ -179,7 +179,7 @@ SNIPPETS = [
     ("one sentence ends without a full stop",
      ["Say '  Nothing removed.' 'Gray'", "Say-More 'Drop files here (or a folder).'", "Say-Cancelled 'Kept.'", "Log \"$name not installed.\" 'Red'", "$t = 'No log yet.'\nSay \"  $t\" 'Gray'",
       "Say '  Type a number, e.g. 500.' 'Yellow'", "Say-More '1. Plug in the phone.'", "throw 'the plan is empty.'", "$a = @{ x = @{ Say = 'Full'; Do = 'Restart now (Start > Restart).' } }",
-      "$note = @{ Text = \"$name on$v, but the download failed.\"; Color = 'Yellow' }", "Show-ReportResult $path $advice 'one' 'many' @('No problems found.')", "Read-Confirm 'Everything is erased.'", "Say-List 'Skills.' $names"],
+      "$note = @{ Text = \"$name on$v, but the download failed.\"; Color = 'Yellow' }", "Show-ReportResult $path $advice 'one' 'many' @('No problems found.')", "Read-Confirm 'Everything is erased.'", "Say-List 'Skills.' $names", "Say-Above 'It works in a new window.'"],
      ["Say '  Nothing found' 'Gray'", "Say '  Cannot open it. Try again.' 'Yellow'", "Say-More '1. Plug in the phone'", "Say-More '... and 3 more'", "Say \"  Not saved: $($_.Exception.Message)\" 'Red'", "throw 'the download failed. Try again.'",
       "Add-AgentLine 'None.'", "Write-LogLine 'Recycle Bin kept.'", "$a = @{ Do = 'Restart. If it stays, ask IT.' }", "$dir = @{ Text = 'a.b' }"]),
     ("two or more sentences keeps its full stops",

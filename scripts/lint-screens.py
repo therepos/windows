@@ -20,7 +20,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 V, NAMES = "\0", "\1"            # in a text: a value, and a list joined with commas
 TAGGED = {"green", "yellow", "red", "gray"}
 PLAIN = {"white", "cyan", "darkgray", "magenta", "darkcyan", "blue", "black"}
-KINDS = {"say": "say", "say-more": "more", "say-list": "list", "say-cancelled": "cancelled", "write-liveline": "live",
+KINDS = {"say": "say", "say-more": "more", "say-above": "more", "say-list": "list", "say-cancelled": "cancelled", "write-liveline": "live",
          "write-banner": "title", "read-ask": "ask", "read-confirm": "ask", "read-key": "ask",
          **dict.fromkeys(("write-host", "write-output", "echo", "write-error", "write-warning", "write-information", "out-host",
                           *(at + do for at in ("[console]::", "[console]::out.", "[console]::error.", "$host.ui.") for do in ("write", "writeline"))), "host")}
@@ -35,7 +35,7 @@ BESIDE = "text beside messages starts under their text: Say-More 'text' (say blo
 LIVE = "own live line or bar: use Write-LiveLine and Clear-LiveLine (say block)"
 LIST = "a list starts beside its heading, one item to a line: Say-List 'Skills:' $names 'Green'"
 CANCEL = "leave out how to cancel: the rows under the question say it"
-SWITCHED = "no message after a switch or a setting: it vanishes unread, and the row shows the new state"
+SWITCHED = "no message after a switch or a setting: it vanishes unread, and the row shows the new state (Say-Above for a fact it does not show)"
 
 # One text that reaches the screen. raw: with its values marked; text: V for a value, or the text it always is
 Shown = namedtuple("Shown", "call kind raw text colour")

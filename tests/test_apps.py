@@ -51,6 +51,24 @@ $PSCommandPath = ''; $ScriptUrl = 'https://github.com/therepos/windows/raw/main/
         self.assertEqual(self.run_code("zipper", code + "$online = $true; Switch-Shortcut; $on = $true; Switch-Shortcut"), "")
         self.shows("[WARN] Could not download the latest version; kept the previous copy (version 1.2)", self.run_code("zipper", code + "Switch-Shortcut"))
 
+    def test_shortcut_on_says_once_above_the_menu_where_the_name_works(self):
+        code = """
+function Get-ShortcutCopy { "$Tmp/zipper/zipper.ps1" } function Test-Shortcut { $on }
+function Add-ProfileLine { } function Remove-ProfileLine { } function Unblock-File { } function Get-ExecutionPolicy { $policy }
+function Save-ShortcutCopy($copy) { 'a' | Set-Content $copy; $true }
+$PSCommandPath = ''; $policy = 'RemoteSigned'; $script:MenuRows = New-Object Collections.ArrayList; $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/zipper.ps1'
+function Show-Menu { Say-More '(rows)' } function Write-MenuRow { }
+function Show-It { Write-Banner 'Zipper'; Write-Option '1' 'Zip'; $script:MenuTyped = $true; [void](Read-Menu '1') }
+function Read-Host { '0' }
+"""
+        note = "[INFO] In a new PowerShell window, type: zipper (rows)"
+        out = self.run_code("zipper", code + "Switch-Shortcut; Show-It; Say-More '--'; Show-It; $on = $true; Switch-Shortcut; Show-It")
+        first, later = out.split("--")
+        self.shows(note, first)
+        self.assertNotIn("new PowerShell", later)
+        out = self.run_code("zipper", code + "$policy = 'Restricted'; Switch-Shortcut; Show-It")
+        self.assertNotIn("new PowerShell", out)
+
     ARRANGE = """
 $Clock = [Diagnostics.Stopwatch]::StartNew(); $Sep = ','; $Stamp = '20270103-0900'; $NoHash = '[unreadable]'; $env:COMPUTERNAME = 'PC1'
 $ArrangeProblems = 'Missing', 'Bad path', 'Clash', 'Different file there'
