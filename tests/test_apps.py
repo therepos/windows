@@ -123,6 +123,16 @@ Say-More "$($open.Count)"
         out = self.run_code("filesync", "$Settings = @{ FolderA = 'a'; FolderB = 'b' }\nCopy-Missing 'A' 'B' @{} @()", colours=True)
         self.shows("<Gray>[INFO] A -> B: nothing to copy", out)
 
+    def test_filesync_lists_failed_files_apart_from_unread_ones(self):
+        code = """
+$Settings = @{ FolderA = "$Tmp/a"; FolderB = "$Tmp/b" }; $Preview = 10
+function Confirm-Action { $true } function Get-ParentPath { $Tmp } function New-Folder { } function Test-File { $false }
+function Copy-File { throw 'disk full' }
+"""
+        out = self.run_code("filesync", code + "Copy-Missing 'A' 'B' @{ 'x.txt' = @{ FullName = 'x' } } @('x.txt')")
+        self.shows("[WARN] Failed (1): x.txt: disk full", out)
+        self.shows("[WARN] Not read (1): y.txt: no access", self.run_code("filesync", "Show-Errors @('y.txt: no access')"))
+
 
 if __name__ == "__main__":
     unittest.main()

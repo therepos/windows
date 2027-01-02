@@ -982,13 +982,13 @@ function Format-Different($items) {
     })
 }
 
-# -All after a job: every file that failed, as the live line named none
-function Show-Errors([string[]]$errors, [switch]$All) {
+# Files the scan could not read. -Failed after a job: every file that did not copy or delete, as the live line named none
+function Show-Errors([string[]]$errors, [switch]$Failed) {
     if (-not $errors.Count) { return }
     Say ""
-    $show = @($errors | Select-Object -First $(if ($All) { $errors.Count } else { 10 }))
+    $show = @($errors | Select-Object -First $(if ($Failed) { $errors.Count } else { 10 }))
     if ($errors.Count -gt $show.Count) { $show += "... and $($errors.Count - 10) more" }
-    Say-List "Not read ($($errors.Count)):" $show 'Yellow'
+    Say-List "$(if ($Failed) { 'Failed' } else { 'Not read' }) ($($errors.Count)):" $show 'Yellow'
     Say-More "Usual fixes: close the file if it is open, check the folder opens in File Explorer, or for OneDrive files choose 'Always keep on this device'."
 }
 
@@ -1102,7 +1102,7 @@ function Copy-Missing([string]$FromName, [string]$ToName, $Source, [string[]]$Mi
         }
     } finally { Show-Done 'Copied:' $copied $current }
     Say "  Completed: $($copied.Count) copied into Folder $ToName$(if ($failed.Count) { ", $($failed.Count) failed" })" $(if ($failed.Count) { 'Yellow' } else { 'Green' })
-    Show-Errors $failed -All
+    Show-Errors $failed -Failed
     return 'done'
 }
 
@@ -1208,7 +1208,7 @@ function Invoke-Update([bool]$AtoB, [bool]$BtoA, $c = $null) {
     foreach ($h in @($holdings.Keys)) { Clear-Holding $h }
     Say "  Completed: $($done.Count) updated$(if ($failed.Count) { ", $($failed.Count) failed" })" $(if ($failed.Count) { 'Yellow' } else { 'Green' })
     if ($script:HoldingN) { Say "  $script:HoldingN older file(s) had paths too long for the Recycle Bin." 'Yellow'; Say-More "They went in through ~filesync-bin; restoring puts them back there." }
-    Show-Errors $failed -All
+    Show-Errors $failed -Failed
     return 'done'
 }
 
@@ -1397,7 +1397,7 @@ function Invoke-Duplicates([string]$Which) {
     $where = if ($bin) { 'sent to the Recycle Bin' } else { 'deleted' }
     Say "  Completed: $($done.Count) $where$(if ($removed) { ", $removed empty folder(s) removed" })$(if ($failed.Count) { ", $($failed.Count) failed" })" $(if ($failed.Count) { 'Yellow' } else { 'Green' })
     if ($script:HoldingN) { Say "  $script:HoldingN file(s) had paths too long for the Recycle Bin." 'Yellow'; Say-More "They went in through $holding; restoring puts them back there." }
-    Show-Errors $failed -All
+    Show-Errors $failed -Failed
 }
 
 # A job that stopped: what to do and the reason on screen, the technical part in a log. No folder or file name goes in
