@@ -3,7 +3,7 @@
 # =============================================================================
 # Usage:
 #   1 = Scripts    every script with its shortcut [on] or [off]; a key switches it; Reload when the list did not load
-#   2 = Update     download the latest copy of every shortcut that is on
+#   2 = Update     download the latest copy of every shortcut that is on; Back then opens the new version of this script
 #   3 = Shortcut   'shortcuts' shortcut on or off (runs a local copy in %LOCALAPPDATA%\shortcuts)
 #   0 = Exit
 #
@@ -16,7 +16,7 @@
 #   No admin. The list is apps/index.json in the repo (built by scripts/docgen-pages.py)
 # =============================================================================
 
-$Version   = '2027.01.02.4'
+$Version   = '2027.01.02.5'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/shortcuts.ps1'
 $IndexUrl  = 'https://github.com/therepos/windows/raw/main/apps/index.json'
 $Keys      = 'abcdefghijklmnopqrstuvwxyz'   # keys of a list's rows
@@ -697,6 +697,7 @@ function Show-Scripts {
 }
 
 function Invoke-Update {
+    $script:Reopen = $false
     $names = @(Get-OnNames)
     if (-not $names.Count) { Say-Cancelled 'No shortcut is on.'; return }
     $failed = 0
@@ -708,6 +709,8 @@ function Invoke-Update {
             $new = Get-CopyVersion $n
             $v = if ($new -and $old -and $new -ne $old) { "$old -> $new" } elseif ($new) { "$new" } else { 'latest' }
             Say ("  {0,-14} {1}" -f $n, $v) 'Green'
+            # This window goes on with the version it was started with
+            if ($n -eq $Self -and ($new -as [version]) -gt ($Version -as [version])) { $script:Reopen = $true }
         } else {
             $failed++
             Say ("  {0,-14} not downloaded, kept the saved copy" -f $n) 'Red'
@@ -716,6 +719,7 @@ function Invoke-Update {
     Say ''
     if ($failed) { Say "  Completed: $($names.Count - $failed) updated, $failed failed. Check the connection and try again." 'Yellow' }
     else { Say "  Completed: $($names.Count) updated" 'Green' }
+    if ($script:Reopen) { Say-More 'Back opens the new version of Shortcuts.' }
 }
 
 # >>> layout
@@ -900,5 +904,7 @@ while ($true) {
     Write-Banner 'Shortcuts > Update'
     Invoke-Update
     if ((Read-Footer) -eq '0') { break }
+    # The last thing this script does, so Exit in the new version ends both
+    if ($script:Reopen) { & (Get-ShortcutCopy); break }
     Clear-Host
 }

@@ -103,7 +103,9 @@ These apply in every therepos repo. This repo's own rules, outside this section,
     started from a shortcut, in an admin Windows Terminal window (Windows ignores the default-terminal
     setting for admin windows); classic console when Terminal is missing. Once it opens, the original
     window closes (only one window at a time); if the admin prompt is refused, it stays with `Cancelled.`
-    The admin window stays open at a PowerShell prompt when the script ends (`-NoExit`).
+    The admin window stays open at a PowerShell prompt when the script ends (`-NoExit`). It starts with `-NoProfile`, so a slow
+    or failing profile never touches the script's screens; only the profile's shortcut lines are run, after the script, so
+    the shortcut names work there (those of the account that approved the prompt).
   - `layout`: `Set-WindowRight` at top level before the first screen (after the elevate check, never in a
     hidden or scheduled run) puts the window on the right half of its screen. `Show-FolderLeft <folder>` after it
     puts File Explorer (the front window, else a new one on `<folder>`) on the left half of that same screen.
@@ -137,6 +139,8 @@ These apply in every therepos repo. This repo's own rules, outside this section,
 - Anything that closes apps, deletes or empties (Recycle Bin, temp, old copies) asks first with `Read-Confirm`, and a
   hidden or scheduled run never closes a windowed app or empties the Recycle Bin. Removable drives have no Recycle Bin.
 - Secrets: never hard-coded; ask once, save DPAPI-encrypted (`ConvertFrom-SecureString`) in `settings.json`.
+- A script that replaces its own saved copy still runs the old one: open the new one as its very last step, so Exit ends both,
+  once the result was read and only when its version is newer (`shortcuts` > Update).
 - Renaming a tool: on first run, move the old name's scheduled task, shortcut and files, then remove them.
 
 ## Status messages
