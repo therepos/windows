@@ -145,7 +145,7 @@ for f in "${FILES[@]}"; do
     # Menus: rows via Write-Option, drawn by Read-Menu, repeated-use menus end each result with Read-Footer
     o="$(own "$f")"
     grep -Eq 'Say \(?"    [0-9]  -  ' <<<"$o" && bad "$f" "menu options use Write-Option '<key>' '<label>|<value>' (menukey block)"
-    grep -Eq "Write-Option .0. |Write-Option .* 'Main menu'" <<<"$o" && bad "$f" "Read-Menu draws 0 Exit and Esc Main menu itself: no row for them"
+    grep -Eq "Write-Option .0. |Write-Option .* 'Main menu'" <<<"$o" && bad "$f" "Read-Menu draws 0 Exit itself, and no row leads to the main menu: Esc goes back one screen at a time"
     grep -Eq "Write-Banner ['\"][A-Z0-9 -]{4,}( > |['\"])" <<<"$o" && bad "$f" "titles are in Title Case (Write-Banner 'File Sync > Settings')"
     if grep -Eq 'Read-Menu \$last' <<<"$o" && ! grep -q 'Read-Footer' <<<"$o"; then
         bad "$f" "a menu that returns after each result must end the result with Read-Footer"
@@ -221,13 +221,22 @@ for f in sys.argv[1:]:
         q = re.search(r"Read-Key (['\"])(.*?)\1 ", line)
         if q and not re.search(r"\[(y/N|Y/n)", q.group(2)):
             print(f"{f}|line {i}: a one-key question shows its default: Read-Key 'Continue anyway? [y/N]' 'yn' 'n'")
+    main = re.search(r"Write-Banner '([^'>]+)'", src)
     for i, line in enumerate(src.split("\n"), 1):
+        b = re.search(r"Write-Banner (['\"])(.*?)(?: > .*)?\1", line)
+        if b and main and not line.lstrip().startswith("#") and b.group(2) != main.group(1):
+            print(f"{f}|line {i}: a title is the full path from the main menu: '{main.group(1)} > ...'")
         if re.search(r"Say ['\"]  (Cancelled|Nothing (changed|removed|deleted|erased|copied)|Unchanged|Kept)\b[^'\"]*['\"] 'Gray'", line):
             print(f"{f}|line {i}: a cancelled question: use Say-Cancelled, so the menu shows again at once")
         if not line.lstrip().startswith("#"):
+            # A list beside its heading: the heading's line, then Say-More for each item
+            after = src.split("\n")[i] if i < src.count("\n") + 1 else ""
+            if re.search(r"Say(?:-More)? (['\"]).*:\1", line) and re.search(r"foreach.*Say-More", after, re.I) \
+                    or re.search(r"Say(?:-More)? (['\"]) *\w[\w ]*: +\$\(.*-join ', '\)\1", line):
+                print(f"{f}|line {i}: a list starts beside its heading, one item to a line: Say-List 'Skills:' $names 'Green'")
             # A question goes through Read-Ask, Read-Confirm or Read-Key: they add the [ASK?] tag and show the way back
             if re.search(r"\bRead-Host\b|\[Console\]::ReadLine|\bWrite-Ask\b|-Confirm:?\$true", line):
-                print(f"{f}|line {i}: ask with Read-Ask, Read-Confirm or Read-Key (menukey block): they show < Back and Esc Main menu")
+                print(f"{f}|line {i}: ask with Read-Ask, Read-Confirm or Read-Key (menukey block): they show Esc Back")
             if re.search(r"Read-(?:Ask|Confirm|Key) \(?(['\"]) ", line):
                 print(f"{f}|line {i}: pass the question without leading spaces; the helper adds the [ASK?] tag")
             a = re.search(r"Read-Ask (?:(['\"])(.*)|\S)", line)
@@ -246,7 +255,7 @@ while IFS='|' read -r f msg; do [[ -z "$f" ]] || bad "$f" "$msg"; done < <(pytho
 import re, sys
 typed = re.compile(r"""\b(Say|Log|Write-Host)\s+\(?(['"])(?:`n)*( +)(?=[^\s'"])""")
 plain = re.compile(r"""'(?:White|Cyan|DarkGray|Magenta|DarkCyan)'""")
-message = re.compile(r"""\b(Say|Read-Ask|Read-Confirm|Read-Key) \(?(['"])( *)(\S.*?)\2""")
+message = re.compile(r"""\b(Say|Say-List|Read-Ask|Read-Confirm|Read-Key) \(?(['"])( *)(\S.*?)\2""")
 value = re.compile(r"\$\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)|\$\{?\w+(?::\w+)?\}?(?:\.\w+)*")
 menukey = re.compile(r"^# >>> menukey\n.*?^# <<< menukey$", re.S | re.M)
 for f in sys.argv[1:]:
