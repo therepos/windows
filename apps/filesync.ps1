@@ -24,7 +24,7 @@
 #   Folders are kept only while the window is open (fine on a shared PC). No admin, no downloads
 # =============================================================================
 
-$Version      = '2027.01.02'
+$Version      = '2027.01.02.2'
 $ToolDir      = Join-Path $env:LOCALAPPDATA 'filesync'
 $ScriptUrl    = 'https://github.com/therepos/windows/raw/main/apps/filesync.ps1'
 $Preview      = 10                      # lines shown before "... and N more"
@@ -41,17 +41,34 @@ function Say($msg, $color = 'Gray') {
     if ("$color" -in 'Yellow', 'Red') { $script:SayWarned = $true }
     $tag = @{ Green = ' OK '; Yellow = 'WARN'; Red = 'FAIL'; Gray = 'INFO' }["$color"]
     if ($tag -and "$msg" -match '^  \S') {
-        Write-Host "  [$tag]" -ForegroundColor $color -NoNewline
-        # Text wider than the screen goes on under itself, cut at a space
-        $text = "$msg".Substring(2); $w = (Get-ScreenWidth) - 9
-        while ($text.Length -gt $w) {
-            $cut = $text.Substring(0, $w + 1); $at = $cut.LastIndexOf(' ')
-            if ($at -gt 0) { $cut = $cut.Substring(0, $at) } else { $cut = $text.Substring(0, $w) }
-            Write-Host " $cut"; Write-Host (' ' * 8) -NoNewline
-            $text = $text.Substring($cut.Length).TrimStart(' ')
-        }
-        Write-Host " $text"
+        Write-Host "  [$tag] " -ForegroundColor $color -NoNewline
+        Write-Under "$msg".Substring(2)
     } else { Write-Host $msg -ForegroundColor $color }
+}
+# A line that goes on from the message above it, under its text: Say '  3 drives found' 'Green'; Say-More 'Largest: D:'. A
+# list or a heading beside messages too (Say-More '  - D:' 'White'). -Whole: never cut, for a path or command to copy
+function Say-More($msg, $color = 'Gray', [switch]$Whole, [switch]$NoNewline) {
+    if ($script:SayHidden) { return }
+    if ("$color" -in 'Yellow', 'Red') { $script:SayWarned = $true }
+    Write-Host (' ' * 9) -NoNewline
+    if ($Whole -or $NoNewline) { Write-Host $msg -ForegroundColor $color -NoNewline:$NoNewline } else { Write-Under "$msg" $color }
+}
+# Text that starts under a message's text, 9 in. Wider than the screen it goes on under itself, cut at a space: past the
+# spaces in front of it and the "1. " or "- " of a list. A line of its own in the text starts there too.
+function Write-Under([string]$Text, $color = $null) {
+    $w = (Get-ScreenWidth) - 9; $look = @{}; if ($color) { $look.ForegroundColor = $color }
+    $gap = ''
+    foreach ($line in ($Text -split '\r?\n')) {
+        $line = $line.TrimEnd(' '); $in = ' ' * ([regex]::Match($line, '^ *(\d+\. +|- +)?').Length)
+        if ($in.Length -ge $w / 2) { $in = '' }
+        while ($line.Length -gt $w) {
+            $at = $line.Substring(0, $w + 1).LastIndexOf(' ')
+            $cut = $line.Substring(0, $(if ($at -gt $in.Length) { $at } else { $w }))
+            Write-Host "$gap$cut" @look; $gap = ' ' * 9
+            $line = $in + $line.Substring($cut.Length).TrimStart(' ')
+        }
+        Write-Host "$gap$line" @look; $gap = ' ' * 9
+    }
 }
 # A screen is 79 wide, or as wide as a narrower window: titles, rules and messages all keep to it
 function Get-ScreenWidth {
@@ -307,7 +324,7 @@ function Set-FolderSetting([string]$Which) {
     $current = $Settings."Folder$Which"
     $other   = if ($Which -eq 'A') { $Settings.FolderB } else { $Settings.FolderA }
     Say ""
-    Say "  Folder ${Which}: type or drag it here (a drive like Z:\ works too)." 'Cyan'
+    Say-More "Folder ${Which}: type or drag it here (a drive like Z:\ works too)." 'Cyan'
     while ($true) {
         $answer = Read-Ask "Folder $Which$(if ($current) { " [$current]" } else { ' (blank = menu)' })"
         if ([string]::IsNullOrWhiteSpace($answer)) { $script:SayWarned = $false; return }
@@ -715,12 +732,16 @@ function Get-Comparison {
     }
 }
 
-# Title, count and the first few lines; the rest is a count ("v" on the next prompt views all)
-function Show-List([string]$title, [string[]]$items, [string]$color, [string]$indent = '  ') {
-    Say "$indent$title ($($items.Count))" $color
-    if (-not $items.Count) { Say "$indent  none" 'Green'; return }
-    $items | Select-Object -First $Preview | ForEach-Object { Say "$indent  $_" 'White' }
-    if ($items.Count -gt $Preview) { Say "$indent  ... and $($items.Count - $Preview) more" 'DarkGray' }
+# One line of a list, under its title; the second line of a pair ("= other copy") 2 further in
+function Show-Item([string]$item) { Say-More ('  ' + ($item -replace '\n *', "`n    ")) 'White' }
+
+# Title, count and the first few lines; the rest is a count ("v" on the next prompt views all). A Yellow title is a [WARN]
+function Show-List([string]$title, [string[]]$items, [string]$color) {
+    $head = "$title ($($items.Count))"
+    if ($color -eq 'Yellow') { Say "  $head" $color } else { Say-More $head $color }
+    if (-not $items.Count) { Say-More '  none' 'Green'; return }
+    $items | Select-Object -First $Preview | ForEach-Object { Show-Item $_ }
+    if ($items.Count -gt $Preview) { Say-More "  ... and $($items.Count - $Preview) more" 'DarkGray' }
 }
 
 # The whole list, a page at a time. -Banner: each page on its own screen under that title, ending
@@ -729,8 +750,8 @@ function Show-Page([string]$title, [string[]]$items, [string]$Banner = '') {
     for ($i = 0; $i -lt $items.Count; $i += $PageSize) {
         $end = [Math]::Min($i + $PageSize, $items.Count)
         if ($Banner) { Clear-Host; Write-Banner $Banner } else { Say "" }
-        Say "  $title  $($i + 1)-$end of $($items.Count)" 'Cyan'
-        for ($j = $i; $j -lt $end; $j++) { Say "    $($items[$j])" 'White' }
+        Say-More "$title  $($i + 1)-$end of $($items.Count)" 'Cyan'
+        for ($j = $i; $j -lt $end; $j++) { Show-Item $items[$j] }
         if ($end -ge $items.Count) { break }
         Say ""
         if ((Read-MenuKey "Next $([Math]::Min($PageSize, $items.Count - $end))? y/n" 'ynYN') -notin 'y', 'Y') {
@@ -769,10 +790,9 @@ function Show-Errors([string[]]$errors) {
     if (-not $errors.Count) { return }
     Say ""
     Say "  $($errors.Count) item(s) could not be read:" 'Yellow'
-    $errors | Select-Object -First 10 | ForEach-Object { Say "         $_" 'Yellow' }
-    if ($errors.Count -gt 10) { Say "         ... and $($errors.Count - 10) more" 'DarkGray' }
-    Say "         Usual fixes: close the file if it is open, check the folder opens in File Explorer," 'DarkGray'
-    Say "         or for OneDrive files choose 'Always keep on this device'." 'DarkGray'
+    $errors | Select-Object -First 10 | ForEach-Object { Say-More $_ 'Yellow' }
+    if ($errors.Count -gt 10) { Say-More "... and $($errors.Count - 10) more" 'DarkGray' }
+    Say-More "Usual fixes: close the file if it is open, check the folder opens in File Explorer, or for OneDrive files choose 'Always keep on this device'." 'DarkGray'
 }
 
 # Everything Compare found, as one text file in Downloads; returns its path
@@ -816,7 +836,7 @@ function Invoke-Compare {
         if (-not $first) { Clear-Host; Write-Banner $top }
         $first = $false
         Say ""
-        Say "  A: $($c.A.Map.Count) file(s)    B: $($c.B.Map.Count) file(s)" 'White'
+        Say-More "A: $($c.A.Map.Count) file(s)    B: $($c.B.Map.Count) file(s)" 'White'
         if (-not $c.MissingA.Count -and -not $c.MissingB.Count -and -not $c.Different.Count) { Say "  A and B have the same files." 'Green' }
         if ($saved) { Say "  Saved: $saved" 'Green' }
         Say ""
@@ -867,7 +887,7 @@ function Copy-Missing([string]$FromName, [string]$ToName, $Source, [string[]]$Mi
             $dst = $to.TrimEnd('\') + '\' + $rel
             New-Folder (Get-ParentPath $dst)
             if (Test-File $dst) { continue }                 # appeared meanwhile: never replace
-            Say "    [$n/$($Missing.Count)] $rel" 'DarkGray'
+            Say-More "[$n/$($Missing.Count)] $rel" 'DarkGray'
             Copy-File $Source[$rel].FullName $dst $false
             $copied++
         } catch {
@@ -953,7 +973,7 @@ function Invoke-Update([bool]$AtoB, [bool]$BtoA, $c = $null) {
             $src = $(if ($d.Newer -eq 'A') { $c.A.Map } else { $c.B.Map })[$d.Path].FullName
             $dst = $(if ($d.Newer -eq 'A') { $c.B.Map } else { $c.A.Map })[$d.Path].FullName
             $to  = if ($d.Newer -eq 'A') { 'B' } else { 'A' }
-            Say "    [$n/$($todo.Count)] $($d.Path)  ($($d.Newer) -> $to)" 'DarkGray'
+            Say-More "[$n/$($todo.Count)] $($d.Path)  ($($d.Newer) -> $to)" 'DarkGray'
             if ($bin[$to]) {
                 # Copy beside it first, so a failed copy leaves the older file where it was
                 $tmp = "$dst.~filesync"
@@ -1100,11 +1120,11 @@ function Invoke-Duplicates([string]$Which) {
     $groupCount = @($groups.Keys | Where-Object { $groups[$_].Count -gt 1 }).Count
     Show-Errors $errors
     Say ""
-    Say "  $Which has $($m.Map.Count) file(s)." 'White'
+    Say-More "$Which has $($m.Map.Count) file(s)." 'White'
     if (-not $todo.Count) { Say "  No duplicates in $Which." 'Green'; return }
 
     Say ""
-    Say "  DUPLICATES IN $Which ($groupCount file(s) exist more than once, $($todo.Count) extra cop$(if ($todo.Count -eq 1) { 'y' } else { 'ies' }), $(Format-Size $bytes))" 'Cyan'
+    Say-More "DUPLICATES IN $Which ($groupCount file(s) exist more than once, $($todo.Count) extra cop$(if ($todo.Count -eq 1) { 'y' } else { 'ies' }), $(Format-Size $bytes))" 'Cyan'
     $title = 'TO DELETE   (the copy being kept is shown after =)'
     $lines = @($todo | ForEach-Object { "$($_.Rel)`n      = $($_.KeepRel)" })
     Show-List $title $lines 'Cyan'
@@ -1128,7 +1148,7 @@ function Invoke-Duplicates([string]$Which) {
     foreach ($d in $todo) {
         $n++
         try {
-            Say "    [$n/$($todo.Count)] $($d.Rel)" 'DarkGray'
+            Say-More "[$n/$($todo.Count)] $($d.Rel)" 'DarkGray'
             Remove-ToBin $d.File.FullName $bin $false $holding
             $dirs[(Get-ParentPath $d.File.FullName)] = $true
             $done++
@@ -1376,8 +1396,8 @@ try {
             }
         } catch {
             Say "  $($_.Exception.Message)  (line $($_.InvocationInfo.ScriptLineNumber))" 'Red'
-            Say "  $($_.Exception.GetType().FullName)" 'DarkGray'
-            Say "  $($_.ScriptStackTrace -replace "`r?`n", "`n  ")" 'DarkGray'
+            Say-More $_.Exception.GetType().FullName 'DarkGray'
+            Say-More $_.ScriptStackTrace 'DarkGray'
         }
         if ($nav -contains 'quit') { break }
         $last = $choice

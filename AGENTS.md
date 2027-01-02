@@ -89,8 +89,8 @@ These apply in every therepos repo. This repo's own rules, outside this section,
   Never edit inside the markers; edit the block, then run `scripts/lint.sh --fix`. Shared look and
   behaviour belongs in a block. Blocks:
   - `say`: status messages and the live line. `Say '  <text>' <colour>`: a line indented 2 spaces in Green, Gray, Yellow or Red
-    is a status line and gets its tag (see Status messages); Cyan headings, White lists, DarkGray details and lines indented
-    3 or more spaces are printed as they are. `Write-LiveLine <text> [elapsed]` and `Clear-LiveLine` draw the live line.
+    is a status line and gets its tag (see Status messages); `Say-More '<text>' <colour>`: any
+    other line, under the text of the messages (Cyan headings, White lists, DarkGray details). `Write-LiveLine <text> [elapsed]` and `Clear-LiveLine` draw the live line.
     `Write-Ask` prints the `[ASK?]` tag and `Read-Ask <prompt>` reads a typed value after it.
   - `menukey`: the menu look and input: `Write-Banner`, `Write-Option` (key blocks), `Read-MenuKey` (one keypress;
     Up/Down move the White key; Left or Esc picks `Back` (`<`), Right picks `More` (`>`), where the menu has them), `Read-Footer` (ends a result screen; `-Again '<Action>'` offers the action again; `-Stay` after a switch or a setting: no stop, see Menus), `Say-Cancelled` (a question answered no: back to the menu at once), `Read-Confirm` (critical y/N, needs Enter)
@@ -147,8 +147,11 @@ One standard here and in therepos/proxmox; change both together.
   are that wide, and `Say` continues a message that is wider under its own text, cut at a space, never a script by hand.
 - The text says the result without repeating the tag: no `DONE`, `FAILED`, `Error:`, `Warning:`. The last line of a job
   with several steps or items starts with `Completed:` and gives what worked and what did not (`Completed: 3 updated, 1 failed`),
-  never `3 of 4`, which reads as progress; one plain action does not (`Shortcut removed.`). A line that
-  goes on from the one above is indented 9 spaces, under its text, and has no tag.
+  never `3 of 4`, which reads as progress; one plain action does not (`Shortcut removed.`).
+- All other text on a screen (a line that goes on, a list, a heading above a question, a path) has no tag and starts under
+  the message text, 9 in (the 2 in front of the tag, the 6 of the tag and a space; 7 in therepos/proxmox, whose tags start at
+  the edge), through `Say-More`, never typed spaces (lint checks): `Say-More '  - item' 'White'` for a list, `-Whole` for a path
+  or command to copy.
 - Every question and typed value starts with the `[ASK?]` tag, so its text lines up with the messages and the tag column is
   never empty (lint checks): `Read-Ask 'Port'` (`-AsSecureString` for a password), or `Write-Ask;` before a prompt of its
   own (`say` block). `Read-Confirm` and `Read-MenuKey` add the tag themselves; `Choose 0-N` under a menu keeps its 2 spaces.

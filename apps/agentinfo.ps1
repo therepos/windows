@@ -14,7 +14,7 @@
 #   The list of agents alone: sysinfo, option 4
 # =============================================================================
 
-$Version      = '2027.01.02'
+$Version      = '2027.01.02.2'
 $ScriptUrl    = 'https://github.com/therepos/windows/raw/main/apps/agentinfo.ps1'
 $ToolDir      = Join-Path $env:LOCALAPPDATA 'agentinfo'
 # In ProgramData, so an admin window of another account reads it too
@@ -27,17 +27,34 @@ function Say($msg, $color = 'Gray') {
     if ("$color" -in 'Yellow', 'Red') { $script:SayWarned = $true }
     $tag = @{ Green = ' OK '; Yellow = 'WARN'; Red = 'FAIL'; Gray = 'INFO' }["$color"]
     if ($tag -and "$msg" -match '^  \S') {
-        Write-Host "  [$tag]" -ForegroundColor $color -NoNewline
-        # Text wider than the screen goes on under itself, cut at a space
-        $text = "$msg".Substring(2); $w = (Get-ScreenWidth) - 9
-        while ($text.Length -gt $w) {
-            $cut = $text.Substring(0, $w + 1); $at = $cut.LastIndexOf(' ')
-            if ($at -gt 0) { $cut = $cut.Substring(0, $at) } else { $cut = $text.Substring(0, $w) }
-            Write-Host " $cut"; Write-Host (' ' * 8) -NoNewline
-            $text = $text.Substring($cut.Length).TrimStart(' ')
-        }
-        Write-Host " $text"
+        Write-Host "  [$tag] " -ForegroundColor $color -NoNewline
+        Write-Under "$msg".Substring(2)
     } else { Write-Host $msg -ForegroundColor $color }
+}
+# A line that goes on from the message above it, under its text: Say '  3 drives found' 'Green'; Say-More 'Largest: D:'. A
+# list or a heading beside messages too (Say-More '  - D:' 'White'). -Whole: never cut, for a path or command to copy
+function Say-More($msg, $color = 'Gray', [switch]$Whole, [switch]$NoNewline) {
+    if ($script:SayHidden) { return }
+    if ("$color" -in 'Yellow', 'Red') { $script:SayWarned = $true }
+    Write-Host (' ' * 9) -NoNewline
+    if ($Whole -or $NoNewline) { Write-Host $msg -ForegroundColor $color -NoNewline:$NoNewline } else { Write-Under "$msg" $color }
+}
+# Text that starts under a message's text, 9 in. Wider than the screen it goes on under itself, cut at a space: past the
+# spaces in front of it and the "1. " or "- " of a list. A line of its own in the text starts there too.
+function Write-Under([string]$Text, $color = $null) {
+    $w = (Get-ScreenWidth) - 9; $look = @{}; if ($color) { $look.ForegroundColor = $color }
+    $gap = ''
+    foreach ($line in ($Text -split '\r?\n')) {
+        $line = $line.TrimEnd(' '); $in = ' ' * ([regex]::Match($line, '^ *(\d+\. +|- +)?').Length)
+        if ($in.Length -ge $w / 2) { $in = '' }
+        while ($line.Length -gt $w) {
+            $at = $line.Substring(0, $w + 1).LastIndexOf(' ')
+            $cut = $line.Substring(0, $(if ($at -gt $in.Length) { $at } else { $w }))
+            Write-Host "$gap$cut" @look; $gap = ' ' * 9
+            $line = $in + $line.Substring($cut.Length).TrimStart(' ')
+        }
+        Write-Host "$gap$line" @look; $gap = ' ' * 9
+    }
 }
 # A screen is 79 wide, or as wide as a narrower window: titles, rules and messages all keep to it
 function Get-ScreenWidth {
@@ -600,7 +617,7 @@ function Invoke-Step([string]$Label, [string]$FilePath, [string[]]$ArgumentList,
     if (-not $script:ProgressHidden) {
         Write-StepResult $ok $Label $sw.Elapsed
         if (-not $ok) {
-            $lines | Select-Object -Last 10 | ForEach-Object { Write-Host "         $_" -ForegroundColor Gray }
+            $lines | Select-Object -Last 10 | ForEach-Object { Say-More "$_" 'Gray' }
             Say "  Full log: $LogPath" 'Gray'
         }
     }
@@ -1308,10 +1325,10 @@ function Show-TestPlan($set) {
     $plan = @(Get-TestPlan $set)
     $secs = ($BaselineWindows + $plan.Count * $Runs) * ($Window + 1)
     $what = if ($set.Content -eq 'markers') { 'fake confidential data with DLP markers' } else { 'neutral sample text' }
-    Say ("  Sends a {0:N0} KB test file ({1}), {2} times each:" -f ($TestFileBytes / 1KB), $what, $Runs) 'White'
-    foreach ($t in $plan) { Say "    $($t.Where)" 'White' }
-    if (-not $set.Peer)   { Say '    peer: not set, so no transfer leaves this PC on the local network (Settings)' 'DarkGray' }
-    if (-not $set.Upload) { Say '    internet upload: off (Settings)' 'DarkGray' }
+    Say-More ("Sends a {0:N0} KB test file ({1}), {2} times each:" -f ($TestFileBytes / 1KB), $what, $Runs) 'White'
+    foreach ($t in $plan) { Say-More "  $($t.Where)" 'White' }
+    if (-not $set.Peer)   { Say-More '  peer: not set, so no transfer leaves this PC on the local network (Settings)' 'DarkGray' }
+    if (-not $set.Upload) { Say-More '  internet upload: off (Settings)' 'DarkGray' }
     if ($set.Content -eq 'markers' -and ($set.Upload -or $set.Peer)) {
         Say '  The DLP markers can raise a real alert in the name of this account.' 'Yellow'
     }
@@ -1332,7 +1349,7 @@ function Invoke-Phase([string]$Label, [int]$Count, [scriptblock]$Action) {
     $good = @($windows | Where-Object { -not $_.Error })
     Write-StepResult ([bool]$good.Count) $Label $sw.Elapsed
     $errs = @($windows | Where-Object { $_.Error } | ForEach-Object { $_.Error } | Select-Object -Unique)
-    foreach ($e in $errs) { Say "         $e" 'Gray' }
+    foreach ($e in $errs) { Say-More $e 'Gray' }
     return @{ Windows = $windows; Good = $good; Errors = $errs }
 }
 function Invoke-FullTest($set) {
@@ -1474,11 +1491,11 @@ function Invoke-FullTest($set) {
 
         # Screen summary
         Say ''
-        Write-Host ('  {0,-36} {1,-10} {2,-10} {3,-10}' -f 'Agent', 'Loopback', 'Peer', 'Internet') -ForegroundColor Gray
+        Say-More ('{0,-36} {1,-10} {2,-10} {3}' -f 'Agent', 'Loopback', 'Peer', 'Internet') 'Gray'
         $colour = @{ 'reacted' = 'Yellow'; 'unclear' = 'Gray'; 'quiet' = 'Green'; '-' = 'DarkGray' }
         foreach ($g in @($agentLabels) + @($others)) {
             $name = if ($g.Length -gt 36) { $g.Substring(0, 36) } else { $g }
-            Write-Host ('  {0,-36}' -f $name) -ForegroundColor $(if ($agentLabels -contains $g) { 'Cyan' } else { 'DarkGray' }) -NoNewline
+            Say-More ('{0,-36}' -f $name) $(if ($agentLabels -contains $g) { 'Cyan' } else { 'DarkGray' }) -NoNewline
             foreach ($k in $keys) {
                 $v = & $cell $k $g
                 Write-Host (' {0,-10}' -f $v) -ForegroundColor $colour[$v] -NoNewline
@@ -1486,7 +1503,7 @@ function Invoke-FullTest($set) {
             Write-Host ''
         }
         if (-not ($agentLabels.Count + $others.Count)) { Say '  No known agent has a running process and no other process reacted.' 'Green' }
-        if ($noProc.Count) { Say ("  Not measurable (no process): {0}" -f ($noProc -join ', ')) 'DarkGray' }
+        if ($noProc.Count) { Say-More ("Not measurable (no process): {0}" -f ($noProc -join ', ')) 'DarkGray' }
         Say ''
         foreach ($fl in $script:AgentFlags) { Say "  $fl" 'Yellow' }
         Say '  Reacted = extra work during the transfer. It does not show what was read.' 'Gray'
@@ -1503,7 +1520,7 @@ function Invoke-FullTest($set) {
         Say ''
         if ($saved) {
             Say '  Report saved:' 'Green'
-            Say "         $saved" 'White'
+            Say-More $saved 'White' -Whole
         } else {
             Say '  Could not save the report file.' 'Red'
         }

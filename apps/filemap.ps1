@@ -22,7 +22,7 @@
 #   No PowerShell: chcp 65001, then dir "C:\Folder" /s /b /a-d > "%USERPROFILE%\Downloads\filelist.txt"
 # =============================================================================
 
-$Version   = '2027.01.02'
+$Version   = '2027.01.02.2'
 # Menus here are typed (PowerShell ISE has no keypress), so Back and More keep their keys
 $script:MenuTyped = $true
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/filemap.ps1'
@@ -40,17 +40,34 @@ function Say($msg, $color = 'Gray') {
     if ("$color" -in 'Yellow', 'Red') { $script:SayWarned = $true }
     $tag = @{ Green = ' OK '; Yellow = 'WARN'; Red = 'FAIL'; Gray = 'INFO' }["$color"]
     if ($tag -and "$msg" -match '^  \S') {
-        Write-Host "  [$tag]" -ForegroundColor $color -NoNewline
-        # Text wider than the screen goes on under itself, cut at a space
-        $text = "$msg".Substring(2); $w = (Get-ScreenWidth) - 9
-        while ($text.Length -gt $w) {
-            $cut = $text.Substring(0, $w + 1); $at = $cut.LastIndexOf(' ')
-            if ($at -gt 0) { $cut = $cut.Substring(0, $at) } else { $cut = $text.Substring(0, $w) }
-            Write-Host " $cut"; Write-Host (' ' * 8) -NoNewline
-            $text = $text.Substring($cut.Length).TrimStart(' ')
-        }
-        Write-Host " $text"
+        Write-Host "  [$tag] " -ForegroundColor $color -NoNewline
+        Write-Under "$msg".Substring(2)
     } else { Write-Host $msg -ForegroundColor $color }
+}
+# A line that goes on from the message above it, under its text: Say '  3 drives found' 'Green'; Say-More 'Largest: D:'. A
+# list or a heading beside messages too (Say-More '  - D:' 'White'). -Whole: never cut, for a path or command to copy
+function Say-More($msg, $color = 'Gray', [switch]$Whole, [switch]$NoNewline) {
+    if ($script:SayHidden) { return }
+    if ("$color" -in 'Yellow', 'Red') { $script:SayWarned = $true }
+    Write-Host (' ' * 9) -NoNewline
+    if ($Whole -or $NoNewline) { Write-Host $msg -ForegroundColor $color -NoNewline:$NoNewline } else { Write-Under "$msg" $color }
+}
+# Text that starts under a message's text, 9 in. Wider than the screen it goes on under itself, cut at a space: past the
+# spaces in front of it and the "1. " or "- " of a list. A line of its own in the text starts there too.
+function Write-Under([string]$Text, $color = $null) {
+    $w = (Get-ScreenWidth) - 9; $look = @{}; if ($color) { $look.ForegroundColor = $color }
+    $gap = ''
+    foreach ($line in ($Text -split '\r?\n')) {
+        $line = $line.TrimEnd(' '); $in = ' ' * ([regex]::Match($line, '^ *(\d+\. +|- +)?').Length)
+        if ($in.Length -ge $w / 2) { $in = '' }
+        while ($line.Length -gt $w) {
+            $at = $line.Substring(0, $w + 1).LastIndexOf(' ')
+            $cut = $line.Substring(0, $(if ($at -gt $in.Length) { $at } else { $w }))
+            Write-Host "$gap$cut" @look; $gap = ' ' * 9
+            $line = $in + $line.Substring($cut.Length).TrimStart(' ')
+        }
+        Write-Host "$gap$line" @look; $gap = ' ' * 9
+    }
 }
 # A screen is 79 wide, or as wide as a narrower window: titles, rules and messages all keep to it
 function Get-ScreenWidth {
@@ -387,7 +404,7 @@ function Test-PathQuiet([string]$path, [string]$type = 'Any') {
 function Read-TargetFolder {
     $default = Get-DownloadsFolder
     Say ""
-    Say "  Folder: type or drag it here (a drive like Z:\ works too)." 'Cyan'
+    Say-More "Folder: type or drag it here (a drive like Z:\ works too)." 'Cyan'
     while ($true) {
         $answer = Read-Ask "Folder [$default]"
         $path = if ([string]::IsNullOrWhiteSpace($answer)) { $default } else { [Environment]::ExpandEnvironmentVariables($answer.Trim().Trim('"').Trim("'")) }
@@ -702,7 +719,7 @@ function ConvertTo-Words([string]$text) {
 # and the id up to that folder's parent. Empty when the address has no usable id.
 function Read-SharePointBase {
     Say ""
-    Say "  SharePoint links (optional): open any folder directly inside this one in SharePoint and paste its address." 'Cyan'
+    Say-More "SharePoint links (optional): open any folder directly inside this one in SharePoint and paste its address." 'Cyan'
     $url = "$(Read-Ask 'SharePoint address (blank = no links)')".Trim()
     if (-not $url) { return '' }
     if ($url -match '^(?<base>[^?]+)\?id=(?<id>[^&]+)' -and $Matches['id'].Contains('%2F')) {
@@ -822,7 +839,7 @@ function Test-RelPath([string]$rel) {
 
 function Read-PlanFile {
     Say ""
-    Say "  Plan file: a CSV with columns From and To (paths inside the two folders). Type or drag it here." 'Cyan'
+    Say-More "Plan file: a CSV with columns From and To (paths inside the two folders). Type or drag it here." 'Cyan'
     while ($true) {
         $answer = "$(Read-Ask 'Plan (blank = cancel)')".Trim().Trim('"').Trim("'")
         if (-not $answer) { return '' }
@@ -893,10 +910,12 @@ function Save-PlanLog($rows, [string]$path) {
 }
 
 function Show-PlanCounts($rows) {
-    foreach ($g in ($rows | Group-Object Status | Sort-Object Name)) {
+    $groups = @($rows | Group-Object Status | Sort-Object Name)
+    $wide = ($groups | ForEach-Object { ('{0:N0}' -f $_.Count).Length } | Measure-Object -Maximum).Maximum
+    foreach ($g in $groups) {
         $colour = if ($ArrangeProblems -contains $g.Name -or $g.Name -like 'Failed*' -or $g.Name -in 'Changed since plan', 'Copy differs') { 'Red' }
                   elseif ($g.Name -eq 'Not placed') { 'Yellow' } else { 'Gray' }
-        Say ("  {0,7:N0}  {1}" -f $g.Count, $g.Name) $colour
+        Say-More ("{0,${wide}:N0}  {1}" -f $g.Count, $g.Name) $colour
     }
 }
 
@@ -935,7 +954,7 @@ function Start-Arrange {
     Say "  Source: the folder the From paths start in." 'Gray'
     $src = Read-TargetFolder
     Say ""
-    Say "  Destination: a new or empty folder for the copies. Type its full path." 'Cyan'
+    Say-More "Destination: a new or empty folder for the copies. Type its full path." 'Cyan'
     while ($true) {
         $dst = [Environment]::ExpandEnvironmentVariables("$(Read-Ask 'Destination (blank = cancel)')".Trim().Trim('"').Trim("'"))
         if (-not $dst) { Say-Cancelled; return }
@@ -963,16 +982,16 @@ function Start-Arrange {
     if ($bad) {
         Say ""
         Say ("  {0:N0} row(s) have a problem, so nothing was copied. Fix the plan and run Arrange again." -f $bad) 'Red'
-        Say "         Details: $log" 'Gray'
+        Say-More "Details: $log" 'Gray' -Whole
         return
     }
     if (-not $ready) {
         Say ""
         Say "  Nothing to copy." 'Gray'
-        Say "         Details: $log" 'Gray'
+        Say-More "Details: $log" 'Gray' -Whole
         return
     }
-    Say "         Details: $log" 'Gray'
+    Say-More "Details: $log" 'Gray' -Whole
     Say ""
     if (-not (Read-Confirm "Copy $('{0:N0}' -f $ready) file(s) to ${dst}?")) { Say-Cancelled 'Nothing was copied.'; return }
     Copy-Plan $rows $src $dst
@@ -983,8 +1002,8 @@ function Start-Arrange {
     Say ""
     if ($failed) { Say ("  Completed: {0:N0} copied and checked, {1:N0} not copied correctly (see the log)" -f ($ready - $failed), $failed) 'Yellow' }
     else         { Say ("  Completed: {0:N0} file(s) copied and checked, originals untouched" -f $ready) 'Green' }
-    Say "         Saved to: $dst" 'Gray'
-    Say "         Log:      $log" 'Gray'
+    Say-More "Saved to: $dst" 'Gray' -Whole
+    Say-More "Log:      $log" 'Gray' -Whole
     Say ""
 }
 
@@ -1056,7 +1075,7 @@ function Show-Settings {
 function Finish([string[]]$Paths, [int]$Files, [long]$Bytes) {
     Say ""
     Say ("  {0:N0} files listed, {1}" -f $Files, (Format-Size $Bytes)) 'Green'
-    foreach ($p in $Paths) { Say "         Saved to: $p" 'Gray' }
+    foreach ($p in $Paths) { Say-More "Saved to: $p" 'Gray' -Whole }
     if ($Errors.Count) { Say ("  {0:N0} folder(s) could not be opened - listed at the end of the file." -f $Errors.Count) 'Yellow' }
     if ($Links.Count)  { Say ("  {0:N0} linked folder(s) not followed - listed at the end of the file." -f $Links.Count) 'Yellow' }
     Say ""
@@ -1282,7 +1301,7 @@ $Clock       = [Diagnostics.Stopwatch]::StartNew()
 
 Say ""
 Say "  Reading $DisplayRoot" 'Gray'
-Say "  Large or network folders can take a while." 'DarkGray'
+Say-More "Large or network folders can take a while." 'DarkGray'
 switch ($choice) {
     '1' { New-FileList }
     '2' { New-FileIndex }

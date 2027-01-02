@@ -26,17 +26,34 @@ function Say($msg, $color = 'Gray') {
     if ("$color" -in 'Yellow', 'Red') { $script:SayWarned = $true }
     $tag = @{ Green = ' OK '; Yellow = 'WARN'; Red = 'FAIL'; Gray = 'INFO' }["$color"]
     if ($tag -and "$msg" -match '^  \S') {
-        Write-Host "  [$tag]" -ForegroundColor $color -NoNewline
-        # Text wider than the screen goes on under itself, cut at a space
-        $text = "$msg".Substring(2); $w = (Get-ScreenWidth) - 9
-        while ($text.Length -gt $w) {
-            $cut = $text.Substring(0, $w + 1); $at = $cut.LastIndexOf(' ')
-            if ($at -gt 0) { $cut = $cut.Substring(0, $at) } else { $cut = $text.Substring(0, $w) }
-            Write-Host " $cut"; Write-Host (' ' * 8) -NoNewline
-            $text = $text.Substring($cut.Length).TrimStart(' ')
-        }
-        Write-Host " $text"
+        Write-Host "  [$tag] " -ForegroundColor $color -NoNewline
+        Write-Under "$msg".Substring(2)
     } else { Write-Host $msg -ForegroundColor $color }
+}
+# A line that goes on from the message above it, under its text: Say '  3 drives found' 'Green'; Say-More 'Largest: D:'. A
+# list or a heading beside messages too (Say-More '  - D:' 'White'). -Whole: never cut, for a path or command to copy
+function Say-More($msg, $color = 'Gray', [switch]$Whole, [switch]$NoNewline) {
+    if ($script:SayHidden) { return }
+    if ("$color" -in 'Yellow', 'Red') { $script:SayWarned = $true }
+    Write-Host (' ' * 9) -NoNewline
+    if ($Whole -or $NoNewline) { Write-Host $msg -ForegroundColor $color -NoNewline:$NoNewline } else { Write-Under "$msg" $color }
+}
+# Text that starts under a message's text, 9 in. Wider than the screen it goes on under itself, cut at a space: past the
+# spaces in front of it and the "1. " or "- " of a list. A line of its own in the text starts there too.
+function Write-Under([string]$Text, $color = $null) {
+    $w = (Get-ScreenWidth) - 9; $look = @{}; if ($color) { $look.ForegroundColor = $color }
+    $gap = ''
+    foreach ($line in ($Text -split '\r?\n')) {
+        $line = $line.TrimEnd(' '); $in = ' ' * ([regex]::Match($line, '^ *(\d+\. +|- +)?').Length)
+        if ($in.Length -ge $w / 2) { $in = '' }
+        while ($line.Length -gt $w) {
+            $at = $line.Substring(0, $w + 1).LastIndexOf(' ')
+            $cut = $line.Substring(0, $(if ($at -gt $in.Length) { $at } else { $w }))
+            Write-Host "$gap$cut" @look; $gap = ' ' * 9
+            $line = $in + $line.Substring($cut.Length).TrimStart(' ')
+        }
+        Write-Host "$gap$line" @look; $gap = ' ' * 9
+    }
 }
 # A screen is 79 wide, or as wide as a narrower window: titles, rules and messages all keep to it
 function Get-ScreenWidth {
@@ -632,7 +649,7 @@ function Invoke-Step([string]$Label, [string]$FilePath, [string[]]$ArgumentList,
     if (-not $script:ProgressHidden) {
         Write-StepResult $ok $Label $sw.Elapsed
         if (-not $ok) {
-            $lines | Select-Object -Last 10 | ForEach-Object { Write-Host "         $_" -ForegroundColor Gray }
+            $lines | Select-Object -Last 10 | ForEach-Object { Say-More "$_" 'Gray' }
             Say "  Full log: $LogPath" 'Gray'
         }
     }
@@ -1058,7 +1075,7 @@ function Select-OutputFolder {
     $default = Get-DownloadsFolder
     while ($true) {
         Say ""
-        Say "  Where should the report be saved?" 'Cyan'
+        Say-More 'Where should the report be saved?' 'Cyan'
         $answer = Read-Ask "Folder [$default]"
         $path = if ([string]::IsNullOrWhiteSpace($answer)) { $default } else { [Environment]::ExpandEnvironmentVariables($answer.Trim().Trim('"')) }
         # A bare name is a folder in Downloads, not in the admin window's start folder (System32)
@@ -1279,15 +1296,15 @@ function Show-ReportResult([string]$Path, [hashtable]$Advice, [string]$One, [str
         Say "  $($None[0])" 'Green'
         foreach ($l in @($None | Select-Object -Skip 1)) { Say "  $l" 'Gray' }
     } else {
-        Say "  $(if ($keys.Count -eq 1) { $One } else { $Many -f $keys.Count })" 'Cyan'
+        Say-More "$(if ($keys.Count -eq 1) { $One } else { $Many -f $keys.Count })" 'Cyan'
         $n = 0
         foreach ($k in $keys) {
             $n++
             $a = $Advice[$k]
             Write-Host ''
-            Say ('   {0}  {1}' -f $n, $a.Say) $(if ($a.Rank -eq 1) { 'Yellow' } else { 'White' })
-            if ($groups[$k].Count) { Say "      $($groups[$k] -join ', ')" 'DarkGray' }
-            Say "      Fix: $($a.Do)" 'Gray'
+            Say-More ('{0}. {1}' -f $n, $a.Say) $(if ($a.Rank -eq 1) { 'Yellow' } else { 'White' })
+            if ($groups[$k].Count) { Say-More "   $($groups[$k] -join ', ')" 'DarkGray' }
+            Say-More "   Fix: $($a.Do)" 'Gray'
         }
     }
     Write-Host ''

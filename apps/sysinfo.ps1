@@ -17,7 +17,7 @@
 # =============================================================================
 
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/sysinfo.ps1'
-$Version   = '2027.01.02'
+$Version   = '2027.01.02.2'
 
 # >>> elevate
 function Test-Admin {
@@ -76,17 +76,34 @@ function Say($msg, $color = 'Gray') {
     if ("$color" -in 'Yellow', 'Red') { $script:SayWarned = $true }
     $tag = @{ Green = ' OK '; Yellow = 'WARN'; Red = 'FAIL'; Gray = 'INFO' }["$color"]
     if ($tag -and "$msg" -match '^  \S') {
-        Write-Host "  [$tag]" -ForegroundColor $color -NoNewline
-        # Text wider than the screen goes on under itself, cut at a space
-        $text = "$msg".Substring(2); $w = (Get-ScreenWidth) - 9
-        while ($text.Length -gt $w) {
-            $cut = $text.Substring(0, $w + 1); $at = $cut.LastIndexOf(' ')
-            if ($at -gt 0) { $cut = $cut.Substring(0, $at) } else { $cut = $text.Substring(0, $w) }
-            Write-Host " $cut"; Write-Host (' ' * 8) -NoNewline
-            $text = $text.Substring($cut.Length).TrimStart(' ')
-        }
-        Write-Host " $text"
+        Write-Host "  [$tag] " -ForegroundColor $color -NoNewline
+        Write-Under "$msg".Substring(2)
     } else { Write-Host $msg -ForegroundColor $color }
+}
+# A line that goes on from the message above it, under its text: Say '  3 drives found' 'Green'; Say-More 'Largest: D:'. A
+# list or a heading beside messages too (Say-More '  - D:' 'White'). -Whole: never cut, for a path or command to copy
+function Say-More($msg, $color = 'Gray', [switch]$Whole, [switch]$NoNewline) {
+    if ($script:SayHidden) { return }
+    if ("$color" -in 'Yellow', 'Red') { $script:SayWarned = $true }
+    Write-Host (' ' * 9) -NoNewline
+    if ($Whole -or $NoNewline) { Write-Host $msg -ForegroundColor $color -NoNewline:$NoNewline } else { Write-Under "$msg" $color }
+}
+# Text that starts under a message's text, 9 in. Wider than the screen it goes on under itself, cut at a space: past the
+# spaces in front of it and the "1. " or "- " of a list. A line of its own in the text starts there too.
+function Write-Under([string]$Text, $color = $null) {
+    $w = (Get-ScreenWidth) - 9; $look = @{}; if ($color) { $look.ForegroundColor = $color }
+    $gap = ''
+    foreach ($line in ($Text -split '\r?\n')) {
+        $line = $line.TrimEnd(' '); $in = ' ' * ([regex]::Match($line, '^ *(\d+\. +|- +)?').Length)
+        if ($in.Length -ge $w / 2) { $in = '' }
+        while ($line.Length -gt $w) {
+            $at = $line.Substring(0, $w + 1).LastIndexOf(' ')
+            $cut = $line.Substring(0, $(if ($at -gt $in.Length) { $at } else { $w }))
+            Write-Host "$gap$cut" @look; $gap = ' ' * 9
+            $line = $in + $line.Substring($cut.Length).TrimStart(' ')
+        }
+        Write-Host "$gap$line" @look; $gap = ' ' * 9
+    }
 }
 # A screen is 79 wide, or as wide as a narrower window: titles, rules and messages all keep to it
 function Get-ScreenWidth {
@@ -344,7 +361,7 @@ function Invoke-Step([string]$Label, [string]$FilePath, [string[]]$ArgumentList,
     if (-not $script:ProgressHidden) {
         Write-StepResult $ok $Label $sw.Elapsed
         if (-not $ok) {
-            $lines | Select-Object -Last 10 | ForEach-Object { Write-Host "         $_" -ForegroundColor Gray }
+            $lines | Select-Object -Last 10 | ForEach-Object { Say-More "$_" 'Gray' }
             Say "  Full log: $LogPath" 'Gray'
         }
     }
@@ -373,7 +390,7 @@ function Select-OutputFolder {
     $default = Get-DownloadsFolder
     while ($true) {
         Say ""
-        Say "  Where should the report be saved?" 'Cyan'
+        Say-More 'Where should the report be saved?' 'Cyan'
         $answer = Read-Ask "Folder [$default]"
         $path = if ([string]::IsNullOrWhiteSpace($answer)) { $default } else { [Environment]::ExpandEnvironmentVariables($answer.Trim().Trim('"')) }
         # A bare name is a folder in Downloads, not in the admin window's start folder (System32)
@@ -594,15 +611,15 @@ function Show-ReportResult([string]$Path, [hashtable]$Advice, [string]$One, [str
         Say "  $($None[0])" 'Green'
         foreach ($l in @($None | Select-Object -Skip 1)) { Say "  $l" 'Gray' }
     } else {
-        Say "  $(if ($keys.Count -eq 1) { $One } else { $Many -f $keys.Count })" 'Cyan'
+        Say-More "$(if ($keys.Count -eq 1) { $One } else { $Many -f $keys.Count })" 'Cyan'
         $n = 0
         foreach ($k in $keys) {
             $n++
             $a = $Advice[$k]
             Write-Host ''
-            Say ('   {0}  {1}' -f $n, $a.Say) $(if ($a.Rank -eq 1) { 'Yellow' } else { 'White' })
-            if ($groups[$k].Count) { Say "      $($groups[$k] -join ', ')" 'DarkGray' }
-            Say "      Fix: $($a.Do)" 'Gray'
+            Say-More ('{0}. {1}' -f $n, $a.Say) $(if ($a.Rank -eq 1) { 'Yellow' } else { 'White' })
+            if ($groups[$k].Count) { Say-More "   $($groups[$k] -join ', ')" 'DarkGray' }
+            Say-More "   Fix: $($a.Do)" 'Gray'
         }
     }
     Write-Host ''
@@ -970,7 +987,7 @@ function Ensure-Adb {
     Say "  ADB is not installed. Installing it now (about 8 MB)..." 'Gray'
     if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
         Say "  Cannot auto-install: 'winget' is unavailable on this PC." 'Red'
-        Say "         Install 'App Installer' from the Microsoft Store, then try again." 'Red'
+        Say-More "Install 'App Installer' from the Microsoft Store, then try again." 'Red'
         return $false
     }
     $script:Progress = $null
@@ -989,13 +1006,13 @@ function Ensure-Adb {
 # Returns the serial of the first authorised phone, or nothing on timeout
 function Wait-ForPhone {
     Say ""
-    Say "  On the phone, do this first:" 'Cyan'
-    Say "   1. Settings > About phone > Software information" 'Gray'
-    Say "      Tap 'Build number' 7 times to unlock Developer options." 'Gray'
-    Say "   2. Settings > Developer options > turn on 'USB debugging'." 'Gray'
-    Say "   3. Plug the phone into this laptop with a USB cable." 'Gray'
-    Say "   4. Set the USB mode to 'File transfer' (swipe down to change it)." 'Gray'
-    Say "   5. Unlock the screen and tap Allow on the debugging pop-up." 'Gray'
+    Say-More "On the phone, do this first:" 'Cyan'
+    Say-More "  1. Settings > About phone > Software information" 'Gray'
+    Say-More "     Tap 'Build number' 7 times to unlock Developer options." 'Gray'
+    Say-More "  2. Settings > Developer options > turn on 'USB debugging'." 'Gray'
+    Say-More "  3. Plug the phone into this laptop with a USB cable." 'Gray'
+    Say-More "  4. Set the USB mode to 'File transfer' (swipe down to change it)." 'Gray'
+    Say-More "  5. Unlock the screen and tap Allow on the debugging pop-up." 'Gray'
     Say ""
     Say "  Waiting for the phone..." 'Gray'
 
@@ -1007,15 +1024,14 @@ function Wait-ForPhone {
         if ($ready.Count) { Say "  Phone connected and authorised." 'Green'; return ($ready[0] -split "`t")[0] }
         if (($list -match "`tunauthorized") -and -not $warned) {
             Say "  Phone seen, but not authorised yet." 'Yellow'
-            Say "         Unlock the screen and tap ALLOW (tick 'Always allow')." 'Yellow'
+            Say-More "Unlock the screen and tap ALLOW (tick 'Always allow')." 'Yellow'
             $warned = $true
         }
         Start-Sleep -Seconds 2
     }
     Say ""
     Say "  Timed out waiting for the phone." 'Red'
-    Say "         Try a different USB cable or port. On the phone, Developer options >" 'Red'
-    Say "         'Revoke USB debugging authorisations', then run this again." 'Red'
+    Say-More "Try a different USB cable or port. On the phone, Developer options > 'Revoke USB debugging authorisations', then run this again." 'Red'
 }
 
 $PhoneSections = @(
@@ -1888,9 +1904,10 @@ function Invoke-AgentScan {
     if (-not $found.Count) {
         Say '  No known monitoring agent found.' 'Green'
     } else {
-        Say ("  {0} known agent{1} found:" -f $found.Count, $(if ($found.Count -ne 1) { 's' })) 'White'
+        Say-More ("{0} known agent{1} found:" -f $found.Count, $(if ($found.Count -ne 1) { 's' })) 'White'
+        $wide = ($found | ForEach-Object { $_.Agent.Label.Length } | Measure-Object -Maximum).Maximum
         foreach ($f in $found) {
-            Write-Host ("    {0,-38}" -f $f.Agent.Label) -ForegroundColor Cyan -NoNewline
+            Say-More ('  ' + $f.Agent.Label.PadRight($wide + 1)) 'Cyan' -NoNewline
             Write-Host (" {0}{1}" -f $Categories[$f.Agent.Cat].Name, $(if (-not $f.Running) { '  [not running]' })) -ForegroundColor Gray
         }
     }
@@ -1899,7 +1916,7 @@ function Invoke-AgentScan {
     Say ''
     if ($file) {
         Say '  Report saved:' 'Green'
-        Say "         $file" 'White'
+        Say-More $file 'White' -Whole
     } else {
         Say '  Could not save the report file.' 'Red'
     }

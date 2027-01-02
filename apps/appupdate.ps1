@@ -19,7 +19,7 @@
 # =============================================================================
 
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/appupdate.ps1'
-$Version   = '2027.01.02'
+$Version   = '2027.01.02.2'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'appupdate'
 $LocalCopy = Join-Path $ToolDir 'appupdate.ps1'
 $LogFile   = Join-Path $ToolDir 'update.log'
@@ -89,17 +89,34 @@ function Say($msg, $color = 'Gray') {
     if ("$color" -in 'Yellow', 'Red') { $script:SayWarned = $true }
     $tag = @{ Green = ' OK '; Yellow = 'WARN'; Red = 'FAIL'; Gray = 'INFO' }["$color"]
     if ($tag -and "$msg" -match '^  \S') {
-        Write-Host "  [$tag]" -ForegroundColor $color -NoNewline
-        # Text wider than the screen goes on under itself, cut at a space
-        $text = "$msg".Substring(2); $w = (Get-ScreenWidth) - 9
-        while ($text.Length -gt $w) {
-            $cut = $text.Substring(0, $w + 1); $at = $cut.LastIndexOf(' ')
-            if ($at -gt 0) { $cut = $cut.Substring(0, $at) } else { $cut = $text.Substring(0, $w) }
-            Write-Host " $cut"; Write-Host (' ' * 8) -NoNewline
-            $text = $text.Substring($cut.Length).TrimStart(' ')
-        }
-        Write-Host " $text"
+        Write-Host "  [$tag] " -ForegroundColor $color -NoNewline
+        Write-Under "$msg".Substring(2)
     } else { Write-Host $msg -ForegroundColor $color }
+}
+# A line that goes on from the message above it, under its text: Say '  3 drives found' 'Green'; Say-More 'Largest: D:'. A
+# list or a heading beside messages too (Say-More '  - D:' 'White'). -Whole: never cut, for a path or command to copy
+function Say-More($msg, $color = 'Gray', [switch]$Whole, [switch]$NoNewline) {
+    if ($script:SayHidden) { return }
+    if ("$color" -in 'Yellow', 'Red') { $script:SayWarned = $true }
+    Write-Host (' ' * 9) -NoNewline
+    if ($Whole -or $NoNewline) { Write-Host $msg -ForegroundColor $color -NoNewline:$NoNewline } else { Write-Under "$msg" $color }
+}
+# Text that starts under a message's text, 9 in. Wider than the screen it goes on under itself, cut at a space: past the
+# spaces in front of it and the "1. " or "- " of a list. A line of its own in the text starts there too.
+function Write-Under([string]$Text, $color = $null) {
+    $w = (Get-ScreenWidth) - 9; $look = @{}; if ($color) { $look.ForegroundColor = $color }
+    $gap = ''
+    foreach ($line in ($Text -split '\r?\n')) {
+        $line = $line.TrimEnd(' '); $in = ' ' * ([regex]::Match($line, '^ *(\d+\. +|- +)?').Length)
+        if ($in.Length -ge $w / 2) { $in = '' }
+        while ($line.Length -gt $w) {
+            $at = $line.Substring(0, $w + 1).LastIndexOf(' ')
+            $cut = $line.Substring(0, $(if ($at -gt $in.Length) { $at } else { $w }))
+            Write-Host "$gap$cut" @look; $gap = ' ' * 9
+            $line = $in + $line.Substring($cut.Length).TrimStart(' ')
+        }
+        Write-Host "$gap$line" @look; $gap = ' ' * 9
+    }
 }
 # A screen is 79 wide, or as wide as a narrower window: titles, rules and messages all keep to it
 function Get-ScreenWidth {
@@ -137,9 +154,10 @@ function Clear-LiveLine {
 }
 # <<< say
 
-# Shown in the window (when there is one) and appended to update.log; -FileOnly: the log only
-function Log($msg, $color = 'Gray', [switch]$FileOnly) {
-    if (-not $FileOnly) { Say "  $msg" $color }
+# Shown in the window (when there is one) and appended to update.log; -FileOnly: the log only; -More: goes on from the
+# message above, under its text (7 spaces in, in the log); -Whole with it: a command to copy, never cut
+function Log($msg, $color = 'Gray', [switch]$FileOnly, [switch]$More, [switch]$Whole) {
+    if ($More) { Say-More $msg $color -Whole:$Whole; $msg = (' ' * 7) + $msg } elseif (-not $FileOnly) { Say "  $msg" $color }
     try {
         if (-not (Test-Path -LiteralPath $ToolDir)) { New-Item -ItemType Directory -Path $ToolDir -Force | Out-Null }
         Add-Content -LiteralPath $LogFile -Value ('{0}  {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $msg)
@@ -473,7 +491,7 @@ function Close-AppProcesses($procs) {
         if ($byUser -or $state -ne 'hidden') { $reopen += [pscustomobject]@{ Path = $path; State = $state } }
     }
     foreach ($p in $procs) {
-        Log "       Closing $($p.ProcessName) (PID $($p.Id))" 'DarkGray'
+        Log "Closing $($p.ProcessName) (PID $($p.Id))" 'DarkGray' -More
         & taskkill.exe /PID $p.Id *> $null
     }
     $deadline = (Get-Date).AddSeconds(20)
@@ -520,7 +538,7 @@ function Close-FileUsers($pkg, $dirs, $protect) {
         }
     }
     foreach ($s in @($services | Select-Object -Unique)) {
-        Log "       Stopping Windows service $s (uses its files)" 'DarkGray'
+        Log "Stopping Windows service $s (uses its files)" 'DarkGray' -More
         Stop-Service -Name $s -Force -ErrorAction SilentlyContinue
     }
     if (-not $apps.Count) { return , @() }
@@ -584,7 +602,7 @@ function Open-Apps($items) {
         if (-not $it -or -not $it.Path -or $seen -contains $it.Path) { continue }
         $seen += $it.Path
         if (-not (Test-Path -LiteralPath $it.Path)) { continue }
-        Log "       Reopening $(Split-Path -Path $it.Path -Leaf)$(if ($it.State -ne 'normal') { " ($($it.State))" })" 'DarkGray'
+        Log "Reopening $(Split-Path -Path $it.Path -Leaf)$(if ($it.State -ne 'normal') { " ($($it.State))" })" 'DarkGray' -More
         Start-Process -FilePath (Join-Path $env:windir 'explorer.exe') -ArgumentList "`"$($it.Path)`""
         if ($it.State -ne 'normal') { Restore-WindowState $it.Path }
     }
@@ -645,7 +663,7 @@ function Invoke-Step([string]$Label, [string]$FilePath, [string[]]$ArgumentList,
     if (-not $script:ProgressHidden) {
         Write-StepResult $ok $Label $sw.Elapsed
         if (-not $ok) {
-            $lines | Select-Object -Last 10 | ForEach-Object { Write-Host "         $_" -ForegroundColor Gray }
+            $lines | Select-Object -Last 10 | ForEach-Object { Say-More "$_" 'Gray' }
             Say "  Full log: $LogPath" 'Gray'
         }
     }
@@ -749,7 +767,7 @@ function Update-OnePackage($pkg, $protect, $dirs, [bool]$CanCloseWindows) {
             # zip-based apps like FFmpeg): retrying does not help, a one-time reinstall does
             if ($detail -match 'No (installed )?packages? (matched|found)' -or $detail -match '8A150014') {
                 Log "Skipped: winget cannot find the installed copy to update. Fix once in PowerShell:" 'Yellow'
-                Log "       winget uninstall --id $($pkg.Id) --exact; winget install --id $($pkg.Id) --exact" 'Yellow'
+                Log "winget uninstall --id $($pkg.Id) --exact; winget install --id $($pkg.Id) --exact" 'Yellow' -More -Whole
                 return 'skipped'
             }
             if ($status -eq 'NoApplicableUpgrade') {
@@ -830,7 +848,7 @@ function Invoke-Update {
             }
             if ($open.Count) {
                 Say '  Open apps to close and reopen:' 'Yellow'
-                foreach ($o in $open) { Say "         $($o.Name)  ($($o.Procs))" 'Gray' }
+                foreach ($o in $open) { Say-More "$($o.Name)  ($($o.Procs))" 'Gray' }
                 if (Read-Confirm 'Close them to update? Save open work first') {
                     foreach ($o in $open) { $closeOk[$o.Id] = $true }
                 } else {
@@ -1101,7 +1119,7 @@ function Move-FromOldName {
         $oldShortcut = (Test-Path -LiteralPath $PROFILE) -and
             @(@(Get-Content -LiteralPath $PROFILE -ErrorAction SilentlyContinue) -match '^function autoupdate ').Count
         if (-not ($oldTask -or $oldShortcut -or (Test-Path -LiteralPath $oldDir))) { return }
-        Say '  Moving from the old name (autoupdate)...' 'DarkGray'
+        Say '  Moving from the old name (autoupdate)...' 'Gray'
         New-Item -ItemType Directory -Path $ToolDir -Force | Out-Null
         foreach ($f in 'update.log', 'last.txt') {
             $src = Join-Path $oldDir $f
