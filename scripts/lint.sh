@@ -133,23 +133,25 @@ for f in "${FILES[@]}"; do
     if [[ "$l1" == '# irm '* ]]; then
         grep -Fqx "\$ScriptUrl = 'https://github.com/therepos/windows/raw/main/$f'" < <(tr -d '\r' < "$f" | sed -E 's/^\$ScriptUrl +=/$ScriptUrl =/') \
             || bad "$f" "needs \$ScriptUrl = 'https://github.com/therepos/windows/raw/main/$f'"
-        grep -Eq "^\\\$Version +=  *'[0-9]{4}\.[0-9]{2}\.[0-9]{2}(\.[0-9]+)?'" "$f" || bad "$f" "needs \$Version = 'yyyy.MM.dd' near the top"
-        grep -q 'Version \$Version' <<<"$(own "$f")" || bad "$f" "shows no 'Version <v>' line under the main menu banner"
+        grep -Eq "^\\\$Version +=  *'[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]+'" "$f" || bad "$f" "needs \$Version = 'yyyy.MM.dd.n' near the top"
+        grep -Eq "Write-Banner '[^'>]+'" <<<"$(own "$f")" || bad "$f" "needs a main title without ' > ' (Write-Banner 'Zipper'): it shows the version"
+        grep -Eq 'Say[^|;]*Version \$Version' <<<"$(own "$f")" && bad "$f" "the version shows in the title of the main menu (Write-Banner), not on a line of its own"
     fi
     # Shared-block markers: each >>> has its <<< (an open marker makes sync-codes.sh drop the rest of the file)
     m="$(tr -d '\r' < "$f" | sed -nE 's/^# (>>>|<<<) ([a-z]+)$/\1 \2/p')"
     awk '$1==">>>" { if (open != "") bad=1; open=$2; next } $1=="<<<" { if (open != $2) bad=1; open="" } END { exit (bad || open != "") }' <<<"$m" \
         || bad "$f" "shared-block markers are not balanced (# >>> name ... # <<< name)"
     grep -Eiq 'press enter|then enter' <<<"$(own "$f")" && bad "$f" "never write 'press Enter' (Enter picks the default)"
-    # Menus: key blocks via Write-Option, 0 is Exit, repeated-use menus end each result with Read-Footer
+    # Menus: rows via Write-Option, drawn by Read-Menu, repeated-use menus end each result with Read-Footer
     o="$(own "$f")"
-    grep -Eq 'Say \(?"    [0-9]  -  ' <<<"$o" && bad "$f" "menu options use Write-Option '<key>' '<text>' (menukey block)"
-    grep -Eq '(0  -  |0 = |Write-Option .0. .)Quit' "$f" && bad "$f" "option 0 is 'Exit', not 'Quit'"
-    if grep -Eq "Read-MenuKey 'Choose 0-[0-9]+' '[0-9]+' \\\$last" <<<"$o" && ! grep -q 'Read-Footer' <<<"$o"; then
+    grep -Eq 'Say \(?"    [0-9]  -  ' <<<"$o" && bad "$f" "menu options use Write-Option '<key>' '<label>|<value>' (menukey block)"
+    grep -Eq "Write-Option .0. |Write-Option .* 'Main menu'" <<<"$o" && bad "$f" "Read-Menu draws 0 Exit and Esc Main menu itself: no row for them"
+    grep -Eq "Write-Banner ['\"][A-Z0-9 -]{4,}( > |['\"])" <<<"$o" && bad "$f" "titles are in Title Case (Write-Banner 'File Sync > Settings')"
+    if grep -Eq 'Read-Menu \$last' <<<"$o" && ! grep -q 'Read-Footer' <<<"$o"; then
         bad "$f" "a menu that returns after each result must end the result with Read-Footer"
     fi
     grep -Fq '[Environment]::Exit' <<<"$o" && bad "$f" "Exit ends the script (break / return) and leaves the PowerShell prompt: no [Environment]::Exit"
-    for b in menukey:'Write-Option|Write-Banner|Read-Footer|Read-Confirm|Read-MenuKey' progress:'Invoke-Step|Wait-WithSpinner|Write-StepResult'; do
+    for b in menukey:'Write-Option|Write-Banner|Read-Footer|Read-Confirm|Read-Menu|Read-Key' progress:'Invoke-Step|Wait-WithSpinner|Write-StepResult'; do
         if grep -Eq "(^|[^-])(${b#*:})\\b" <<<"$o" && ! grep -q "^# >>> ${b%%:*}$" "$f"; then
             bad "$f" "uses the ${b%%:*} block's functions without its markers"
         fi
@@ -158,7 +160,7 @@ for f in "${FILES[@]}"; do
     grep -Eq '^[^#]*\[( OK |INFO|WARN|FAIL)\]' <<<"$o" && bad "$f" "tag written by hand: Say adds it from the colour (Green, Gray, Yellow, Red)"
     grep -Eq "(Say|Log) \(?[\"'] *(DONE|Done|FAILED|Failed|SKIPPED|ERROR|Error|WARNING|Warning)( -|:|\.)" <<<"$o" \
         && bad "$f" "status text repeats its tag (DONE, FAILED, Warning:): say only the result"
-    grep -E "^[^#]*Say .* of \\$.*'(Green|Yellow)'" <<<"$o" | grep -vq 'Page \$' \
+    grep -vq 'Page \$' < <(grep -E "^[^#]*Say .* of \\$.*'(Green|Yellow)'" <<<"$o") \
         && bad "$f" "closing line reads as progress (3 of 4): say 'Completed: 3 updated, 1 failed'"
     grep -Eq '"`r|0x2588' <<<"$(grep Write-Host <<<"$o")" && bad "$f" "own live line or bar: use Write-LiveLine and Clear-LiveLine (say block)"
     grep -q '^# >>> say$' "$f" || bad "$f" "needs the say block"
@@ -186,7 +188,7 @@ for f in sys.argv[1:]:
     src = open(f, encoding="utf-8").read().replace("\r", "")
     src = block.sub(lambda m: "\n" * m.group(0).count("\n"), src)
     # Names whose value is on or off: variables set to 'on'/'off', functions that return them
-    onoff = lambda text: re.search(r"'on\b[^']*'", text) and re.search(r"'off'", text)
+    onoff = lambda text: re.search(r"['\"]\[?on\b[^'\"]*['\"]", text) and re.search(r"'\[?off\]?'", text)
     funcs = dict(re.findall(r"^function ([\w-]+)(.*?^\}|.*?\}$)", src, re.S | re.M))
     for m in re.finditer(r"^( *)(?::\w+ )?while \(.*?\) \{\n(.*?)^\1\}", src, re.S | re.M):
         body, n = m.group(2), src[:m.start()].count("\n") + 1
@@ -197,28 +199,28 @@ for f in sys.argv[1:]:
                     or any(onoff(l) for v in re.findall(r"\$(\w+)", r) for l in re.findall(r"^\s*\$" + v + r" *=.*", body, re.M))
                     or any(onoff(funcs.get(c, "")) for c in re.findall(r"\(([A-Z]\w+-\w+)", r))]
         settings = re.search(r"Write-Banner ['\"][^'\"]*> Settings['\"]", body)
-        if settings and re.search(r"Read-Footer(?! -Stay| -Typed -Stay)", body):
+        if settings and re.search(r"Read-Footer(?! -Stay)", body):
             print(f"{f}|line {n}: a setting stops on its own screen: end it with Read-Footer -Stay, the menu row shows the result")
-        elif switches and "Read-Footer -Stay" not in body and "Read-Footer -Typed -Stay" not in body and "Read-Footer" in body:
+        elif switches and "Read-Footer -Stay" not in body and "Read-Footer" in body:
             print(f"{f}|line {n}: an on/off row stops on its own screen: end its branch with Read-Footer -Stay")
-        if (settings or switches) and re.search(r"Read-MenuKey (?:'[^']*'|\"[^\"]*\"|\$\w+) (?:'[^']*'|\$\w+)\)?\s*(?:$|\))", body, re.M):
-            print(f"{f}|line {n}: a menu of switches or settings keeps the picked row highlighted: pass the last key to Read-MenuKey")
+        if (settings or switches) and re.search(r"Read-Menu\)?\s*$", body, re.M):
+            print(f"{f}|line {n}: a menu of switches or settings keeps the picked row highlighted: pass the last key to Read-Menu")
         if settings and all(re.search(r"Shortcut|'Back'|'Exit'", r) for r in rows):
             print(f"{f}|line {n}: a Settings menu with only Shortcut: put Shortcut on the main menu")
-    # The [values] of one menu start in one column, 3 spaces after the longest label that has one
-    menus = [[]]
+    # Rows: 'label|value', which Read-Menu lines up; only a switch has brackets; a row with a value is named for the thing
     for i, line in enumerate(src.split("\n"), 1):
-        if "Write-Banner" in line or line.startswith("function "):
-            menus.append([])
-        if re.match(r"\s*Write-Option\b", line):
-            if re.search(r"Shortcut '", line):
-                print(f"{f}|line {i}: the Shortcut row is \"Shortcut   [$short]  <name>\"")
-            menus[-1] += [(i, len(l), len(gap)) for l, gap in re.findall(r"[\"']([^\"'$\[\]{}]*[^\"'$\[\]{}\s])( +)\[", line)]
-    for menu in menus:
-        column = max((size for _, size, _ in menu), default=0) + 3
-        for i, size, gap in menu:
-            if size + gap != column:
-                print(f"{f}|line {i}: [values] of a menu line up: 3 spaces after its longest label with a value")
+        row = re.match(r"\s*(?:if \(.*?\) \{ |foreach .*?\{ |for .*?\{ )?Write-Option \S+ (.*)", line)
+        if row:
+            text = row.group(1)
+            if re.search(r"Shortcut\b(?!\|\[\$short\]  \w+\")", text):
+                print(f"{f}|line {i}: the Shortcut row is \"Shortcut|[$short]  <name>\"")
+            elif re.search(r"\S +\[|\|\[(?!\$)(?!on\]|off\])|PadRight", text):
+                print(f"{f}|line {i}: a row is 'label|value' (Write-Option '1' 'Port|8080'), with no spaces or brackets; only a switch shows [on] or [off]")
+            elif re.match(r"['\"]Set .*\|", text):
+                print(f"{f}|line {i}: a row with a value is named for the thing: 'Day|Sun', not 'Set day'")
+        q = re.search(r"Read-Key (['\"])(.*?)\1 ", line)
+        if q and not re.search(r"\[(y/N|Y/n)", q.group(2)):
+            print(f"{f}|line {i}: a one-key question shows its default: Read-Key 'Continue anyway? [y/N]' 'yn' 'n'")
     for i, line in enumerate(src.split("\n"), 1):
         if re.search(r"Say ['\"]  (Cancelled|Nothing (changed|removed|deleted|erased|copied)|Unchanged|Kept)\b[^'\"]*['\"] 'Gray'", line):
             print(f"{f}|line {i}: a cancelled question: use Say-Cancelled, so the menu shows again at once")
@@ -232,15 +234,29 @@ for f in sys.argv[1:]:
 PY
 )
 
-# --- Text beside messages starts under their text: Say-More holds the indent, never typed spaces (shared blocks too) ---
+# --- Messages and questions: one line of at most 72 characters, a wait as the live line. Text beside them starts under
+# their text: Say-More holds the indent, never typed spaces (shared blocks too) ---
 while IFS='|' read -r f msg; do [[ -z "$f" ]] || bad "$f" "$msg"; done < <(python3 - "${PS[@]}" <<'PY'
 import re, sys
 typed = re.compile(r"""\b(Say|Log|Write-Host)\s+\(?(['"])(?:`n)*( +)(?=[^\s'"])""")
 plain = re.compile(r"""'(?:White|Cyan|DarkGray|Magenta|DarkCyan)'""")
+message = re.compile(r"""\b(Say|Read-Ask|Read-Confirm|Read-Key) \(?(['"])( *)(\S.*?)\2""")
+value = re.compile(r"\$\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)|\$\{?\w+(?::\w+)?\}?(?:\.\w+)*")
+menukey = re.compile(r"^# >>> menukey\n.*?^# <<< menukey$", re.S | re.M)
 for f in sys.argv[1:]:
-    for i, line in enumerate(open(f, encoding="utf-8").read().replace("\r", "").split("\n"), 1):
+    # The menukey block draws the titles and menus, 2 in
+    src = menukey.sub(lambda m: "\n" * m.group(0).count("\n"), open(f, encoding="utf-8").read().replace("\r", ""))
+    for i, line in enumerate(src.split("\n"), 1):
         if line.lstrip().startswith("#"):
             continue
+        for m in message.finditer(line):
+            text = value.sub("", m.group(4))
+            if (m.group(1) != "Say" or m.group(3) == "  ") and len(text) > 72:
+                print(f"{f}|line {i}: {m.group(1)} text is {len(text)} characters; keep it to 72, a summary")
+            if m.group(1) == "Say" and text.endswith("..."):
+                print(f"{f}|line {i}: a wait shows the live line: Write-LiveLine 'Searching', then Clear-LiveLine")
+        if re.search(r"Say-More .*?['\")] '(?:White|Gray|Cyan|DarkGray|Yellow|Red|Green)'", line.split("; Say '")[0].split('; Say "')[0]):
+            print(f"{f}|line {i}: Say-More takes no colour: only the tag of a message has one")
         for m in typed.finditer(line):
             cmd, quote, gap = m.groups()
             rest = line[m.end():]
@@ -249,7 +265,7 @@ for f in sys.argv[1:]:
             if cmd == "Say" and len(gap) == 2 and not plain.search(rest[end.end():].split(";")[0] if end else ""):
                 continue
             # a title, a tag, or a word after other text on the same line
-            if cmd == "Write-Host" and (len(gap) == 1 or rest.startswith(("$Title", "["))):
+            if cmd == "Write-Host" and (len(gap) == 1 or rest.startswith("[")):
                 continue
             print(f"{f}|line {i}: text beside messages starts under their text: Say-More 'text' (say block), no typed spaces")
 PY
