@@ -50,6 +50,21 @@ $PSCommandPath = ''; $ScriptUrl = 'https://github.com/therepos/windows/raw/main/
         self.assertEqual(self.run_code("zipper", code + "$online = $true; Switch-Shortcut; $on = $true; Switch-Shortcut"), "")
         self.shows("[WARN] Could not download the latest version; kept the previous copy (version 1.2)", self.run_code("zipper", code + "Switch-Shortcut"))
 
+    ARRANGE = """
+$Clock = [Diagnostics.Stopwatch]::StartNew(); $Sep = ','; $Stamp = '20270103-0900'; $NoHash = '[unreadable]'; $env:COMPUTERNAME = 'PC1'
+$ArrangeProblems = 'Missing', 'Bad path', 'Clash', 'Different file there'
+foreach ($d in 'from', 'to', 'down') { New-Item -ItemType Directory "$Tmp/$d" | Out-Null }
+'a' | Set-Content "$Tmp/from/a.txt"; "From,To`na.txt,new/b.txt" | Set-Content "$Tmp/plan.csv"
+function Read-PlanFile { "$Tmp/plan.csv" } function Read-TargetFolder { "$Tmp/from" } function Get-DownloadsFolder { "$Tmp/down" }
+function Read-Ask { "$Tmp/to" } function Read-Confirm { throw 'needs Enter' }
+"""
+
+    def test_arrange_copies_after_one_key(self):
+        out = self.run_code("filemap", self.ARRANGE + "function Read-Key($q, $keys, $default) { Say-More \"$q$keys$default\"; 'y' }\nStart-Arrange")
+        self.shows("? [y/N]ynn", out)
+        self.assertTrue((self.tmp / "to/new/b.txt").exists())
+        self.assertEqual([f.name for f in (self.tmp / "down").iterdir()], ["Arrange Files PC1 20270103-0900.csv"])
+
 
 if __name__ == "__main__":
     unittest.main()

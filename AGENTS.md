@@ -254,7 +254,7 @@ colours and spacing. A rule that differs here says why; anything else that diffe
 - Colours (16 console colours, the same in therepos/proxmox): banner Cyan, info Gray, warnings Yellow, errors Red,
   done Green, `[ASK?]` Magenta (bright, so a question stands out; never the yellow of `[WARN]`), rules and dimmed
   options DarkGray.
-- Output files: `<Kind> <Subject> yyyyMMdd-HHmm`, device model names as one word with dashes; a second file in the
+- Output files: `<Kind> <Subject> yyyyMMdd-HHmm` (lint checks), device model names as one word with dashes; a second file in the
   same minute gets ` (2)`. Exceptions: zipper archives are `yyyyMMdd-HHmmss` (the transfer-archive name), and
   filesync keeps folders A and B for the session only (shared PCs).
 - Reports follow `apps/report-pve.sh` in therepos/proxmox: title line, `SYSTEM MAP` (tree) and `HEALTH SUMMARY`

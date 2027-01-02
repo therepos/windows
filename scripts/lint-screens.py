@@ -372,6 +372,9 @@ class Unit:
         for n, line in enumerate(self.code.split("\n"), 1):
             if YOU.search(line) and "# not own text" not in lines[n - 1]:
                 self.bad(n, NO_YOU)
+            named = re.search(r'"([^"]*?) \$(?:Stamp\b|\(Get-Date -Format .yyyyMMdd-HHmm.\))', line)
+            if named and not all(re.match("[A-Z][a-z]+ [A-Z]", name) for name in re.findall(r"\{ '([^']+)' \}", named[1]) or [named[1]]):
+                self.bad(n, "an output file is named '<Kind> <Subject> yyyyMMdd-HHmm', each word with a capital: 'List Files'")
             if PRESS.search(line):
                 self.bad(n, "never write 'press Enter' or 'press any key' (Enter picks the default)")
 

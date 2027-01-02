@@ -2,11 +2,11 @@
 # Purpose: List every file in a folder and its subfolders, as a text list or a clickable Excel index, find files by name, or copy files into a new folder layout from a plan
 # =============================================================================
 # Usage:
-#   1 = List      every file (path, size, modified), one per line -> filemap <PC> yyyyMMdd-HHmm.txt (a second run that minute adds (2))
+#   1 = List      every file (path, size, modified), one per line -> List Files <PC> yyyyMMdd-HHmm.txt (a second run that minute adds (2))
 #                 optional fingerprint column (SHA-256): the same fingerprint means the same content
-#   2 = Index     every file with clickable file and folder links -> filemap <PC> yyyyMMdd-HHmm.csv
-#   3 = Find      files whose name has a keyword, per top folder, with file, folder and SharePoint links -> filemap-find <PC> yyyyMMdd-HHmm.csv
-#   4 = Arrange   copy files into a new folder layout from a plan (CSV: From, To, optional Hash) -> filemap-arrange <PC> yyyyMMdd-HHmm.csv
+#   2 = Index     every file with clickable file and folder links -> List Files <PC> yyyyMMdd-HHmm.csv
+#   3 = Find      files whose name has a keyword, per top folder, with file, folder and SharePoint links -> Find Files <PC> yyyyMMdd-HHmm.csv
+#   4 = Arrange   copy files into a new folder layout from a plan (CSV: From, To, optional Hash) -> Arrange Files <PC> yyyyMMdd-HHmm.csv
 #   5 = Settings  Find keywords and file types, and the 'filemap' shortcut (local copy in %LOCALAPPDATA%\filemap)
 #   0 = Exit
 #
@@ -1158,7 +1158,7 @@ function Start-Arrange {
     }
 
     $OutDir  = Get-DownloadsFolder
-    $OutName = "filemap-arrange $env:COMPUTERNAME $Stamp"
+    $OutName = "Arrange Files $env:COMPUTERNAME $Stamp"
     $log     = Join-Path $OutDir "$OutName.csv"
     for ($n = 2; Test-PathQuiet $log; $n++) { $log = Join-Path $OutDir "$OutName ($n).csv" }
 
@@ -1184,7 +1184,7 @@ function Start-Arrange {
     }
     Say-More "Details: $log" -Whole
     Say ""
-    if (-not (Read-Confirm "Copy $('{0:N0}' -f $ready) file(s) to ${dst}?")) { Say-Cancelled 'Nothing was copied.'; return }
+    if ((Read-Key "Copy $('{0:N0}' -f $ready) file(s) to ${dst}? [y/N]" 'yn' 'n') -ne 'y') { Say-Cancelled 'Nothing was copied.'; return }
     Copy-Plan $rows $src $dst
     Save-PlanLog $rows $log
     Say ""
@@ -1473,7 +1473,7 @@ while ($true) {
 $DisplayRoot = Get-DisplayRoot $Target
 $WalkRoot    = Get-WalkRoot $Target
 $OutDir      = Get-DownloadsFolder
-$OutName     = "$(if ($choice -eq '3') { 'filemap-find' } else { 'filemap' }) $env:COMPUTERNAME $Stamp"
+$OutName     = "$(if ($choice -eq '3') { 'Find Files' } else { 'List Files' }) $env:COMPUTERNAME $Stamp"
 $OutExt      = if ($choice -eq '1') { '.txt' } else { '.csv' }
 $OutBase     = Join-Path $OutDir $OutName
 # A second run in the same minute gets ' (2)', ' (3)' ... instead of replacing the first file

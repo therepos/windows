@@ -166,6 +166,8 @@ SNIPPETS = [
     ("press any key", ["Say-More 'Press any key'", "$t = 'Type it, then Enter'", "Say-More 'Hit Enter to go on'", "Say-More 'Press the Enter key'", "Say-More 'Press [Enter] when ready'",
       "$t = 'Type it, then enter.'"],
      ["Say-More 'Open Receive there, then enter the code shown.'", "Say-More 'Press and hold the power button'", "Say '  Waiting. Any key stops.' 'Gray'"]),
+    ("an output file is named", ["$out = \"filemap $env:COMPUTERNAME $Stamp\"", "$out = \"$(if ($a) { 'Find Files' } else { 'filemap' }) $pc $Stamp.txt\"", "$out = \"report-sync $(Get-Date -Format 'yyyyMMdd-HHmm').txt\""],
+     ["$out = \"$(if ($a) { 'Find Files' } else { 'List Files' }) $pc $Stamp\"", "$out = \"Report FileSync $(Get-Date -Format 'yyyyMMdd-HHmm').txt\"", "$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'\n$out = \"$dir $stamp\""]),
     # Questions
     ("ask with Read-Ask",
      ["$a = Read-Host 'Port'", "$a = [Console]::ReadLine()", "$k = [Console]::ReadKey($true)", "$a = $Host.UI.ReadLine()", "$k = $Host.UI.RawUI.ReadKey('NoEcho')",
