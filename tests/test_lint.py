@@ -255,6 +255,9 @@ MENUS = [       # (old, new) in TOOL
     ("end the result with Read-Footer", [("Read-Footer", "Read-Result")], []),
     ("needs a main title", [("Write-Banner 'Test Tool'", "Write-Banner 'Test Tool > Main'")], []),
     ("the menukey block's functions without its markers", [("# >>> menukey\n# <<< menukey\n", "")], []),
+    ("needs the say and menukey block above it", [("# >>> say\n", "if (-not (Test-Admin)) { Start-Elevated $ScriptUrl; return }\n# >>> say\n")],
+     [("\nSet-WindowRight", "\nif (-not (Test-Admin)) { Start-Elevated $ScriptUrl; return }\nSet-WindowRight"), ("# >>> say\n", "function Start-Test { Start-Elevated $ScriptUrl }\n# >>> say\n")]),
+    ("needs the menukey block above it", [("# <<< say\n", "# <<< say\nStart-Elevated $ScriptUrl\n")], []),
     ("the progress block's functions without its markers", [("# >>> progress\n# <<< progress\n", "Invoke-Step 'a' 'b'\n")], [("Copy-All", "Invoke-Step 'a' 'b'")]),
     ("no 'you' or 'your'", [("Purpose: Test", "Purpose: Your")], []),
 ]

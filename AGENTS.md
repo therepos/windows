@@ -116,7 +116,7 @@ These apply in every therepos repo. This repo's own rules, outside this section,
     typed value, with `Esc Back` under it, see Status messages), `Read-Key` (a one-key question), `Read-Confirm` (critical y/N, needs Enter)
   - `downloads`: `Get-DownloadsFolder`, the real Downloads folder (default output); `Get-FreeFile <path>`, the path with ` (2)` when
     that file exists (see Output files)
-  - `elevate`: `if (-not (Test-Admin)) { Start-Elevated $ScriptUrl; return }`, only when admin is needed.
+  - `elevate`: `if (-not (Test-Admin)) { Start-Elevated $ScriptUrl; return }`, only when admin is needed, below the `say` and `menukey` blocks (lint checks).
     Re-runs the bootstrap, or the local copy when
     started from a shortcut, in an admin Windows Terminal window (Windows ignores the default-terminal
     setting for admin windows); classic console when Terminal is missing. Once it opens, the original

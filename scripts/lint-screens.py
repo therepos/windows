@@ -362,6 +362,11 @@ class Unit:
             used = [c for c in self.calls if re.fullmatch(names, c["name"])]
             if used and not self.block and f"# >>> {block}\n" not in self.source:
                 self.bad(used[0], f"uses the {block} block's functions without its markers")
+        for c in self.named("start-elevated") if not self.block else ():
+            # At the top of the script, a helper exists only once its block has run; in a function, once the function is called
+            below = [b for b in ("say", "menukey") if self.source.find(f"\n# >>> {b}\n") < 0 or self.source.count("\n", 0, self.source.find(f"\n# <<< {b}\n")) + 2 > c["line"]]
+            if not c["func"] and below:
+                self.bad(c, f"Start-Elevated needs the {' and '.join(below)} block above it: its messages do not exist yet")
         if self.block not in DRAWS:
             for s in self.shown:
                 if s.kind != "title":
