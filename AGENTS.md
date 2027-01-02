@@ -188,8 +188,8 @@ colours and spacing. A rule that differs here says why; anything else that diffe
   ordinary character there. Enter alone keeps the value in brackets, or what the text says it does (`(blank = Downloads)`),
   and is Back where there is neither. So never `(blank = menu)` in the text (lint checks).
 - Back returns nothing (`Read-Confirm` and `Read-Key`: no) and sets `$script:AskBack`. Back changes nothing: ask before the first
-  change, or say what stays. It is never the blank answer or a yes: where blank means something, or the work goes on after a no,
-  check `$script:AskBack` right after the question (lint checks the first): `if ($script:AskBack) { Say-Cancelled 'Folder unchanged.'; return }`.
+  change, or say what stays. It is never the blank answer or a yes: where blank means something, or the work goes on after a no
+  (not `appupdate`'s `Close ... to retry?`: there Esc is a no and the update goes on), check `$script:AskBack` right after the question (lint checks the first): `if ($script:AskBack) { Say-Cancelled 'Folder unchanged.'; return }`.
   A script whose menu leads to questions asks them inside the menu's loop, so Back shows the menu again (`filemap`, `sysinfo`, `lagcheck`).
 - A status line whose result is a list has its first item beside the heading and the rest lined up under it, one to a line, all in one
   column: `Say-List 'Skills:' $names 'Green'` (`say` block; lint checks), never names with commas. `-Width` gives the lists of several headings the
@@ -207,7 +207,7 @@ colours and spacing. A rule that differs here says why; anything else that diffe
 
 - `Clear-Host`, `Write-Banner '<Tool Name>'` (Title Case; lint checks), then `Write-Option '1' 'Zip'` per option and
   `$k = Read-Menu $k`, which returns the key. A row is a short label, or `'label|value'` (`'Port|8080'`): the helper starts the values in one column,
-  2 spaces after the longest label, and dims them, with no brackets. Only a switch has them, `[on]` (Green) or `[off]`, with
+  2 spaces after the longest label, and dims them, with no brackets (a note in round brackets may end a label: `Lag check (3-5 min)`). Only a switch has them, `[on]` (Green) or `[off]`, with
   what belongs to it behind it (`'Shortcut|[on]  zipper'`). A row with a value is named for the thing (`Day`, not `Set day`; lint checks).
 - The helper draws a blank line, the rows, Back as ` Esc  Back`, `0 Exit` last and the prompt; a script never draws
   them itself (lint checks numbered rows, an Exit row and the prompt). Exit ends the script and leaves the PowerShell prompt (`break` / `return`, never
@@ -244,7 +244,8 @@ colours and spacing. A rule that differs here says why; anything else that diffe
   show stops with a plain `Read-Footer`. What a switch does goes in its name, never in a message
   after it (`Shortcut added` vanishes unread; lint checks). Turning
   something on or off asks first only when the same key does not bring it straight back.
-- Critical y/N (replace, delete, Recycle Bin, uninstall) uses `Read-Confirm` (typed, needs Enter; blank is no; lint checks).
+- Critical y/N (replace, delete, Recycle Bin, uninstall, `agentinfo`'s full test, which can raise a real alert) uses `Read-Confirm` (typed,
+  needs Enter; blank is no; lint checks). A delete that skips the Recycle Bin or cannot be undone may ask to type a word (`Type yes to delete 3 files for good`).
   Other y/n questions stay one keypress (`Read-Key`).
 - Status and instruction lines are terse: no filler such as "the copy of" or "then Enter" (`Restore paperless 2026-12-01`,
   `A key opens an item. Space marks several`).
