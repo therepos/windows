@@ -13,7 +13,7 @@
 #   The Office app must be closed: Excel rewrites its add-in list on closing. Restart it afterwards
 # =============================================================================
 
-$Version   = '2027.01.02.5'
+$Version   = '2027.01.03.3'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/addinsetup.ps1'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'addinsetup'
 $SettingsFile = Join-Path $ToolDir 'settings.json'
@@ -129,6 +129,9 @@ $script:MenuTyped = $Host.Name -like '*ISE*'
 $script:BackKey = if ($script:MenuTyped) { '<' } else { 'Esc' }
 # The last question was left with Esc
 $script:AskBack = $false
+# A fact that the row of a switch does not show: under the title of the next menu, once
+$script:MenuNote = ''
+function Say-Above([string]$Text) { $script:MenuNote = $Text }
 # The title of a screen. The main menu's (the one without ' > ') shows the version after it
 function Write-Banner([string]$Title) {
     $script:MenuRows.Clear(); $script:MenuHead = $null
@@ -227,7 +230,15 @@ function Read-Menu([string]$Default = '', [switch]$Footer) {
     $cur = -1
     for ($i = 0; $i -lt $rows.Count; $i++) { if ($rows[$i].Key -eq $Default) { $cur = $i } }
     # A result's rows follow its rule; a menu's rows follow a blank line
-    if (-not $Footer) { Write-Host '' }
+    if (-not $Footer) {
+        if ($script:MenuNote) {
+            # A menu has one status line: under another one the note goes on from it
+            $top = try { [Console]::CursorTop } catch { 0 }
+            if ($top -eq $script:TitleEnd) { Say "  $script:MenuNote" 'Gray' } else { Say-More $script:MenuNote }
+            $script:MenuNote = ''
+        }
+        Write-Host ''
+    }
     Show-Menu $rows $cur
     $prompt = "Choose $(Get-MenuRange $rows)"
     $typed = $script:MenuTyped
@@ -446,7 +457,7 @@ function Read-Footer([string]$Again, [switch]$Stay) {
     Read-Menu '1' -Footer
 }
 # A question answered no, or left blank: says so, and the next Read-Footer shows the menu again at once
-function Say-Cancelled([string]$Text = 'Cancelled.') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
+function Say-Cancelled([string]$Text = 'Cancelled') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
 # Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
 function Read-Confirm([string]$Prompt) { return ("$(Read-Ask "$Prompt [y/N]")".Trim() -in 'y', 'yes') }
 # <<< menukey
@@ -535,7 +546,6 @@ function Switch-Shortcut([switch]$KeepCopy) {
                 if (Test-Path -LiteralPath $copy) { $script:ShortcutKept = [IO.File]::ReadAllBytes($copy) }
                 Remove-Item -LiteralPath $copy -Force -ErrorAction SilentlyContinue
             }
-            Say "  Shortcut removed." 'Green'
             return
         }
         New-Item -ItemType Directory -Path (Split-Path -Path $copy -Parent) -Force | Out-Null
@@ -553,13 +563,14 @@ function Switch-Shortcut([switch]$KeepCopy) {
             try { Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force -ErrorAction Stop } catch {}
         }
         Add-ProfileLine (Get-ShortcutLine)
-        $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
-        $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
-        if ($stale) { Say "  Could not download the latest version; kept the previous copy$v." 'Yellow' }
-        Say "  Shortcut added$v. In a new PowerShell window, type: $name" 'Green'
+        if ($stale) {
+            $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
+            $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
+            Say "  Could not download the latest version; kept the previous copy$v" 'Yellow'
+        }
         if ((Get-ExecutionPolicy) -in 'Restricted', 'AllSigned') {
             Say "  Windows policy blocks scripts here. Ask IT to allow RemoteSigned." 'Yellow'
-        }
+        } else { Say-Above "In a new PowerShell window, type: $name" }
     } catch {
         Say "  Could not change the shortcut: $($_.Exception.Message)" 'Red'
     }
@@ -623,7 +634,7 @@ function Import-Settings {
 function Save-Settings {
     try {
         New-Item -ItemType Directory -Path $ToolDir -Force | Out-Null
-        $Settings | ConvertTo-Json | Set-Content -LiteralPath $SettingsFile -Encoding UTF8
+        $Settings | ConvertTo-Json | Set-Content -LiteralPath $SettingsFile -Encoding UTF8 -ErrorAction Stop
     } catch { Say "  Could not save settings: $($_.Exception.Message)" 'Red' }
 }
 function Get-AddinFolder { if ($Settings.Folder) { $Settings.Folder } else { Get-DownloadsFolder } }
@@ -634,7 +645,7 @@ function Test-Folder([string]$path) {
 function Set-FolderSetting {
     while ($true) {
         $answer = "$(Read-Ask 'Add-in folder (blank = keep, d = Downloads)')".Trim().Trim('"').Trim("'")
-        if (-not $answer) { Say-Cancelled 'Add-in folder unchanged.'; return }
+        if (-not $answer) { Say-Cancelled 'Add-in folder unchanged'; return }
         if ($answer -eq 'd') { $Settings.Folder = $null; break }
         if (Test-Folder $answer) { $Settings.Folder = $answer; break }
         Say '  Cannot open this folder. Try again.' 'Yellow'
@@ -665,8 +676,7 @@ function Show-Settings {
 
 # =====================================================================
 #  LIST PICKER: one page of rows, a key picks a row. Returns its index, 'all', 'back' or 'quit'
-#  $At: the row picked last (its page, highlighted; -1 = none). $Done: what that pick did, shown above the list.
-#  $Where: the folder the list comes from
+#  $At: the row picked last (-1 = none). $Done: what that pick did, shown above the list. $Where: the folder it comes from
 # =====================================================================
 function Read-ListPick([string]$Title, [string]$Hint, [string[]]$Rows, [switch]$All, [int]$At = -1, [string]$Done, [string]$Where) {
     $All = $All -and $Rows.Count -gt 1
@@ -678,7 +688,7 @@ function Read-ListPick([string]$Title, [string]$Hint, [string[]]$Rows, [switch]$
     while ($true) {
         Clear-Host
         Write-Banner $Title
-        $use = "$Hint$(if ($pages -gt 1) { ". Page $($page + 1) of $pages" })"
+        $use = "$Hint$(if ($pages -gt 1) { ". Page $($page + 1) of $pages." })"
         if ($Done) { Say "  $Done" 'Green'; Say-More $use; $Done = '' } else { Say "  $use" 'Gray' }
         if ($Where) { Say-More $Where -Whole }
         if ($All) { Write-Option '1' 'All' }
@@ -776,8 +786,8 @@ function Wait-AppsClosed([string]$Title, [string[]]$Apps) {
         if (-not $open.Count) { return 'ok' }
         Clear-Host
         Write-Banner $Title
-        Say "  Close $($open -join ' and ') first." 'Yellow'
-        Say-More 'A change made while it runs is undone when it closes, or fails.'
+        Say "  Close $($open -join ' and ') first" 'Yellow'
+        Say-More 'A change made while it runs is undone when it closes, or fails'
         Write-Option '1' 'Retry'
         Write-Option '2' 'Back'
         $k = Read-Menu '1'
@@ -817,7 +827,7 @@ function Install-Addin($Addin) {
         Say "  $($Addin.Name)  ($($Addin.App))" 'Green'
         return $true
     } catch {
-        Say "  $($Addin.Name) not installed." 'Red'
+        Say "  $($Addin.Name) not installed" 'Red'
         Say-More $_.Exception.Message
         return $false
     }
@@ -830,9 +840,9 @@ function Invoke-Install {
         if (-not $addins.Count) {
             Clear-Host
             Write-Banner 'Add-in Setup > Install'
-            Say '  No add-in files (.xlam, .ppam, .dotm) in the add-in folder.' 'Yellow'
+            Say '  No add-in files (.xlam, .ppam, .dotm) in the add-in folder' 'Yellow'
             Say-More (Get-AddinFolder) -Whole
-            Say '  Put them there, or choose another folder in Settings.' 'Gray'
+            Say '  Put them there, or choose another folder in Settings' 'Gray'
             if ((Read-Footer) -eq '0') { return 'quit' }
             return
         }
@@ -857,8 +867,8 @@ function Invoke-Install {
             continue
         }
         Say ''
-        $sum = if ($chosen.Count -gt 1) { "Completed: $ok installed, $($chosen.Count - $ok) failed. " } else { '' }
-        Say "  ${sum}Close the Office apps and try again." 'Yellow'
+        $sum = if ($chosen.Count -gt 1) { "Completed: $ok installed, $($chosen.Count - $ok) failed. Close the Office apps and try again." } else { 'Close the Office apps and try again' }
+        Say "  $sum" 'Yellow'
         $next = Read-Footer -Again 'Install'
         if ($next -eq '0') { return 'quit' }
         if ($next -eq '2') { return }
@@ -949,9 +959,9 @@ function Remove-Addin($Item, $RegItems) {
         }
         return $true
     } catch {
-        Say "  $($Item.Name) not removed." 'Red'
+        Say "  $($Item.Name) not removed" 'Red'
         Say-More $_.Exception.Message
-        Say '  Close the Office apps and try again.' 'Yellow'
+        Say '  Close the Office apps and try again' 'Yellow'
         return $false
     }
 }
@@ -980,7 +990,7 @@ function Invoke-Remove {
         if ($item.Kind -eq 'file') { Say-More $item.Path -Whole } else { Say-More (Join-Path $item.RegPath $item.RegName) -Whole }
         Say ''
         # Kept or removed: straight back to the list. Only a failure stops
-        if (-not (Read-Confirm "Remove $($item.Name)?")) { Say-Cancelled 'Nothing removed.'; continue }
+        if (-not (Read-Confirm "Remove $($item.Name)?")) { Say-Cancelled 'Nothing removed'; continue }
         if (Remove-Addin $item $regItems) { $done = "$($item.Name) removed"; continue }
         $next = Read-Footer -Again 'Remove'
         if ($next -eq '0') { return 'quit' }

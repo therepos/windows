@@ -2,11 +2,11 @@
 # Purpose: List every file in a folder and its subfolders, as a text list or a clickable Excel index, find files by name, or copy files into a new folder layout from a plan
 # =============================================================================
 # Usage:
-#   1 = List      every file (path, size, modified), one per line -> filemap <PC> yyyyMMdd-HHmm.txt (a second run that minute adds (2))
+#   1 = List      every file (path, size, modified), one per line -> List Files <PC> yyyyMMdd-HHmm.txt (a second run that minute adds (2))
 #                 optional fingerprint column (SHA-256): the same fingerprint means the same content
-#   2 = Index     every file with clickable file and folder links -> filemap <PC> yyyyMMdd-HHmm.csv
-#   3 = Find      files whose name has a keyword, per top folder, with file, folder and SharePoint links -> filemap-find <PC> yyyyMMdd-HHmm.csv
-#   4 = Arrange   copy files into a new folder layout from a plan (CSV: From, To, optional Hash) -> filemap-arrange <PC> yyyyMMdd-HHmm.csv
+#   2 = Index     every file with clickable file and folder links -> List Files <PC> yyyyMMdd-HHmm.csv
+#   3 = Find      files whose name has a keyword, per top folder, with file, folder and SharePoint links -> Find Files <PC> yyyyMMdd-HHmm.csv
+#   4 = Arrange   copy files into a new folder layout from a plan (CSV: From, To, optional Hash) -> Arrange Files <PC> yyyyMMdd-HHmm.csv
 #   5 = Settings  Find keywords and file types, and the 'filemap' shortcut (local copy in %LOCALAPPDATA%\filemap)
 #   0 = Exit
 #
@@ -22,7 +22,7 @@
 #   No PowerShell: chcp 65001, then dir "C:\Folder" /s /b /a-d > "%USERPROFILE%\Downloads\filelist.txt"
 # =============================================================================
 
-$Version   = '2027.01.02.5'
+$Version   = '2027.01.03.2'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/filemap.ps1'
 $SettingsFile = Join-Path (Join-Path $env:LOCALAPPDATA 'filemap') 'settings.json'
 
@@ -148,6 +148,9 @@ $script:MenuTyped = $Host.Name -like '*ISE*'
 $script:BackKey = if ($script:MenuTyped) { '<' } else { 'Esc' }
 # The last question was left with Esc
 $script:AskBack = $false
+# A fact that the row of a switch does not show: under the title of the next menu, once
+$script:MenuNote = ''
+function Say-Above([string]$Text) { $script:MenuNote = $Text }
 # The title of a screen. The main menu's (the one without ' > ') shows the version after it
 function Write-Banner([string]$Title) {
     $script:MenuRows.Clear(); $script:MenuHead = $null
@@ -246,7 +249,15 @@ function Read-Menu([string]$Default = '', [switch]$Footer) {
     $cur = -1
     for ($i = 0; $i -lt $rows.Count; $i++) { if ($rows[$i].Key -eq $Default) { $cur = $i } }
     # A result's rows follow its rule; a menu's rows follow a blank line
-    if (-not $Footer) { Write-Host '' }
+    if (-not $Footer) {
+        if ($script:MenuNote) {
+            # A menu has one status line: under another one the note goes on from it
+            $top = try { [Console]::CursorTop } catch { 0 }
+            if ($top -eq $script:TitleEnd) { Say "  $script:MenuNote" 'Gray' } else { Say-More $script:MenuNote }
+            $script:MenuNote = ''
+        }
+        Write-Host ''
+    }
     Show-Menu $rows $cur
     $prompt = "Choose $(Get-MenuRange $rows)"
     $typed = $script:MenuTyped
@@ -465,7 +476,7 @@ function Read-Footer([string]$Again, [switch]$Stay) {
     Read-Menu '1' -Footer
 }
 # A question answered no, or left blank: says so, and the next Read-Footer shows the menu again at once
-function Say-Cancelled([string]$Text = 'Cancelled.') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
+function Say-Cancelled([string]$Text = 'Cancelled') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
 # Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
 function Read-Confirm([string]$Prompt) { return ("$(Read-Ask "$Prompt [y/N]")".Trim() -in 'y', 'yes') }
 # <<< menukey
@@ -554,7 +565,6 @@ function Switch-Shortcut([switch]$KeepCopy) {
                 if (Test-Path -LiteralPath $copy) { $script:ShortcutKept = [IO.File]::ReadAllBytes($copy) }
                 Remove-Item -LiteralPath $copy -Force -ErrorAction SilentlyContinue
             }
-            Say "  Shortcut removed." 'Green'
             return
         }
         New-Item -ItemType Directory -Path (Split-Path -Path $copy -Parent) -Force | Out-Null
@@ -572,13 +582,14 @@ function Switch-Shortcut([switch]$KeepCopy) {
             try { Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force -ErrorAction Stop } catch {}
         }
         Add-ProfileLine (Get-ShortcutLine)
-        $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
-        $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
-        if ($stale) { Say "  Could not download the latest version; kept the previous copy$v." 'Yellow' }
-        Say "  Shortcut added$v. In a new PowerShell window, type: $name" 'Green'
+        if ($stale) {
+            $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
+            $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
+            Say "  Could not download the latest version; kept the previous copy$v" 'Yellow'
+        }
         if ((Get-ExecutionPolicy) -in 'Restricted', 'AllSigned') {
             Say "  Windows policy blocks scripts here. Ask IT to allow RemoteSigned." 'Yellow'
-        }
+        } else { Say-Above "In a new PowerShell window, type: $name" }
     } catch {
         Say "  Could not change the shortcut: $($_.Exception.Message)" 'Red'
     }
@@ -593,7 +604,7 @@ function Test-PathQuiet([string]$path, [string]$type = 'Any') {
 
 function Read-TargetFolder {
     $default = Get-DownloadsFolder
-    Say-More "Folder: type or drag it here (a drive like Z:\ works too)."
+    Say-More "Folder: type or drag it here (a drive like Z:\ works too)"
     while ($true) {
         $answer = Read-Ask "Folder [$default]"
         if ($script:AskBack) { return }
@@ -798,7 +809,7 @@ function New-FileList {
 
     Clear-LiveLine
     Finish -Paths @($out) -Files $files -Bytes $bytes
-    if ($unread) { Say ("  {0:N0} file(s) could not be read - marked $NoHash." -f $unread) 'Yellow' }
+    if ($unread) { Say ("  {0:N0} file(s) could not be read - marked $NoHash" -f $unread) 'Yellow' }
 }
 
 # =====================================================================
@@ -910,13 +921,13 @@ function ConvertTo-Words([string]$text) {
 # and the id up to that folder's parent. Empty when the address has no usable id.
 function Read-SharePointBase {
     Say ""
-    Say-More "SharePoint links (optional): open any folder directly inside this one in SharePoint and paste its address."
+    Say-More "SharePoint links (optional): open any folder directly inside this one in SharePoint and paste its address"
     $url = "$(Read-Ask 'SharePoint address (blank = no links)')".Trim()
     if ($script:AskBack -or -not $url) { return '' }
     if ($url -match '^(?<base>[^?]+)\?id=(?<id>[^&]+)' -and $Matches['id'].Contains('%2F')) {
         return $Matches['base'] + '?id=' + $Matches['id'].Substring(0, $Matches['id'].LastIndexOf('%2F') + 3)
     }
-    Say "  No folder id in that address: no SharePoint links." 'Yellow'
+    Say "  No folder id in that address: no SharePoint links" 'Yellow'
     return ''
 }
 
@@ -1006,7 +1017,7 @@ function New-FindIndex([string]$SpBase) {
 
     Clear-LiveLine
     Finish -Paths @($out) -Files $files -Bytes $bytes
-    if ($none) { Say ("  {0:N0} of {1:N0} top folders have no matching file (Not found)." -f $none, $byTop.Count) 'Yellow'; Say "" }
+    if ($none) { Say ("  {0:N0} of {1:N0} top folders have no matching file (Not found)" -f $none, $byTop.Count) 'Yellow'; Say "" }
 }
 
 # =====================================================================
@@ -1044,13 +1055,13 @@ function Read-PlanFile {
 # Plan rows as objects (From, To, Hash, Status, Note); throws when From or To is missing from the header
 function Import-Plan([string]$path) {
     $first = @(Get-Content -LiteralPath $path -TotalCount 1 -Encoding UTF8)
-    if (-not $first.Count) { throw 'the plan is empty.' }
+    if (-not $first.Count) { throw 'the plan is empty' }
     $delim = ','
     foreach ($d in ',', ';', "`t") { if (@($first[0].Split($d)).Count -gt @($first[0].Split($delim)).Count) { $delim = $d } }
     $raw = @(Import-Csv -LiteralPath $path -Delimiter $delim -Encoding UTF8)
-    if (-not $raw.Count) { throw 'the plan has no rows.' }
+    if (-not $raw.Count) { throw 'the plan has no rows' }
     $cols = @($raw[0].PSObject.Properties | ForEach-Object { $_.Name })
-    foreach ($need in 'From', 'To') { if ($cols -notcontains $need) { throw "the plan has no '$need' column." } }
+    foreach ($need in 'From', 'To') { if ($cols -notcontains $need) { throw "the plan has no '$need' column" } }
     $hasHash = $cols -contains 'Hash'
     $rows = New-Object System.Collections.Generic.List[object]
     foreach ($r in $raw) {
@@ -1069,7 +1080,10 @@ function Import-Plan([string]$path) {
 $ArrangeProblems = 'Missing', 'Bad path', 'Clash', 'Different file there'
 function Test-Plan($rows, [string]$src, [string]$dst) {
     $seenTo = @{}
+    $n = 0
     foreach ($r in $rows) {
+        $n++
+        if ($Clock.ElapsedMilliseconds -ge 250) { Write-LiveLine ('{0:N0} of {1:N0}  Checking the plan, nothing is copied yet' -f $n, $rows.Count); $Clock.Restart() }
         if (-not $r.To)   { $r.Status = 'Not placed'; $r.Note = 'No destination in the plan'; continue }
         if (-not (Test-RelPath $r.From) -or -not (Test-RelPath $r.To)) {
             $r.Status = 'Bad path'; $r.Note = 'Paths must stay inside the folders and use valid names'; continue
@@ -1141,7 +1155,7 @@ function Start-Arrange {
     try { $rows = Import-Plan $plan } catch { Say "  Cannot use this plan: $($_.Exception.Message)" 'Red'; return }
 
     Say ""
-    Say "  Source: the folder the From paths start in." 'Gray'
+    Say "  Source: the folder the From paths start in" 'Gray'
     $src = Read-TargetFolder
     if (-not $src) { Say-Cancelled; return }
     Say ""
@@ -1149,24 +1163,23 @@ function Start-Arrange {
     while ($true) {
         $dst = [Environment]::ExpandEnvironmentVariables("$(Read-Ask 'Destination')".Trim().Trim('"').Trim("'"))
         if (-not $dst) { Say-Cancelled; return }
-        if (-not [IO.Path]::IsPathRooted($dst)) { Say "  Type the full path, such as C:\Work\Arranged." 'Yellow'; continue }
+        if (-not [IO.Path]::IsPathRooted($dst)) { Say "  Type the full path, such as C:\Work\Arranged" 'Yellow'; continue }
         $dst = $dst.TrimEnd('\')
         if ($dst -eq $src -or $dst.StartsWith("$src\", [StringComparison]::OrdinalIgnoreCase) -or $src.StartsWith("$dst\", [StringComparison]::OrdinalIgnoreCase)) {
-            Say "  The destination cannot be inside the source, or contain it." 'Yellow'; continue
+            Say "  The destination cannot be inside the source, or contain it" 'Yellow'; continue
         }
         break
     }
 
     $OutDir  = Get-DownloadsFolder
-    $OutName = "filemap-arrange $env:COMPUTERNAME $Stamp"
+    $OutName = "Arrange Files $env:COMPUTERNAME $Stamp"
     $log     = Join-Path $OutDir "$OutName.csv"
     for ($n = 2; Test-PathQuiet $log; $n++) { $log = Join-Path $OutDir "$OutName ($n).csv" }
 
     Say ""
-    Say "  Checking the plan. Nothing is copied yet." 'Gray'
+    Write-LiveLine 'Checking the plan, nothing is copied yet'
     Test-Plan $rows $src $dst
     Save-PlanLog $rows $log
-    Say ""
     Show-PlanCounts $rows
     $bad   = @($rows | Where-Object { $ArrangeProblems -contains $_.Status }).Count
     $ready = @($rows | Where-Object { $_.Status -eq 'Ready' }).Count
@@ -1178,13 +1191,13 @@ function Start-Arrange {
     }
     if (-not $ready) {
         Say ""
-        Say "  Nothing to copy." 'Gray'
+        Say "  Nothing to copy" 'Gray'
         Say-More "Details: $log" -Whole
         return
     }
     Say-More "Details: $log" -Whole
     Say ""
-    if (-not (Read-Confirm "Copy $('{0:N0}' -f $ready) file(s) to ${dst}?")) { Say-Cancelled 'Nothing was copied.'; return }
+    if ((Read-Key "Copy $('{0:N0}' -f $ready) file(s) to ${dst}? [y/N]" 'yn' 'n') -ne 'y') { Say-Cancelled 'Nothing was copied'; return }
     Copy-Plan $rows $src $dst
     Save-PlanLog $rows $log
     Say ""
@@ -1213,7 +1226,7 @@ function Import-Settings {
 function Save-Settings {
     try {
         New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($SettingsFile)) -Force | Out-Null
-        $Settings | ConvertTo-Json | Set-Content -LiteralPath $SettingsFile -Encoding UTF8
+        $Settings | ConvertTo-Json | Set-Content -LiteralPath $SettingsFile -Encoding UTF8 -ErrorAction Stop
     } catch { Say "  Could not save settings: $($_.Exception.Message)" 'Red' }
 }
 function Format-Words([string]$text, [string]$none) {
@@ -1222,7 +1235,7 @@ function Format-Words([string]$text, [string]$none) {
 }
 function Set-WordSetting([string]$Field, [string]$What, [string]$None) {
     $answer = "$(Read-Ask "$What, comma-separated (blank = keep, - = $None)")".Trim()
-    if (-not $answer) { Say-Cancelled "$What unchanged."; return }
+    if (-not $answer) { Say-Cancelled "$What unchanged"; return }
     $Settings.$Field = if ($answer -eq '-') { '' } else { @(ConvertTo-Words $answer) -join ', ' }
     Save-Settings
 }
@@ -1254,8 +1267,8 @@ function Finish([string[]]$Paths, [int]$Files, [long]$Bytes) {
     Say ""
     Say ("  {0:N0} files listed, {1}" -f $Files, (Format-Size $Bytes)) 'Green'
     foreach ($p in $Paths) { Say-More "Saved to: $p" -Whole }
-    if ($Errors.Count) { Say ("  {0:N0} folder(s) could not be opened - listed at the end of the file." -f $Errors.Count) 'Yellow' }
-    if ($Links.Count)  { Say ("  {0:N0} linked folder(s) not followed - listed at the end of the file." -f $Links.Count) 'Yellow' }
+    if ($Errors.Count) { Say ("  {0:N0} folder(s) could not be opened - listed at the end of the file" -f $Errors.Count) 'Yellow' }
+    if ($Links.Count)  { Say ("  {0:N0} linked folder(s) not followed - listed at the end of the file" -f $Links.Count) 'Yellow' }
     Say ""
 }
 
@@ -1451,8 +1464,8 @@ while ($true) {
         $WithHash = $false
         if ($Target -and $choice -eq '1') {
             Say ""
-            Say '  Fingerprints show which files have the same content.' 'Gray'
-            Say-More 'Slower: every file is read, and cloud-only files are downloaded first.'
+            Say '  Fingerprints show which files have the same content' 'Gray'
+            Say-More 'Slower: every file is read, and cloud-only files are downloaded first'
             $WithHash = (Read-Key 'Add fingerprints? [y/N]' 'yn' 'n') -eq 'y'
         }
         $SpBase = if ($Target -and $choice -eq '3') { Read-SharePointBase } else { '' }
@@ -1473,7 +1486,7 @@ while ($true) {
 $DisplayRoot = Get-DisplayRoot $Target
 $WalkRoot    = Get-WalkRoot $Target
 $OutDir      = Get-DownloadsFolder
-$OutName     = "$(if ($choice -eq '3') { 'filemap-find' } else { 'filemap' }) $env:COMPUTERNAME $Stamp"
+$OutName     = "$(if ($choice -eq '3') { 'Find Files' } else { 'List Files' }) $env:COMPUTERNAME $Stamp"
 $OutExt      = if ($choice -eq '1') { '.txt' } else { '.csv' }
 $OutBase     = Join-Path $OutDir $OutName
 # A second run in the same minute gets ' (2)', ' (3)' ... instead of replacing the first file
@@ -1483,9 +1496,9 @@ $Links       = New-Object System.Collections.Generic.List[string]
 $Clock       = [Diagnostics.Stopwatch]::StartNew()
 
 Say ""
-Say '  Reading the folder' 'Gray'
-Say-More $DisplayRoot -Whole
-Say-More "Large or network folders can take a while."
+Say-More "Folder: $DisplayRoot" -Whole
+Say-More "Large or network folders can take a while"
+Write-LiveLine 'Reading'
 switch ($choice) {
     '1' { New-FileList }
     '2' { New-FileIndex }

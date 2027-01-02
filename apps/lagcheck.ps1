@@ -14,7 +14,7 @@
 # =============================================================================
 
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/lagcheck.ps1'
-$Version   = '2027.01.02.6'
+$Version   = '2027.01.03.2'
 
 # >>> elevate
 function Test-Admin {
@@ -155,6 +155,9 @@ $script:MenuTyped = $Host.Name -like '*ISE*'
 $script:BackKey = if ($script:MenuTyped) { '<' } else { 'Esc' }
 # The last question was left with Esc
 $script:AskBack = $false
+# A fact that the row of a switch does not show: under the title of the next menu, once
+$script:MenuNote = ''
+function Say-Above([string]$Text) { $script:MenuNote = $Text }
 # The title of a screen. The main menu's (the one without ' > ') shows the version after it
 function Write-Banner([string]$Title) {
     $script:MenuRows.Clear(); $script:MenuHead = $null
@@ -253,7 +256,15 @@ function Read-Menu([string]$Default = '', [switch]$Footer) {
     $cur = -1
     for ($i = 0; $i -lt $rows.Count; $i++) { if ($rows[$i].Key -eq $Default) { $cur = $i } }
     # A result's rows follow its rule; a menu's rows follow a blank line
-    if (-not $Footer) { Write-Host '' }
+    if (-not $Footer) {
+        if ($script:MenuNote) {
+            # A menu has one status line: under another one the note goes on from it
+            $top = try { [Console]::CursorTop } catch { 0 }
+            if ($top -eq $script:TitleEnd) { Say "  $script:MenuNote" 'Gray' } else { Say-More $script:MenuNote }
+            $script:MenuNote = ''
+        }
+        Write-Host ''
+    }
     Show-Menu $rows $cur
     $prompt = "Choose $(Get-MenuRange $rows)"
     $typed = $script:MenuTyped
@@ -472,7 +483,7 @@ function Read-Footer([string]$Again, [switch]$Stay) {
     Read-Menu '1' -Footer
 }
 # A question answered no, or left blank: says so, and the next Read-Footer shows the menu again at once
-function Say-Cancelled([string]$Text = 'Cancelled.') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
+function Say-Cancelled([string]$Text = 'Cancelled') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
 # Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
 function Read-Confirm([string]$Prompt) { return ("$(Read-Ask "$Prompt [y/N]")".Trim() -in 'y', 'yes') }
 # <<< menukey
@@ -520,6 +531,7 @@ function Wait-WithSpinner([scriptblock]$IsDone, [string]$Label = '') {
 # "[ OK ] <label>  m:ss" or "[FAIL] <label>  m:ss"
 function Write-StepResult([bool]$Ok, [string]$Label, [TimeSpan]$Elapsed) {
     if ($script:ProgressHidden) { return }
+    if ($script:LiveOn) { Clear-LiveLine }
     if ($Ok) { Write-Host '[ OK ]' -ForegroundColor Green -NoNewline } else { Write-Host '[FAIL]' -ForegroundColor Red -NoNewline }
     Write-Host (' {0,-34} ' -f $Label) -NoNewline
     Write-Host (Format-Elapsed $Elapsed) -ForegroundColor DarkGray
@@ -816,8 +828,8 @@ function Show-ReportResult([string]$Path, [hashtable]$Advice, [string]$One, [str
         }
     }
     Write-Host ''
-    if ($notes) { Say "  $notes smaller note$(if ($notes -ne 1) { 's' }) in the report." 'Gray' }
-    if ($script:ReportSkipped.Count) { Say "  $($script:ReportSkipped.Count) check$(if ($script:ReportSkipped.Count -ne 1) { 's' }) did not finish (named in the report)." 'Yellow' }
+    if ($notes) { Say "  $notes smaller note$(if ($notes -ne 1) { 's' }) in the report" 'Gray' }
+    if ($script:ReportSkipped.Count) { Say "  $($script:ReportSkipped.Count) check$(if ($script:ReportSkipped.Count -ne 1) { 's' }) did not finish (named in the report)" 'Yellow' }
     Say '  Report saved:' 'Green'
     Say-More $Path -Whole
 }
@@ -1716,27 +1728,27 @@ $a = 0; $b = 0; $d = 0; $c.NumberOfItemsToIndex([ref]$a, [ref]$b, [ref]$d)
 # Screen result per finding key (Add-Flag <text> <key> <detail>): Rank 1 = lagging now, 2 = slows everyday use.
 # Flags without a key are notes: counted on screen, listed in the report only
 $LagAdvice = @{
-    restart  = @{ Rank = 1; Say = 'Windows has not had a real restart'; Do = 'Restart now (Start > Power > Restart, not Shut down).' }
-    memory   = @{ Rank = 1; Say = 'Memory is full, so Windows keeps moving things to disk'; Do = 'Close unneeded apps and browser tabs, then Restart.' }
+    restart  = @{ Rank = 1; Say = 'Windows has not had a real restart'; Do = 'Restart now (Start > Power > Restart, not Shut down)' }
+    memory   = @{ Rank = 1; Say = 'Memory is full, so Windows keeps moving things to disk'; Do = 'Close unneeded apps and browser tabs, then Restart' }
     leak     = @{ Rank = 1; Say = 'A system component is hoarding memory (a leak)'; Do = 'Restart (not Shut down). If it returns, show IT the report.' }
-    cpu      = @{ Rank = 1; Say = 'A program keeps the processor busy'; Do = 'Close it, or wait if it is an update or a virus scan.' }
-    slowcpu  = @{ Rank = 1; Say = 'The processor is running slowed down (heat or power saving)'; Do = 'Plug in the charger, let it cool, keep the air vents clear.' }
-    disk     = @{ Rank = 1; Say = 'The disk is slow or busy'; Do = 'If it stays after a Restart, the disk needs replacing (with an SSD).' }
-    diskbad  = @{ Rank = 1; Say = 'The disk reports faults'; Do = 'Back up all files now, then have the disk replaced.' }
-    diskfull = @{ Rank = 1; Say = 'The disk is almost full'; Do = "Free up space (the 'cleanup' script helps)." }
-    frozen   = @{ Rank = 1; Say = 'A program is frozen'; Do = 'Close it (Task Manager > End task).' }
-    graphics = @{ Rank = 1; Say = 'The graphics driver is missing or faulty'; Do = 'Install the graphics driver from the PC maker.' }
-    update   = @{ Rank = 1; Say = 'Windows is installing updates in the background'; Do = 'Let it finish, then Restart.' }
-    lowram   = @{ Rank = 2; Say = 'This PC has little memory'; Do = 'Keep fewer apps open, or add memory.' }
+    cpu      = @{ Rank = 1; Say = 'A program keeps the processor busy'; Do = 'Close it, or wait if it is an update or a virus scan' }
+    slowcpu  = @{ Rank = 1; Say = 'The processor is running slowed down (heat or power saving)'; Do = 'Plug in the charger, let it cool, keep the air vents clear' }
+    disk     = @{ Rank = 1; Say = 'The disk is slow or busy'; Do = 'If it stays after a Restart, the disk needs replacing (with an SSD)' }
+    diskbad  = @{ Rank = 1; Say = 'The disk reports faults'; Do = 'Back up all files now, then have the disk replaced' }
+    diskfull = @{ Rank = 1; Say = 'The disk is almost full'; Do = "Free up space (the 'cleanup' script helps)" }
+    frozen   = @{ Rank = 1; Say = 'A program is frozen'; Do = 'Close it (Task Manager > End task)' }
+    graphics = @{ Rank = 1; Say = 'The graphics driver is missing or faulty'; Do = 'Install the graphics driver from the PC maker' }
+    update   = @{ Rank = 1; Say = 'Windows is installing updates in the background'; Do = 'Let it finish, then Restart' }
+    lowram   = @{ Rank = 2; Say = 'This PC has little memory'; Do = 'Keep fewer apps open, or add memory' }
     security = @{ Rank = 2; Say = 'Security software slows every program start and file open'; Do = 'On a work PC this is normal (ask IT). On a personal PC, keep one antivirus and remove the rest.' }
-    twoav    = @{ Rank = 2; Say = 'Two antivirus programs run at once'; Do = 'Keep one antivirus: uninstall the extra one, or ask IT on a work PC.' }
-    startup  = @{ Rank = 2; Say = 'Many programs start with Windows'; Do = 'Turn off the unneeded ones: Task Manager > Startup apps.' }
-    boot     = @{ Rank = 2; Say = 'Starting Windows takes long'; Do = 'Turn off unneeded startup apps: Task Manager > Startup apps.' }
+    twoav    = @{ Rank = 2; Say = 'Two antivirus programs run at once'; Do = 'Keep one antivirus: uninstall the extra one, or ask IT on a work PC' }
+    startup  = @{ Rank = 2; Say = 'Many programs start with Windows'; Do = 'Turn off the unneeded ones: Task Manager > Startup apps' }
+    boot     = @{ Rank = 2; Say = 'Starting Windows takes long'; Do = 'Turn off unneeded startup apps: Task Manager > Startup apps' }
     search   = @{ Rank = 2; Say = 'Windows search is not working properly'; Do = 'Restart. If it stays, rebuild the index: Settings > Search > Searching Windows.' }
     desktop  = @{ Rank = 2; Say = 'The desktop (Explorer, Start menu) is struggling'; Do = 'Restart. If it stays, show the report to whoever supports this PC.' }
-    network  = @{ Rank = 2; Say = 'Slow network lookups make search and file windows wait'; Do = 'Check Wi-Fi or VPN; disconnect unused network drives.' }
-    driver   = @{ Rank = 2; Say = 'A hardware driver is misbehaving'; Do = 'Install driver and BIOS updates from the PC maker.' }
-    diskhot  = @{ Rank = 2; Say = 'The disk is running hot'; Do = 'Make sure the vents are clear and the laptop is on a hard surface.' }
+    network  = @{ Rank = 2; Say = 'Slow network lookups make search and file windows wait'; Do = 'Check Wi-Fi or VPN; disconnect unused network drives' }
+    driver   = @{ Rank = 2; Say = 'A hardware driver is misbehaving'; Do = 'Install driver and BIOS updates from the PC maker' }
+    diskhot  = @{ Rank = 2; Say = 'The disk is running hot'; Do = 'Make sure the vents are clear and the laptop is on a hard surface' }
 }
 
 function Get-LagReport {
@@ -1754,8 +1766,8 @@ function Get-LagReport {
     Write-Host ''
     Write-Report $path 'LAG' "Computer: $env:COMPUTERNAME" '' '' $vars $LagSections 240 -Quiet
     Show-ReportResult $path $LagAdvice '1 thing slows this PC' '{0} things slow this PC' @(
-        'Nothing found that slows this PC right now.', 'Run it again while the PC is lagging.')
-    Say '  Holds computer and user names, IP addresses, network paths; no serials.' 'Gray'
+        'Nothing found that slows this PC right now', 'Run it again while the PC is lagging')
+    Say '  Holds computer and user names, IP addresses, network paths; no serials' 'Gray'
 }
 
 # >>> layout
@@ -1991,7 +2003,6 @@ function Switch-Shortcut([switch]$KeepCopy) {
                 if (Test-Path -LiteralPath $copy) { $script:ShortcutKept = [IO.File]::ReadAllBytes($copy) }
                 Remove-Item -LiteralPath $copy -Force -ErrorAction SilentlyContinue
             }
-            Say "  Shortcut removed." 'Green'
             return
         }
         New-Item -ItemType Directory -Path (Split-Path -Path $copy -Parent) -Force | Out-Null
@@ -2009,13 +2020,14 @@ function Switch-Shortcut([switch]$KeepCopy) {
             try { Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force -ErrorAction Stop } catch {}
         }
         Add-ProfileLine (Get-ShortcutLine)
-        $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
-        $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
-        if ($stale) { Say "  Could not download the latest version; kept the previous copy$v." 'Yellow' }
-        Say "  Shortcut added$v. In a new PowerShell window, type: $name" 'Green'
+        if ($stale) {
+            $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
+            $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
+            Say "  Could not download the latest version; kept the previous copy$v" 'Yellow'
+        }
         if ((Get-ExecutionPolicy) -in 'Restricted', 'AllSigned') {
             Say "  Windows policy blocks scripts here. Ask IT to allow RemoteSigned." 'Yellow'
-        }
+        } else { Say-Above "In a new PowerShell window, type: $name" }
     } catch {
         Say "  Could not change the shortcut: $($_.Exception.Message)" 'Red'
     }

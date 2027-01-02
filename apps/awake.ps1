@@ -13,7 +13,7 @@
 #   Closing the lid or choosing Sleep still puts the PC to sleep
 # =============================================================================
 
-$Version   = '2027.01.02.5'
+$Version   = '2027.01.03.2'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/awake.ps1'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'awake'
 $TrayFile  = Join-Path $ToolDir 'tray.ps1'
@@ -114,6 +114,9 @@ $script:MenuTyped = $Host.Name -like '*ISE*'
 $script:BackKey = if ($script:MenuTyped) { '<' } else { 'Esc' }
 # The last question was left with Esc
 $script:AskBack = $false
+# A fact that the row of a switch does not show: under the title of the next menu, once
+$script:MenuNote = ''
+function Say-Above([string]$Text) { $script:MenuNote = $Text }
 # The title of a screen. The main menu's (the one without ' > ') shows the version after it
 function Write-Banner([string]$Title) {
     $script:MenuRows.Clear(); $script:MenuHead = $null
@@ -212,7 +215,15 @@ function Read-Menu([string]$Default = '', [switch]$Footer) {
     $cur = -1
     for ($i = 0; $i -lt $rows.Count; $i++) { if ($rows[$i].Key -eq $Default) { $cur = $i } }
     # A result's rows follow its rule; a menu's rows follow a blank line
-    if (-not $Footer) { Write-Host '' }
+    if (-not $Footer) {
+        if ($script:MenuNote) {
+            # A menu has one status line: under another one the note goes on from it
+            $top = try { [Console]::CursorTop } catch { 0 }
+            if ($top -eq $script:TitleEnd) { Say "  $script:MenuNote" 'Gray' } else { Say-More $script:MenuNote }
+            $script:MenuNote = ''
+        }
+        Write-Host ''
+    }
     Show-Menu $rows $cur
     $prompt = "Choose $(Get-MenuRange $rows)"
     $typed = $script:MenuTyped
@@ -431,7 +442,7 @@ function Read-Footer([string]$Again, [switch]$Stay) {
     Read-Menu '1' -Footer
 }
 # A question answered no, or left blank: says so, and the next Read-Footer shows the menu again at once
-function Say-Cancelled([string]$Text = 'Cancelled.') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
+function Say-Cancelled([string]$Text = 'Cancelled') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
 # Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
 function Read-Confirm([string]$Prompt) { return ("$(Read-Ask "$Prompt [y/N]")".Trim() -in 'y', 'yes') }
 # <<< menukey
@@ -456,6 +467,7 @@ function Wait-WithSpinner([scriptblock]$IsDone, [string]$Label = '') {
 # "[ OK ] <label>  m:ss" or "[FAIL] <label>  m:ss"
 function Write-StepResult([bool]$Ok, [string]$Label, [TimeSpan]$Elapsed) {
     if ($script:ProgressHidden) { return }
+    if ($script:LiveOn) { Clear-LiveLine }
     if ($Ok) { Write-Host '[ OK ]' -ForegroundColor Green -NoNewline } else { Write-Host '[FAIL]' -ForegroundColor Red -NoNewline }
     Write-Host (' {0,-34} ' -f $Label) -NoNewline
     Write-Host (Format-Elapsed $Elapsed) -ForegroundColor DarkGray
@@ -579,7 +591,6 @@ function Switch-Shortcut([switch]$KeepCopy) {
                 if (Test-Path -LiteralPath $copy) { $script:ShortcutKept = [IO.File]::ReadAllBytes($copy) }
                 Remove-Item -LiteralPath $copy -Force -ErrorAction SilentlyContinue
             }
-            Say "  Shortcut removed." 'Green'
             return
         }
         New-Item -ItemType Directory -Path (Split-Path -Path $copy -Parent) -Force | Out-Null
@@ -597,13 +608,14 @@ function Switch-Shortcut([switch]$KeepCopy) {
             try { Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force -ErrorAction Stop } catch {}
         }
         Add-ProfileLine (Get-ShortcutLine)
-        $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
-        $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
-        if ($stale) { Say "  Could not download the latest version; kept the previous copy$v." 'Yellow' }
-        Say "  Shortcut added$v. In a new PowerShell window, type: $name" 'Green'
+        if ($stale) {
+            $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
+            $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
+            Say "  Could not download the latest version; kept the previous copy$v" 'Yellow'
+        }
         if ((Get-ExecutionPolicy) -in 'Restricted', 'AllSigned') {
             Say "  Windows policy blocks scripts here. Ask IT to allow RemoteSigned." 'Yellow'
-        }
+        } else { Say-Above "In a new PowerShell window, type: $name" }
     } catch {
         Say "  Could not change the shortcut: $($_.Exception.Message)" 'Red'
     }
@@ -625,7 +637,7 @@ function Import-Settings {
 function Save-Settings {
     try {
         New-Item -ItemType Directory -Path $ToolDir -Force | Out-Null
-        $Settings | ConvertTo-Json | Set-Content -LiteralPath $SettingsFile -Encoding UTF8
+        $Settings | ConvertTo-Json | Set-Content -LiteralPath $SettingsFile -Encoding UTF8 -ErrorAction Stop
     } catch { Say "  Could not save settings: $($_.Exception.Message)" 'Red' }
 }
 function Get-HoursText([int]$Hours) { if (-not $Hours) { 'never' } elseif ($Hours -eq 1) { '1 hour' } else { "$Hours hours" } }
@@ -724,7 +736,7 @@ function Start-Awake {
         Wait-WithSpinner ({ (Test-Awake) -or $p.HasExited -or (Get-Date) -gt $limit }) 'Turning on'
         if (Test-Awake) { return }
         $why = "$(Get-Content -LiteralPath $TrayError -ErrorAction SilentlyContinue | Select-Object -First 1)"
-        throw $(if ($why) { $why } else { 'Windows may block scripts on this PC.' })
+        throw $(if ($why) { $why } else { 'Windows may block scripts on this PC' })
     } catch { Say "  Could not turn on: $($_.Exception.Message)" 'Red' }
 }
 function Stop-Awake {

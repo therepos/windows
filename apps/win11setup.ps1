@@ -8,7 +8,7 @@
 #   Log: %LOCALAPPDATA%\win11setup\win11setup.log. apps/win11setup.json: an optional WinUtil preset, separate from this script
 # =============================================================================
 
-$Version   = '2027.01.02.6'
+$Version   = '2027.01.03.2'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/win11setup.ps1'
 $LogFile   = Join-Path (Join-Path $env:LOCALAPPDATA 'win11setup') 'win11setup.log'
 
@@ -162,6 +162,9 @@ $script:MenuTyped = $Host.Name -like '*ISE*'
 $script:BackKey = if ($script:MenuTyped) { '<' } else { 'Esc' }
 # The last question was left with Esc
 $script:AskBack = $false
+# A fact that the row of a switch does not show: under the title of the next menu, once
+$script:MenuNote = ''
+function Say-Above([string]$Text) { $script:MenuNote = $Text }
 # The title of a screen. The main menu's (the one without ' > ') shows the version after it
 function Write-Banner([string]$Title) {
     $script:MenuRows.Clear(); $script:MenuHead = $null
@@ -260,7 +263,15 @@ function Read-Menu([string]$Default = '', [switch]$Footer) {
     $cur = -1
     for ($i = 0; $i -lt $rows.Count; $i++) { if ($rows[$i].Key -eq $Default) { $cur = $i } }
     # A result's rows follow its rule; a menu's rows follow a blank line
-    if (-not $Footer) { Write-Host '' }
+    if (-not $Footer) {
+        if ($script:MenuNote) {
+            # A menu has one status line: under another one the note goes on from it
+            $top = try { [Console]::CursorTop } catch { 0 }
+            if ($top -eq $script:TitleEnd) { Say "  $script:MenuNote" 'Gray' } else { Say-More $script:MenuNote }
+            $script:MenuNote = ''
+        }
+        Write-Host ''
+    }
     Show-Menu $rows $cur
     $prompt = "Choose $(Get-MenuRange $rows)"
     $typed = $script:MenuTyped
@@ -479,7 +490,7 @@ function Read-Footer([string]$Again, [switch]$Stay) {
     Read-Menu '1' -Footer
 }
 # A question answered no, or left blank: says so, and the next Read-Footer shows the menu again at once
-function Say-Cancelled([string]$Text = 'Cancelled.') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
+function Say-Cancelled([string]$Text = 'Cancelled') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
 # Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
 function Read-Confirm([string]$Prompt) { return ("$(Read-Ask "$Prompt [y/N]")".Trim() -in 'y', 'yes') }
 # <<< menukey
@@ -504,6 +515,7 @@ function Wait-WithSpinner([scriptblock]$IsDone, [string]$Label = '') {
 # "[ OK ] <label>  m:ss" or "[FAIL] <label>  m:ss"
 function Write-StepResult([bool]$Ok, [string]$Label, [TimeSpan]$Elapsed) {
     if ($script:ProgressHidden) { return }
+    if ($script:LiveOn) { Clear-LiveLine }
     if ($Ok) { Write-Host '[ OK ]' -ForegroundColor Green -NoNewline } else { Write-Host '[FAIL]' -ForegroundColor Red -NoNewline }
     Write-Host (' {0,-34} ' -f $Label) -NoNewline
     Write-Host (Format-Elapsed $Elapsed) -ForegroundColor DarkGray
@@ -727,7 +739,7 @@ Write-Banner 'Win11 Setup'
 Say-List 'Remove:' @($RemoveList.Keys) -Width 8
 Say-List 'Install:' @($InstallList.Keys) -Width 8
 Say ''
-if (-not (Read-Confirm 'Remove and install these apps?')) { Say-Cancelled 'Nothing changed.'; return }
+if (-not (Read-Confirm 'Remove and install these apps?')) { Say-Cancelled 'Nothing changed'; return }
 Say ''
 Write-LogLine "Started (version $Version)"
 $failed = 0
@@ -744,6 +756,7 @@ if (Get-Command winget.exe -ErrorAction SilentlyContinue) {
         $wArgs = @('install', '--id', $app.Id, '-e', '--silent', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
         if ($app.Source -eq 'msstore') { $wArgs += @('-s', 'msstore') }
         # winget install fails on an app that is already there and up to date
+        Write-LiveLine (Get-StepText "Checking $name")
         & winget.exe list --id $app.Id -e --accept-source-agreements --disable-interactivity *> $null
         if ($LASTEXITCODE -eq 0) {
             Write-StepResult $true "$name already installed" ([TimeSpan]::Zero)
@@ -762,5 +775,5 @@ if ($failed) {
     Say "  Completed: $($RemoveList.Count + $InstallList.Count - $failed) done, $failed failed" 'Yellow'
     Say-More "Log: $LogFile" -Whole
 } else { Say '  Completed: apps removed and installed' 'Green' }
-Say '  Restart Windows to finish.' 'Gray'
+Say '  Restart Windows to finish' 'Gray'
 Say ''

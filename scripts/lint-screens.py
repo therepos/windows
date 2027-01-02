@@ -20,7 +20,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 V, NAMES = "\0", "\1"            # in a text: a value, and a list joined with commas
 TAGGED = {"green", "yellow", "red", "gray"}
 PLAIN = {"white", "cyan", "darkgray", "magenta", "darkcyan", "blue", "black"}
-KINDS = {"say": "say", "say-more": "more", "say-list": "list", "say-cancelled": "cancelled", "write-liveline": "live",
+KINDS = {"say": "say", "say-more": "more", "say-above": "more", "say-list": "list", "say-cancelled": "cancelled", "write-liveline": "live",
          "write-banner": "title", "read-ask": "ask", "read-confirm": "ask", "read-key": "ask",
          **dict.fromkeys(("write-host", "write-output", "echo", "write-error", "write-warning", "write-information", "out-host",
                           *(at + do for at in ("[console]::", "[console]::out.", "[console]::error.", "$host.ui.") for do in ("write", "writeline"))), "host")}
@@ -35,6 +35,7 @@ BESIDE = "text beside messages starts under their text: Say-More 'text' (say blo
 LIVE = "own live line or bar: use Write-LiveLine and Clear-LiveLine (say block)"
 LIST = "a list starts beside its heading, one item to a line: Say-List 'Skills:' $names 'Green'"
 CANCEL = "leave out how to cancel: the rows under the question say it"
+SWITCHED = "no message after a switch or a setting: it vanishes unread, and the row shows the new state (Say-Above for a fact it does not show)"
 
 # One text that reaches the screen. raw: with its values marked; text: V for a value, or the text it always is
 Shown = namedtuple("Shown", "call kind raw text colour")
@@ -118,8 +119,22 @@ class Unit:
             says("the version shows in the title of the main menu (Write-Banner), not on a line of its own")
         if not plain or kind == "live":
             return
+        if c["func"].startswith("switch-") and kind == "say" and s.colour in ("green", "gray"):
+            says(SWITCHED)
         if re.search(r"\.\.\.?$", plain) and re.search(r"\w", words(s.raw)) and not re.search(r"\.Substring\([^<]*>>\.+$", s.raw) and kind != "ask":
             says("a wait shows the live line: Write-LiveLine 'Searching', then Clear-LiveLine; no dots at the end")
+        # The same colour and words for the same thing, in every script
+        if kind == "say":
+            colours = {fill(t).lower() for t in c["args"][1][0]} if len(c["args"]) > 1 else {"gray"}
+            if plain.startswith("Completed:") and ("red" in colours or re.search("failed|could not", plain) and colours == {"green"}):
+                says("a job with failures ends Yellow: Red is for what did not work at all")
+            if re.search(r"\bnothing to (?!worry\b)\w+", plain, re.I) and colours & {"green", "yellow", "red"}:
+                says("'Nothing to copy' is a neutral fact: Gray")
+            saves = any(x["func"] == c["func"] and "$settingsfile" in x["src"].lower() for x in self.named("set-content", "out-file", "[io.file]::writealltext"))
+            if (saves and "red" in colours or re.search(r"\bsettings?\b", plain, re.I)) and re.search(r"\bnot (?:be )?saved?\b|\bcannot save", plain, re.I) and not plain.startswith("Could not save settings:"):
+                says("a failed save of settings says: Could not save settings: <reason>")
+        if kind == "say" and s.colour in ("gray", "") and WAIT.search(re.sub(r"\.$", "", plain)):
+            says("a wait shows the live line only, no message too: Write-LiveLine 'Reading A'")
         if re.match(r"\[(?: OK |INFO|WARN|FAIL|ASK\?|[A-Z]{2,7}|[!*+xi-])\]", plain):
             return None if drawn else says("tag written by hand: Say adds it from the colour (Green, Gray, Yellow, Red)")
         # The text does not repeat the tag
@@ -142,7 +157,6 @@ class Unit:
         elif kind == "host" and not drawn and (words(s.raw).strip() or c["name"] not in ("write-output", "echo")) \
                 and not ("nonewline" in c["named"] and lead == 1):
             says(BESIDE)
-        # Progress and results
         if kind != "ask" and (self.counter(s) or re.match(r"\[\d+/\d+\]|\(?Step \d+ ?(?:/|of) ?\d+", plain)):
             says("a job counter printed as lines: the one live line shows it (Write-LiveLine '3 of 40  Copying')")
         elif kind == "say" and re.search(rf"[{V}\d] of [{V}\d]+(?:\.?$|(?: \S+){{0,2}} (?:(?!used\b)\w+ed|done|sent|ok)\b)", plain) and "Page " not in plain:
@@ -159,6 +173,17 @@ class Unit:
             says("Read-Menu draws the prompt under a menu and reads the key")
         if re.search(r"\b(?:blank|empty|nothing)\b[^).]*(?:\b(?:menu|(?:go|goes) back|cancels?)|= ?(?:back|exit))\b|\b(?:blank|empty) to return\b", plain, re.I):
             says(CANCEL)
+
+    def full_stop(self, c, text):
+        """One sentence ends without a full stop, two or more keep them, also the last."""
+        text = text.strip()
+        while (bare := re.sub(r"\s*\[[^\]]*\]$|(?<=\?)\s*\([^)]*\)$", "", text)) != text:      # [y/N], [8080] and (blank = ...) after a question
+            text = bare
+        parts = re.split(rf"(?<=[.!?])(?<!e\.g\.)(?<!^\d\.)['\")]*\s+(?=[A-Z\d'\"({V}])", text)
+        if len(parts) == 1 and re.search(r"[^.]\.['\")]*$", text):
+            self.bad(c, "a message of one sentence ends without a full stop")
+        elif len(parts) > 1 and re.search(r"[\w)'\"%]$", text) and not re.search(r"[.!?]['\")]*$", text):
+            self.bad(c, "a message of two or more sentences keeps its full stops, also at its end")
 
     def counter(self, s):
         """Does '$n of $all' count the loop it is printed in?"""
@@ -205,6 +230,10 @@ class Unit:
                     or name in ("cmd", "cmd.exe") and re.search(r"/c\W+(?:pause|choice)\b", src, re.I) \
                     or console and (method in ("readline", "promptforchoice") or method in ("readkey", "read") and not c["unused"]):       # unused: it only ends a wait
                 self.bad(c, "ask with Read-Ask, Read-Confirm or Read-Key (menukey block): they show Esc Back")
+            if name == "add-agentflag":
+                texts, short = (c["args"] or [[[]]])[0][0], c["named"].get("short", [[]])[0]
+                if max((len(words(t)) for t in short or texts), default=0) > 72:
+                    self.bad(c, "a warning over 72 characters has a short text for the screen: Add-AgentFlag '<report>' -Short '<screen>'")
             if name == "write-progress" or KINDS.get(name) == "host" and "0x2588" in src:
                 self.bad(c, LIVE)
             if name == "out-host":
@@ -215,6 +244,8 @@ class Unit:
             if (name in ("set-content", "add-content", "out-file", ">") or method.startswith(("writeall", "appendall")) and len(c["args"]) < 3) \
                     and re.search(r"\$profile\b", src + str(c["args"]) + str(c["named"]), re.I):
                 self.bad(c, "never write a profile like this (5.1 changes its encoding): Add-ProfileLine and Remove-ProfileLine (shortcut block)")
+            if name in ("set-content", "out-file") and "$settingsfile" in src.lower() and not re.search(r"-ErrorAction Stop\b", src, re.I):
+                self.bad(c, "a failed save must be seen: Set-Content (or Out-File) ... -ErrorAction Stop, so catch says 'Could not save settings'")
             if name == "split-path" and "literalpath" in c["named"] and len(c["named"]) > 1:
                 self.bad(c, "Split-Path -LiteralPath cannot take -Parent/-Leaf in 5.1: use [IO.Path]::GetDirectoryName / GetFileName")
             if name == "$?":
@@ -299,6 +330,15 @@ class Unit:
         for f in footers if settings else ():
             if "stay" not in f["named"]:
                 self.bad(f, "a setting stops on its own screen: end it with Read-Footer -Stay, the menu row shows the result")
+        # What their keys run says nothing but what went wrong
+        rows_shown = {key for _, key, _ in rows} if settings else set(switches)
+        mine = [x for x in self.calls if x["func"] == c["func"] and keys(x) & rows_shown]
+        ran = {x["name"] for x in mine}
+        for _ in range(3):
+            ran |= {x["name"] for x in self.calls if x["func"] in ran and x["name"] in self.funcs}
+        for s in self.shown:
+            if s.kind == "say" and s.colour == "green" and (s.call in mine or s.call["func"] in ran):
+                self.bad(s.call, SWITCHED)
 
     def titles(self, titles, main, menus):
         small = {"and", "or", "of", "to", "the", "for", "in", "a", "on", "by", "with"}
@@ -332,12 +372,23 @@ class Unit:
             used = [c for c in self.calls if re.fullmatch(names, c["name"])]
             if used and not self.block and f"# >>> {block}\n" not in self.source:
                 self.bad(used[0], f"uses the {block} block's functions without its markers")
+        for c in self.named("start-elevated") if not self.block else ():
+            # At the top of the script, a helper exists only once its block has run; in a function, once the function is called
+            below = [b for b in ("say", "menukey") if self.source.find(f"\n# >>> {b}\n") < 0 or self.source.count("\n", 0, self.source.find(f"\n# <<< {b}\n")) + 2 > c["line"]]
+            if not c["func"] and below:
+                self.bad(c, f"Start-Elevated needs the {' and '.join(below)} block above it: its messages do not exist yet")
         if self.block not in DRAWS:
             for s in self.shown:
                 if s.kind != "title":
                     self.message(s)
+                    self.full_stop(s.call, s.text)
                 if s.kind == "ask":
                     self.question(s)
+            # Texts that a message shows later: the reason of a failure, the tables of advice, the result of a report
+            for c in self.named("throw", "said", "show-reportresult", "write-healthreport"):
+                for arg in [*c["args"], *c["named"].values()]:
+                    for raw in arg[0]:
+                        self.full_stop(c, fill(raw))
             self.headings()
             self.commands()
         if not self.block:
@@ -360,12 +411,18 @@ class Unit:
         for n, line in enumerate(self.code.split("\n"), 1):
             if YOU.search(line) and "# not own text" not in lines[n - 1]:
                 self.bad(n, NO_YOU)
+            named = re.search(r'"([^"]*?) \$(?:Stamp\b|\(Get-Date -Format .yyyyMMdd-HHmm.\))', line)
+            if named and not all(re.match("[A-Z][a-z]+ [A-Z]", name) for name in re.findall(r"\{ '([^']+)' \}", named[1]) or [named[1]]):
+                self.bad(n, "an output file is named '<Kind> <Subject> yyyyMMdd-HHmm', each word with a capital: 'List Files'")
             if PRESS.search(line):
                 self.bad(n, "never write 'press Enter' or 'press any key' (Enter picks the default)")
 
 
 YOU = re.compile(r"\b(you|your|yours|yourself|yourselves)\b", re.I)
 PRESS = re.compile(r"\b(?:press|hit|push) (?:the )?\W?(?:any key|a key|enter|return|space)\b|(?-i:\bthen Enter\b)|\bthen enter\b(?! \w)", re.I)
+# 'Reading A', not a sentence about a thing ('Building 3 has no printer')
+WAIT = re.compile(r"^(?!(?:Noth|Miss|Everyth|Anyth|Exist|Remain)ing)(?!(?:(?!\b(?:if|whether|that|what|which)\b)[^.])*\b(?:is|are|was|has|have|needs?|takes?|can|works?)\b)"
+                  r"[A-Z][a-z]+ing\b(?! {2})[^:]*$|\bwaiting (?:up to|for|[\d\0])")
 NO_YOU = "text on screen has no 'you' or 'your': name the thing ('Zip password needed once')"
 
 

@@ -7,7 +7,7 @@
 # =============================================================================
 
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/cpreset.ps1'
-$Version   = '2027.01.02.5'
+$Version   = '2027.01.03.2'
 
 # >>> say
 function Say($msg, $color = 'Gray', [int]$In = 0) {
@@ -99,6 +99,9 @@ $script:MenuTyped = $Host.Name -like '*ISE*'
 $script:BackKey = if ($script:MenuTyped) { '<' } else { 'Esc' }
 # The last question was left with Esc
 $script:AskBack = $false
+# A fact that the row of a switch does not show: under the title of the next menu, once
+$script:MenuNote = ''
+function Say-Above([string]$Text) { $script:MenuNote = $Text }
 # The title of a screen. The main menu's (the one without ' > ') shows the version after it
 function Write-Banner([string]$Title) {
     $script:MenuRows.Clear(); $script:MenuHead = $null
@@ -197,7 +200,15 @@ function Read-Menu([string]$Default = '', [switch]$Footer) {
     $cur = -1
     for ($i = 0; $i -lt $rows.Count; $i++) { if ($rows[$i].Key -eq $Default) { $cur = $i } }
     # A result's rows follow its rule; a menu's rows follow a blank line
-    if (-not $Footer) { Write-Host '' }
+    if (-not $Footer) {
+        if ($script:MenuNote) {
+            # A menu has one status line: under another one the note goes on from it
+            $top = try { [Console]::CursorTop } catch { 0 }
+            if ($top -eq $script:TitleEnd) { Say "  $script:MenuNote" 'Gray' } else { Say-More $script:MenuNote }
+            $script:MenuNote = ''
+        }
+        Write-Host ''
+    }
     Show-Menu $rows $cur
     $prompt = "Choose $(Get-MenuRange $rows)"
     $typed = $script:MenuTyped
@@ -416,7 +427,7 @@ function Read-Footer([string]$Again, [switch]$Stay) {
     Read-Menu '1' -Footer
 }
 # A question answered no, or left blank: says so, and the next Read-Footer shows the menu again at once
-function Say-Cancelled([string]$Text = 'Cancelled.') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
+function Say-Cancelled([string]$Text = 'Cancelled') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
 # Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
 function Read-Confirm([string]$Prompt) { return ("$(Read-Ask "$Prompt [y/N]")".Trim() -in 'y', 'yes') }
 # <<< menukey
@@ -577,6 +588,7 @@ function Move-OldName {
         $oldDir = Join-Path $env:LOCALAPPDATA 'copilotreset'
         if ((Test-Path -LiteralPath $PROFILE) -and @(@(Get-Content -LiteralPath $PROFILE) -match '^function copilotreset ').Count) {
             $copy = Join-Path (Join-Path $env:LOCALAPPDATA 'cpreset') 'cpreset.ps1'
+            Write-LiveLine 'Moving the shortcut to its new name'
             New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($copy)) -Force | Out-Null
             if ($PSCommandPath -and $PSCommandPath -ine $copy -and (Test-Path -LiteralPath $PSCommandPath)) {
                 try { Copy-Item -LiteralPath $PSCommandPath -Destination $copy -Force -ErrorAction Stop } catch {}
@@ -602,7 +614,7 @@ function Move-OldName {
             while ($lines.Count -and $lines[-1] -eq '') { $lines = @($lines | Select-Object -SkipLast 1) }
             $lines += 'function cpreset { & "$env:LOCALAPPDATA\cpreset\cpreset.ps1" }'
             [IO.File]::WriteAllText($PROFILE, (($lines -join $nl) + $nl), $enc)
-            Say '  Shortcut renamed: type cpreset from now on.' 'Gray'
+            Say '  Shortcut renamed: type cpreset from now on' 'Gray'
         }
         if (Test-Path -LiteralPath $oldDir) { Remove-Item -LiteralPath $oldDir -Recurse -Force -ErrorAction SilentlyContinue }
     } catch {}
@@ -621,20 +633,25 @@ $running = @(Get-Process -Name copilotapp -ErrorAction SilentlyContinue)
 foreach ($p in $running) { if ($p.Path) { $exe = $p.Path; break } }
 
 if (-not (Test-Path -LiteralPath $data)) {
-    Say '  Nothing to clear: no Copilot data found.' 'Gray'
+    Say '  Nothing to clear: no Copilot data found' 'Gray'
     Say-More $data -Whole
     return
 }
 
-if (-not (Read-Confirm 'Reset Copilot? It needs a new sign-in afterwards')) { Say-Cancelled 'Nothing changed.'; return }
+if (-not (Read-Confirm 'Reset Copilot? It needs a new sign-in afterwards.')) { Say-Cancelled 'Nothing changed'; return }
 Say ''
 
 if ($running.Count) {
-    Say '  Closing Copilot' 'Gray'
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    Write-LiveLine 'Closing Copilot' $sw.Elapsed
     $running | Stop-Process -Force -ErrorAction SilentlyContinue
-    for ($i = 0; $i -lt 20 -and (Get-Process -Name copilotapp -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 }
+    while ($sw.Elapsed.TotalSeconds -lt 10 -and (Get-Process -Name copilotapp -ErrorAction SilentlyContinue)) {
+        Write-LiveLine 'Closing Copilot' $sw.Elapsed
+        Start-Sleep -Milliseconds 250
+    }
 }
 
+Write-LiveLine 'Clearing the local data'
 try {
     if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction Stop }
     # Files can stay locked for a moment after the app closes
@@ -643,10 +660,10 @@ try {
         try { Rename-Item -LiteralPath $data -NewName 'Copilot.old' -ErrorAction Stop; $done = $true }
         catch { if ($i -eq 9) { throw }; Start-Sleep -Milliseconds 500 }
     }
-    Say '  Local Copilot data cleared (old copy in Copilot.old).' 'Green'
+    Say '  Local Copilot data cleared (old copy in Copilot.old)' 'Green'
 } catch {
     Say "  Copilot data not cleared: $($_.Exception.Message)" 'Red'
-    Say '  Close Copilot (also in the system tray) and run this again.' 'Yellow'
+    Say '  Close Copilot (also in the system tray) and run this again' 'Yellow'
     return
 }
 
@@ -654,5 +671,5 @@ if (Test-Path -LiteralPath $exe) {
     Start-Process -FilePath $exe
     Say '  Copilot reopened. Sign in again if asked.' 'Gray'
 } else {
-    Say '  Open Copilot and sign in again.' 'Gray'
+    Say '  Open Copilot and sign in again' 'Gray'
 }

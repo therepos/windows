@@ -14,7 +14,7 @@
 #   The list of agents alone: sysinfo, option 4
 # =============================================================================
 
-$Version      = '2027.01.02.6'
+$Version      = '2027.01.03.3'
 $ScriptUrl    = 'https://github.com/therepos/windows/raw/main/apps/agentinfo.ps1'
 $ToolDir      = Join-Path $env:LOCALAPPDATA 'agentinfo'
 # In ProgramData, so an admin window of another account reads it too
@@ -112,6 +112,9 @@ $script:MenuTyped = $Host.Name -like '*ISE*'
 $script:BackKey = if ($script:MenuTyped) { '<' } else { 'Esc' }
 # The last question was left with Esc
 $script:AskBack = $false
+# A fact that the row of a switch does not show: under the title of the next menu, once
+$script:MenuNote = ''
+function Say-Above([string]$Text) { $script:MenuNote = $Text }
 # The title of a screen. The main menu's (the one without ' > ') shows the version after it
 function Write-Banner([string]$Title) {
     $script:MenuRows.Clear(); $script:MenuHead = $null
@@ -210,7 +213,15 @@ function Read-Menu([string]$Default = '', [switch]$Footer) {
     $cur = -1
     for ($i = 0; $i -lt $rows.Count; $i++) { if ($rows[$i].Key -eq $Default) { $cur = $i } }
     # A result's rows follow its rule; a menu's rows follow a blank line
-    if (-not $Footer) { Write-Host '' }
+    if (-not $Footer) {
+        if ($script:MenuNote) {
+            # A menu has one status line: under another one the note goes on from it
+            $top = try { [Console]::CursorTop } catch { 0 }
+            if ($top -eq $script:TitleEnd) { Say "  $script:MenuNote" 'Gray' } else { Say-More $script:MenuNote }
+            $script:MenuNote = ''
+        }
+        Write-Host ''
+    }
     Show-Menu $rows $cur
     $prompt = "Choose $(Get-MenuRange $rows)"
     $typed = $script:MenuTyped
@@ -429,7 +440,7 @@ function Read-Footer([string]$Again, [switch]$Stay) {
     Read-Menu '1' -Footer
 }
 # A question answered no, or left blank: says so, and the next Read-Footer shows the menu again at once
-function Say-Cancelled([string]$Text = 'Cancelled.') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
+function Say-Cancelled([string]$Text = 'Cancelled') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
 # Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
 function Read-Confirm([string]$Prompt) { return ("$(Read-Ask "$Prompt [y/N]")".Trim() -in 'y', 'yes') }
 # <<< menukey
@@ -712,7 +723,6 @@ function Switch-Shortcut([switch]$KeepCopy) {
                 if (Test-Path -LiteralPath $copy) { $script:ShortcutKept = [IO.File]::ReadAllBytes($copy) }
                 Remove-Item -LiteralPath $copy -Force -ErrorAction SilentlyContinue
             }
-            Say "  Shortcut removed." 'Green'
             return
         }
         New-Item -ItemType Directory -Path (Split-Path -Path $copy -Parent) -Force | Out-Null
@@ -730,13 +740,14 @@ function Switch-Shortcut([switch]$KeepCopy) {
             try { Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force -ErrorAction Stop } catch {}
         }
         Add-ProfileLine (Get-ShortcutLine)
-        $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
-        $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
-        if ($stale) { Say "  Could not download the latest version; kept the previous copy$v." 'Yellow' }
-        Say "  Shortcut added$v. In a new PowerShell window, type: $name" 'Green'
+        if ($stale) {
+            $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
+            $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
+            Say "  Could not download the latest version; kept the previous copy$v" 'Yellow'
+        }
         if ((Get-ExecutionPolicy) -in 'Restricted', 'AllSigned') {
             Say "  Windows policy blocks scripts here. Ask IT to allow RemoteSigned." 'Yellow'
-        }
+        } else { Say-Above "In a new PowerShell window, type: $name" }
     } catch {
         Say "  Could not change the shortcut: $($_.Exception.Message)" 'Red'
     }
@@ -782,6 +793,7 @@ function Wait-WithSpinner([scriptblock]$IsDone, [string]$Label = '') {
 # "[ OK ] <label>  m:ss" or "[FAIL] <label>  m:ss"
 function Write-StepResult([bool]$Ok, [string]$Label, [TimeSpan]$Elapsed) {
     if ($script:ProgressHidden) { return }
+    if ($script:LiveOn) { Clear-LiveLine }
     if ($Ok) { Write-Host '[ OK ]' -ForegroundColor Green -NoNewline } else { Write-Host '[FAIL]' -ForegroundColor Red -NoNewline }
     Write-Host (' {0,-34} ' -f $Label) -NoNewline
     Write-Host (Format-Elapsed $Elapsed) -ForegroundColor DarkGray
@@ -1137,17 +1149,18 @@ function Reset-AgentReport { $script:AgentOut.Clear(); $script:AgentFlags.Clear(
 function Add-AgentLine([string]$Text = '') { $script:AgentOut.Add($Text) }
 function Add-AgentSection([string]$Title) { Add-AgentLine ''; Add-AgentLine "========== $Title ==========" }
 function Add-AgentSub([string]$Title) { Add-AgentLine ''; Add-AgentLine "---- $Title ----" }
-# -Items: names after the text, on one line in the report and one to a line on screen (Show-AgentFlags)
-function Add-AgentFlag([string]$Text, [string[]]$Items) {
+# -Items: names after the text, one to a line on screen. -Short, -More: what the screen says of a text over 72 characters, and the lines under it
+function Add-AgentFlag([string]$Text, [string[]]$Items, [string]$Short, [string[]]$More) {
     $flag = if ($Items) { "$Text $($Items -join ', ')." } else { $Text }
     if ($script:AgentFlags.Contains($flag)) { return }
     $script:AgentFlags.Add($flag)
-    if ($Items) { $script:AgentFlagLists[$flag] = @{ Head = $Text; Items = $Items } }
+    if ($Items -or $Short) { $script:AgentFlagLists[$flag] = @{ Head = $Text; Items = $Items; Short = $Short; More = $More } }
 }
 function Show-AgentFlags {
     foreach ($flag in $script:AgentFlags) {
         $list = $script:AgentFlagLists[$flag]
-        if (-not $list) { Say "  $flag" 'Yellow' }
+        if ($list.Short -and $flag.Length -gt 72) { Say "  $($list.Short)" 'Yellow'; foreach ($m in $list.More) { Say-More $m } }
+        elseif (-not $list.Items) { Say "  $($flag.TrimEnd('.'))" 'Yellow' }
         elseif ($list.Head.Length -le 30) { Say-List $list.Head $list.Items 'Yellow' }
         else {
             # A heading too long to share a line with: its list stands 2 in under it
@@ -1159,6 +1172,7 @@ function Show-AgentFlags {
 # Runs one report section; a failure is noted in the report and does not stop the rest
 function Invoke-AgentSection([string]$Name, [scriptblock]$Body) {
     $ok = $true
+    Write-LiveLine $Name
     try { & $Body } catch { $ok = $false; Add-AgentLine "(section failed: $(Get-ErrorText $_))" }
     Say "  $Name" $(if ($ok) { 'Green' } else { 'Yellow' })
 }
@@ -1261,7 +1275,7 @@ function Save-Settings($set) {
         $set | ConvertTo-Json | Set-Content -LiteralPath $SettingsFile -Encoding ASCII -ErrorAction Stop
         return $true
     } catch {
-        Say "  Could not save the settings: $(Get-ErrorText $_)" 'Red'
+        Say "  Could not save settings: $(Get-ErrorText $_)" 'Red'
         return $false
     }
 }
@@ -1289,11 +1303,11 @@ function Show-Settings {
         Clear-Host
         if ($k -eq '1') {
             Write-Banner 'Agent Info > Settings > Peer'
-            Say "  A device on this network that the test sends its traffic to." 'Gray'; Say-More "A PC with filesend Receive open works (port $DefaultPeerPort)."
+            Say "  A device on this network that the test sends its traffic to" 'Gray'; Say-More "A PC with filesend Receive open works (port $DefaultPeerPort)"
             Say ''
             while ($true) {
                 $a = "$(Read-Ask "Peer name or address[:port] (blank = keep $peer, - = none)")".Trim()
-                if (-not $a) { Say-Cancelled 'Peer unchanged.'; break }
+                if (-not $a) { Say-Cancelled 'Peer unchanged'; break }
                 $port = $DefaultPeerPort
                 $ok = $a -match '^([A-Za-z0-9][A-Za-z0-9.\-]*)(:(\d{1,5}))?$'
                 if ($ok -and $Matches[3]) { $port = [int]$Matches[3] }
@@ -1457,7 +1471,7 @@ function Send-Loopback([string]$File) {
         $accept = $listener.AcceptTcpClientAsync()
         $client = New-Object Net.Sockets.TcpClient
         $client.Connect($ip, $port)
-        if (-not $accept.Wait(5000)) { throw 'The loopback connection was not accepted.' }
+        if (-not $accept.Wait(5000)) { throw 'The loopback connection was not accepted' }
         $server = $accept.Result
         # Read on a pool thread so a full socket buffer cannot stall the write below
         $drain = $server.GetStream().CopyToAsync($sink)
@@ -1467,8 +1481,8 @@ function Send-Loopback([string]$File) {
         $stream.Write($bytes, 0, $bytes.Length)
         $stream.Flush()
         $client.Close(); $client = $null
-        if (-not $drain.Wait(15000)) { throw 'The loopback transfer did not finish.' }
-        if ($sink.Length -ne $bytes.Length) { throw ("Only {0:N0} of {1:N0} bytes arrived." -f $sink.Length, $bytes.Length) }
+        if (-not $drain.Wait(15000)) { throw 'The loopback transfer did not finish' }
+        if ($sink.Length -ne $bytes.Length) { throw ("Only {0:N0} of {1:N0} bytes arrived" -f $sink.Length, $bytes.Length) }
         return ('{0:N0} bytes over 127.0.0.1' -f $sink.Length)
     } finally {
         if ($client) { $client.Close() }
@@ -1484,7 +1498,7 @@ function Send-Peer([string]$File, [string]$Peer) {
     $client = New-Object Net.Sockets.TcpClient
     try {
         $connect = $client.ConnectAsync($hostName, $port)
-        if (-not $connect.Wait(5000)) { throw "No answer from $Peer." }
+        if (-not $connect.Wait(5000)) { throw "No answer from $Peer" }
         $bytes = [IO.File]::ReadAllBytes($File)
         $stream = $client.GetStream()
         $stream.WriteTimeout = 15000
@@ -1547,7 +1561,7 @@ function Show-TestPlan($set) {
     if (-not $set.Peer)   { Say-More '  peer: not set, so no transfer leaves this PC on the local network (Settings)' }
     if (-not $set.Upload) { Say-More '  internet upload: off (Settings)' }
     if ($set.Content -eq 'markers' -and ($set.Upload -or $set.Peer)) {
-        Say '  The DLP markers can raise a real alert in the name of this account.' 'Yellow'
+        Say '  The DLP markers can raise a real alert in the name of this account' 'Yellow'
     }
     $mins = [Math]::Max(1, [int][Math]::Ceiling($secs / 60))
     Say ("  Takes about {0} minute{1}. Leave the PC idle meanwhile. Needs admin." -f $mins, $(if ($mins -ne 1) { 's' })) 'Gray'
@@ -1578,6 +1592,7 @@ function Invoke-FullTest($set) {
     $testDir = Join-Path ([IO.Path]::GetTempPath()) ('agentinfo-' + [IO.Path]::GetRandomFileName())
     $complete = $false
     $inv = $null
+    Write-LiveLine 'Reading processes, services and drivers'
     try { $inv = Get-Inventory } catch {
         Say "  Could not read the process list: $(Get-ErrorText $_)" 'Red'
         return
@@ -1595,7 +1610,7 @@ function Invoke-FullTest($set) {
         Add-AgentLine ("Upload:     {0}" -f $(if ($set.Upload) { 'on' } else { 'off' }))
 
         $base = Invoke-Phase 'Baseline (idle)' $BaselineWindows { }
-        if (-not $base.Good.Count) { throw 'The process counters could not be read.' }
+        if (-not $base.Good.Count) { throw 'The process counters could not be read' }
         $results = [ordered]@{}
         foreach ($t in $plan) {
             $action = switch ($t.Key) {
@@ -1611,7 +1626,7 @@ function Invoke-FullTest($set) {
                 $r++
                 Add-AgentLine ("Run {0}: {1}" -f $r, $(if ($w.Error) { "FAILED - $($w.Error)" } else { $w.Note }))
             }
-            if (-not $ph.Good.Count) { Add-AgentFlag ("{0} transfer failed, so it was not measured: {1}" -f $t.Name, ($ph.Errors -join '; ')) }
+            if (-not $ph.Good.Count) { Add-AgentFlag ("{0} transfer failed, so it was not measured: {1}" -f $t.Name, ($ph.Errors -join '; ')) -Short "$($t.Name) transfer failed, so it was not measured" -More $ph.Errors }
         }
 
         # Rows: every known agent that runs, then any other process that reacted
@@ -1668,7 +1683,7 @@ function Invoke-FullTest($set) {
                 $x = $results[$k].React[$f.Agent.Label]
                 if ($x -and $x.Verdict -eq 'reacted') { $where += $results[$k].Test.Name.ToLower() }
             }
-            if ($where.Count) { Add-AgentFlag ("{0} reacted to the {1} transfer." -f $f.Agent.Label, ($where -join ' and ')) }
+            if ($where.Count) { Add-AgentFlag ("{0} reacted to the {1} transfer." -f $f.Agent.Label, ($where -join ' and ')) -Short "$($f.Agent.Label) reacted: $($where -join ', ')" }
         }
         if ($results.Contains('inet')) {
             Add-AgentSection 'HTTPS INSPECTION'
@@ -1676,7 +1691,7 @@ function Invoke-FullTest($set) {
                 Add-AgentLine "Certificate of $($script:TlsSite) was issued by: $($script:TlsIssuer)"
                 if ($script:TlsIssuer -match $TlsInspectors) {
                     Add-AgentLine 'That is a security product, not a public certificate authority: HTTPS content is decrypted and inspected.'
-                    Add-AgentFlag "HTTPS to $($script:TlsSite) is decrypted and inspected (certificate issued by $($script:TlsIssuer))."
+                    Add-AgentFlag "HTTPS to $($script:TlsSite) is decrypted and inspected (certificate issued by $($script:TlsIssuer))." -Short "HTTPS to $($script:TlsSite) is decrypted and inspected" -More "Certificate issued by: $($script:TlsIssuer)"
                 } else {
                     Add-AgentLine 'A public certificate authority here means this site was not decrypted on the way. A company name here means it was.'
                 }
@@ -1684,7 +1699,7 @@ function Invoke-FullTest($set) {
                 Add-AgentLine 'The certificate could not be read.'
             }
         }
-        if (-not $set.Peer) { Add-AgentFlag 'No peer set: nothing was measured for a transfer that leaves this PC on the local network.' }
+        if (-not $set.Peer) { Add-AgentFlag 'No peer set: nothing was measured for a transfer that leaves this PC on the local network.' -Short 'No peer set: no transfer on the local network was measured' }
         Add-ContentFlags $found
 
         Add-AgentSection 'AGENTS THAT REACTED'
@@ -1719,11 +1734,11 @@ function Invoke-FullTest($set) {
             }
             Write-Host ''
         }
-        if (-not ($agentLabels.Count + $others.Count)) { Say '  No known agent has a running process and no other process reacted.' 'Green' }
+        if (-not ($agentLabels.Count + $others.Count)) { Say '  No known agent has a running process and no other process reacted' 'Green' }
         if ($noProc.Count) { Say-List 'Not measurable (no process):' $noProc }
         Say ''
         Show-AgentFlags
-        Say '  Reacted = extra work during the transfer, not proof of what was read.' 'Gray'
+        Say '  Reacted = extra work during the transfer, not proof of what was read' 'Gray'
     } catch {
         Say "  The test stopped: $(Get-ErrorText $_)" 'Red'
         Add-AgentFlag "The test stopped early: $(Get-ErrorText $_)"
@@ -1739,7 +1754,7 @@ function Invoke-FullTest($set) {
             Say '  Report saved:' 'Green'
             Say-More $saved -Whole
         } else {
-            Say '  Could not save the report file.' 'Red'
+            Say '  Could not save the report file' 'Red'
         }
     }
 }
@@ -1760,7 +1775,7 @@ function Start-FullTest([switch]$Confirmed) {
     Start-Elevated $ScriptUrl
     # Still here: the admin prompt was refused
     Remove-Item -LiteralPath $MarkerFile -Force -ErrorAction SilentlyContinue
-    Say-Cancelled 'Test not started.'
+    Say-Cancelled 'Test not started'
 }
 
 # =============================================================================

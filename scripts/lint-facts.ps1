@@ -4,7 +4,7 @@
 # One unit per script without its shared blocks, and one per block of sync-codes.sh. Each has:
 #   errors   syntax errors of the whole script
 #   code     the source without its comments
-#   calls    commands, [type]::Method() and exit: name, line, at, src, func, where, args, next, unused
+#   calls    commands, [type]::Method(), throw, exit, and 'said', a text kept in @{ Say; Do; Text; Reason }: name, line, at, src, func, where, args, next, unused
 #   where    what it stands in, outermost first: ['if', id, condition], ['case', id, key], ['loop', id, kind]
 #   args     [parameter name or null, every text it can show, source]
 #   funcs    functions: params, switches. counts: what ++ or += 1 raises, and where. tables: $x = @{ 'key' = 'text' }
@@ -32,7 +32,6 @@ function Texts($ast) {
             $one = $ast.PipelineElements[0]
             if ($ast.PipelineElements.Count -gt 1) { break }
             if ($one -is [CommandExpressionAst]) { return Texts $one }
-            # A function that is one expression
             $f = $Funcs["$($one.GetCommandName())"]
             if ($f -and -not $Busy.Contains($f)) { [void]$Busy.Add($f); try { return Body $f.Body.EndBlock $ast } finally { [void]$Busy.Remove($f) } }
         }
@@ -124,7 +123,7 @@ function Next-Loop($ast) {
 }
 
 # The commands and methods that lint-screens.py asks about, next to the functions of the script
-$Watch = '^(Say|Say-.*|Log|Write-.*|Read-.*|Switch-Shortcut|echo|Out-Host|Out-File|Set-Content|Add-Content|Get-Credential|pause|choice(\.exe)?|Split-Path|Stop-Process|Invoke-Step|Wait-WithSpinner|cmd(\.exe)?)$'
+$Watch = '^(Say|Say-.*|Log|Add-AgentFlag|Start-Elevated|Show-ReportResult|Write-.*|Read-.*|Switch-Shortcut|echo|Out-Host|Out-File|Set-Content|Add-Content|Get-Credential|pause|choice(\.exe)?|Split-Path|Stop-Process|Invoke-Step|Wait-WithSpinner|cmd(\.exe)?)$'
 $WatchMethod = '^\[console\]::|^\$host\.ui\.write|^\[(io\.)?file\]::(write|append)all|\.(readkey|readline|promptforchoice|setshouldexit)$|^\[environment\]::exit$'
 
 function Get-Unit([string]$File, [string]$Block, [string]$Src, [string]$Full) {
@@ -141,7 +140,7 @@ function Get-Unit([string]$File, [string]$Block, [string]$Src, [string]$Full) {
     $Funcs = @{}; $Sets = @{}; $Memo = @{}; $Places = New-Object 'Collections.Generic.Dictionary[object,object]'; $Busy = New-Object Collections.Generic.HashSet[object]
     $info = @{}
     $by = @{}
-    foreach ($k in 'FunctionDefinition', 'ForEachStatement', 'AssignmentStatement', 'Command', 'InvokeMemberExpression', 'ExitStatement',
+    foreach ($k in 'FunctionDefinition', 'ForEachStatement', 'AssignmentStatement', 'Command', 'InvokeMemberExpression', 'ExitStatement', 'ThrowStatement', 'Hashtable',
         'FileRedirection', 'VariableExpression', 'UnaryExpression') { $by["${k}Ast"] = New-Object Collections.ArrayList }
     foreach ($n in $tree.FindAll({ $true }, $true)) { $list = $by[$n.GetType().Name]; if ($null -ne $list) { [void]$list.Add($n) } }
 
@@ -189,6 +188,8 @@ function Get-Unit([string]$File, [string]$Block, [string]$Src, [string]$Full) {
             if ($name -match $WatchMethod) { Fact $n $name @(foreach ($a in $n.Arguments) { , @($null, @(Texts $a), "$a") }) }
         }
         foreach ($n in $by.ExitStatementAst) { Fact $n 'exit' @() }
+        foreach ($n in $by.ThrowStatementAst) { if ($n.Pipeline) { Fact $n 'throw' @(, @($null, @(Texts $n.Pipeline), "$($n.Pipeline)")) } }
+        foreach ($n in $by.HashtableAst) { foreach ($r in $n.KeyValuePairs) { if ("$($r.Item1)" -in 'Say', 'Do', 'Text', 'Reason') { Fact $r.Item2 'said' @(, @($null, @(Texts $r.Item2), "$($r.Item2)")) } } }
         foreach ($n in $by.FileRedirectionAst) { Fact $n '>' @(, @($null, @(), "$($n.Location)")) }
         foreach ($n in $by.VariableExpressionAst) { if ($n.VariablePath.UserPath -match '.\?$') { Fact $n '$?' @() } }
     )

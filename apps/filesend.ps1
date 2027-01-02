@@ -15,7 +15,7 @@
 #   PC only connects out, so a locked-down PC can Send and Fetch even when it cannot open a port
 # =============================================================================
 
-$Version   = '2027.01.02.6'
+$Version   = '2027.01.03.3'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/filesend.ps1'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'filesend'
 $Port      = 53318
@@ -148,6 +148,9 @@ $script:MenuTyped = $Host.Name -like '*ISE*'
 $script:BackKey = if ($script:MenuTyped) { '<' } else { 'Esc' }
 # The last question was left with Esc
 $script:AskBack = $false
+# A fact that the row of a switch does not show: under the title of the next menu, once
+$script:MenuNote = ''
+function Say-Above([string]$Text) { $script:MenuNote = $Text }
 # The title of a screen. The main menu's (the one without ' > ') shows the version after it
 function Write-Banner([string]$Title) {
     $script:MenuRows.Clear(); $script:MenuHead = $null
@@ -246,7 +249,15 @@ function Read-Menu([string]$Default = '', [switch]$Footer) {
     $cur = -1
     for ($i = 0; $i -lt $rows.Count; $i++) { if ($rows[$i].Key -eq $Default) { $cur = $i } }
     # A result's rows follow its rule; a menu's rows follow a blank line
-    if (-not $Footer) { Write-Host '' }
+    if (-not $Footer) {
+        if ($script:MenuNote) {
+            # A menu has one status line: under another one the note goes on from it
+            $top = try { [Console]::CursorTop } catch { 0 }
+            if ($top -eq $script:TitleEnd) { Say "  $script:MenuNote" 'Gray' } else { Say-More $script:MenuNote }
+            $script:MenuNote = ''
+        }
+        Write-Host ''
+    }
     Show-Menu $rows $cur
     $prompt = "Choose $(Get-MenuRange $rows)"
     $typed = $script:MenuTyped
@@ -465,7 +476,7 @@ function Read-Footer([string]$Again, [switch]$Stay) {
     Read-Menu '1' -Footer
 }
 # A question answered no, or left blank: says so, and the next Read-Footer shows the menu again at once
-function Say-Cancelled([string]$Text = 'Cancelled.') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
+function Say-Cancelled([string]$Text = 'Cancelled') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
 # Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
 function Read-Confirm([string]$Prompt) { return ("$(Read-Ask "$Prompt [y/N]")".Trim() -in 'y', 'yes') }
 # <<< menukey
@@ -490,6 +501,7 @@ function Wait-WithSpinner([scriptblock]$IsDone, [string]$Label = '') {
 # "[ OK ] <label>  m:ss" or "[FAIL] <label>  m:ss"
 function Write-StepResult([bool]$Ok, [string]$Label, [TimeSpan]$Elapsed) {
     if ($script:ProgressHidden) { return }
+    if ($script:LiveOn) { Clear-LiveLine }
     if ($Ok) { Write-Host '[ OK ]' -ForegroundColor Green -NoNewline } else { Write-Host '[FAIL]' -ForegroundColor Red -NoNewline }
     Write-Host (' {0,-34} ' -f $Label) -NoNewline
     Write-Host (Format-Elapsed $Elapsed) -ForegroundColor DarkGray
@@ -555,18 +567,18 @@ function Export-Settings {
     try {
         New-Item -ItemType Directory -Path $ToolDir -Force -ErrorAction Stop | Out-Null
         $Settings | ConvertTo-Json | Set-Content -LiteralPath $SettingsFile -Encoding UTF8 -ErrorAction Stop
-    } catch { Say "  Settings not saved: $($_.Exception.Message)" 'Red' }
+    } catch { Say "  Could not save settings: $($_.Exception.Message)" 'Red' }
 }
 
 function Read-NewCode([string]$Prompt) {
     while ($true) {
         $s = Read-Ask "$Prompt" -AsSecureString
         if ($s.Length -eq 0) { return $null }
-        if ($s.Length -lt 10) { Say "  Too short: 10 characters or more." 'Yellow'; continue }
+        if ($s.Length -lt 10) { Say "  Too short: 10 characters or more" 'Yellow'; continue }
         $again = Read-Ask 'Confirm code' -AsSecureString
         if ($script:AskBack) { return $null }
         if ((ConvertFrom-Secure $again) -cne (ConvertFrom-Secure $s)) {
-            Say "  Codes differ, try again." 'Yellow'
+            Say "  Codes differ, try again" 'Yellow'
             continue
         }
         return $s
@@ -587,10 +599,10 @@ function Get-Code {
 }
 
 function Set-CodeSetting {
-    Say "  Use the same code on both PCs." 'Gray'
+    Say "  Use the same code on both PCs" 'Gray'
     $s = Read-NewCode 'New code (blank = keep current)'
     $script:SayWarned = $false
-    if (-not $s) { Say-Cancelled 'Code unchanged.'; return }
+    if (-not $s) { Say-Cancelled 'Code unchanged'; return }
     $Settings.Code = $s | ConvertFrom-SecureString
 }
 
@@ -608,7 +620,7 @@ function Get-SaveDir([switch]$Quiet) {
 function Set-SaveDirSetting {
     while ($true) {
         $answer = Read-Ask "Save received files to (blank = Downloads)"
-        if ($script:AskBack) { Say-Cancelled 'Folder unchanged.'; return }
+        if ($script:AskBack) { Say-Cancelled 'Folder unchanged'; return }
         if ([string]::IsNullOrWhiteSpace($answer)) { $Settings.SaveDir = $null; $script:SayWarned = $false; return }
         $path = [Environment]::ExpandEnvironmentVariables($answer.Trim().Trim('"').Trim("'"))
         New-Item -ItemType Directory -Path $path -Force -ErrorAction SilentlyContinue | Out-Null
@@ -706,7 +718,6 @@ function Switch-Shortcut([switch]$KeepCopy) {
                 if (Test-Path -LiteralPath $copy) { $script:ShortcutKept = [IO.File]::ReadAllBytes($copy) }
                 Remove-Item -LiteralPath $copy -Force -ErrorAction SilentlyContinue
             }
-            Say "  Shortcut removed." 'Green'
             return
         }
         New-Item -ItemType Directory -Path (Split-Path -Path $copy -Parent) -Force | Out-Null
@@ -724,13 +735,14 @@ function Switch-Shortcut([switch]$KeepCopy) {
             try { Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force -ErrorAction Stop } catch {}
         }
         Add-ProfileLine (Get-ShortcutLine)
-        $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
-        $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
-        if ($stale) { Say "  Could not download the latest version; kept the previous copy$v." 'Yellow' }
-        Say "  Shortcut added$v. In a new PowerShell window, type: $name" 'Green'
+        if ($stale) {
+            $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
+            $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
+            Say "  Could not download the latest version; kept the previous copy$v" 'Yellow'
+        }
         if ((Get-ExecutionPolicy) -in 'Restricted', 'AllSigned') {
             Say "  Windows policy blocks scripts here. Ask IT to allow RemoteSigned." 'Yellow'
-        }
+        } else { Say-Above "In a new PowerShell window, type: $name" }
     } catch {
         Say "  Could not change the shortcut: $($_.Exception.Message)" 'Red'
     }
@@ -797,6 +809,7 @@ function Read-DroppedPaths([string]$What, [switch]$AllowEmpty) {
 
 # Every file under the dropped items, with the name the receiver saves it as ('/' between folders)
 function Get-SendItems([string[]]$Paths) {
+    Write-LiveLine 'Reading the files'
     $items = New-Object System.Collections.ArrayList
     foreach ($p in $Paths) {
         $base = $p.TrimEnd('\', '/')
@@ -812,6 +825,7 @@ function Get-SendItems([string[]]$Paths) {
             if ($f) { [void]$items.Add([pscustomobject]@{ Full = $f.FullName; Rel = $name; Size = [long]$f.Length }) }
         }
     }
+    Clear-LiveLine
     return , $items.ToArray()
 }
 
@@ -906,7 +920,7 @@ function Test-PublicNetwork {
 # Adds the inbound rule from a hidden admin PowerShell, so this window stays a normal one (files can be dropped on it)
 function Enable-Firewall {
     if (Test-Firewall) { return }
-    Say '  Receiving needs a firewall rule, added once.' 'Gray'
+    Say '  Receiving needs a firewall rule, added once' 'Gray'
     Write-LiveLine 'Waiting for administrator rights'
     $cmd = "Remove-NetFirewallRule -DisplayName '$RuleName' -ErrorAction SilentlyContinue; " +
            "foreach (`$p in 'TCP', 'UDP') { New-NetFirewallRule -DisplayName '$RuleName' -Direction Inbound -Action Allow " +
@@ -916,8 +930,8 @@ function Enable-Firewall {
         Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -Wait -ErrorAction Stop `
             -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $enc)
     } catch {}
-    if (Test-Firewall) { Say "  Firewall rule added." 'Green' }
-    else { Say "  No firewall rule: the other PC may not reach this one." 'Yellow' }
+    if (Test-Firewall) { Say "  Firewall rule added" 'Green' }
+    else { Say "  No firewall rule: the other PC may not reach this one" 'Yellow' }
 }
 
 # =====================================================================
@@ -1035,8 +1049,7 @@ function Read-Control($Ch) {
     return ([Text.Encoding]::UTF8.GetString($p, 1, $p.Length - 1) | ConvertFrom-Json)
 }
 
-# Why a transfer failed: a text of this script (throw) as it is, else what to do, then the reason Windows gives. Only a
-# network error blames the network
+# A text of this script (throw) as it is, else what to do and the reason Windows gives; only a network error blames the network
 function Get-FailText($err) {
     $text = $err.Exception.Message
     if ("$($err.FullyQualifiedErrorId)" -eq $text) { return $text }
@@ -1276,6 +1289,7 @@ function Invoke-Send {
     $client = $null
     $ch = $null
     try {
+        Write-LiveLine "Connecting to $($to.Name)" $sw.Elapsed
         $client = Connect-Host $to.Address
         $ch = Open-Channel $client.GetStream() $code $true
         Write-Control $ch @{ t = 'hello'; mode = 'push'; name = [Environment]::MachineName; count = $items.Count; total = $total }
@@ -1316,6 +1330,7 @@ function Invoke-Fetch {
     $client = $null
     $ch = $null
     try {
+        Write-LiveLine "Connecting to $($from.Name)" $sw.Elapsed
         $client = Connect-Host $from.Address
         $ch = Open-Channel $client.GetStream() $code $true
         Write-Control $ch @{ t = 'hello'; mode = 'pull'; name = [Environment]::MachineName }
@@ -1429,15 +1444,15 @@ function Invoke-Receive {
     if (-not $code) { return 'back' }
     $dir  = Get-SaveDir
     Say ""
-    Say-More "Files for the other PC to Fetch: drop them here, or a blank line to only receive."
+    Say-More "Files for the other PC to Fetch: drop them here, or a blank line to only receive"
     $dropped = @(Read-DroppedPaths 'files to share' -AllowEmpty)
     if ($script:AskBack) { return 'back' }
     $shareItems = @(); if ($dropped.Count) { $shareItems = @(Get-SendItems $dropped) }
     Enable-Firewall
-    if (Test-PublicNetwork) { Say "  Receive works on a Private network only, and this one is Public." 'Yellow'; Say-More "Change it in Settings > Network & internet > network name." }
+    if (Test-PublicNetwork) { Say "  Receive works on a Private network only, and this one is Public" 'Yellow'; Say-More "Change it in Settings > Network & internet > network name" }
     $listener = New-Object Net.Sockets.TcpListener ([Net.IPAddress]::Any, $Port)
     try { $listener.Start() }
-    catch { Say "  Port $Port is busy: Receive is already open in another window." 'Red'; return }
+    catch { Say "  Port $Port is busy: Receive is already open in another window" 'Red'; return }
     $udp = $null
     try { $udp = New-Object Net.Sockets.UdpClient $Port } catch {}
     $addresses = (@(Get-LocalAddresses | ForEach-Object { $_.Address }) -join ', ')
@@ -1449,12 +1464,12 @@ function Invoke-Receive {
         Say ("  Sharing   {0} file{1}, {2} for Fetch" -f @($shareItems).Count, $(if (@($shareItems).Count -ne 1) { 's' }), (Format-Size $st)) 'Gray'
     }
     Say ""
-    Say "  Waiting. Any key stops." 'Gray'
-    Say ""
     try { while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) } } catch {}
     $seen = $false
+    $open = [Diagnostics.Stopwatch]::StartNew(); $next = 0
     try {
         while ($true) {
+            if ($open.ElapsedMilliseconds -ge $next) { Write-LiveLine 'Waiting, any key stops' $open.Elapsed; $next = $open.ElapsedMilliseconds + 250 }
             $key = $false
             try { $key = [Console]::KeyAvailable } catch {}
             if ($key) { [void][Console]::ReadKey($true); break }
@@ -1473,12 +1488,12 @@ function Invoke-Receive {
             }
             if ($stop) { $client.Close(); break }
             $seen = $true
-            if ($client.Available -lt 1) { $client.Close(); Say "  $who connected but sent nothing; dropped." 'Gray'; continue }
+            if ($client.Available -lt 1) { $client.Close(); Say "  $who connected but sent nothing; dropped" 'Gray'; continue }
             $sw = [Diagnostics.Stopwatch]::StartNew()
             try {
                 $r = Serve-Connection $client $code $dir $shareItems
                 if ($r.Kind -eq 'rejected') {
-                    Say "  $($r.Peer) tried to Fetch, but nothing is shared." 'Yellow'
+                    Say "  $($r.Peer) tried to Fetch, but nothing is shared" 'Yellow'
                 } elseif ($r.Kind -eq 'sent') {
                     Write-StepResult $true ('{0} file{1} to {2} (fetched), {3}' -f $r.Count, $(if ($r.Count -ne 1) { 's' }), $r.Peer, (Format-Size $r.Bytes)) $sw.Elapsed
                     foreach ($s in $r.Skipped) { Say-More "skipped (in use or no access): $s" }
@@ -1496,11 +1511,12 @@ function Invoke-Receive {
             try { while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) } } catch {}
         }
     } finally {
+        Clear-LiveLine
         $listener.Stop()
         if ($udp) { $udp.Close() }
     }
     # The key that stopped it is enough when no PC connected: nothing to read
-    if ($seen) { Say "  Stopped." 'Gray' } else { Say-Cancelled 'Stopped.' }
+    if ($seen) { Say "  Stopped" 'Gray' } else { Say-Cancelled 'Stopped' }
 }
 
 # >>> layout

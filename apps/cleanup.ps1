@@ -19,7 +19,7 @@
 #   sweep and without emptying the Recycle Bin
 # =============================================================================
 
-$Version   = '2027.01.02.6'
+$Version   = '2027.01.03.2'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/cleanup.ps1'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'cleanup'
 $LocalCopy = Join-Path $ToolDir 'cleanup.ps1'
@@ -199,6 +199,9 @@ $script:MenuTyped = $Host.Name -like '*ISE*'
 $script:BackKey = if ($script:MenuTyped) { '<' } else { 'Esc' }
 # The last question was left with Esc
 $script:AskBack = $false
+# A fact that the row of a switch does not show: under the title of the next menu, once
+$script:MenuNote = ''
+function Say-Above([string]$Text) { $script:MenuNote = $Text }
 # The title of a screen. The main menu's (the one without ' > ') shows the version after it
 function Write-Banner([string]$Title) {
     $script:MenuRows.Clear(); $script:MenuHead = $null
@@ -297,7 +300,15 @@ function Read-Menu([string]$Default = '', [switch]$Footer) {
     $cur = -1
     for ($i = 0; $i -lt $rows.Count; $i++) { if ($rows[$i].Key -eq $Default) { $cur = $i } }
     # A result's rows follow its rule; a menu's rows follow a blank line
-    if (-not $Footer) { Write-Host '' }
+    if (-not $Footer) {
+        if ($script:MenuNote) {
+            # A menu has one status line: under another one the note goes on from it
+            $top = try { [Console]::CursorTop } catch { 0 }
+            if ($top -eq $script:TitleEnd) { Say "  $script:MenuNote" 'Gray' } else { Say-More $script:MenuNote }
+            $script:MenuNote = ''
+        }
+        Write-Host ''
+    }
     Show-Menu $rows $cur
     $prompt = "Choose $(Get-MenuRange $rows)"
     $typed = $script:MenuTyped
@@ -516,7 +527,7 @@ function Read-Footer([string]$Again, [switch]$Stay) {
     Read-Menu '1' -Footer
 }
 # A question answered no, or left blank: says so, and the next Read-Footer shows the menu again at once
-function Say-Cancelled([string]$Text = 'Cancelled.') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
+function Say-Cancelled([string]$Text = 'Cancelled') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
 # Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
 function Read-Confirm([string]$Prompt) { return ("$(Read-Ask "$Prompt [y/N]")".Trim() -in 'y', 'yes') }
 # <<< menukey
@@ -606,7 +617,6 @@ function Switch-Shortcut([switch]$KeepCopy) {
                 if (Test-Path -LiteralPath $copy) { $script:ShortcutKept = [IO.File]::ReadAllBytes($copy) }
                 Remove-Item -LiteralPath $copy -Force -ErrorAction SilentlyContinue
             }
-            Say "  Shortcut removed." 'Green'
             return
         }
         New-Item -ItemType Directory -Path (Split-Path -Path $copy -Parent) -Force | Out-Null
@@ -624,13 +634,14 @@ function Switch-Shortcut([switch]$KeepCopy) {
             try { Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force -ErrorAction Stop } catch {}
         }
         Add-ProfileLine (Get-ShortcutLine)
-        $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
-        $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
-        if ($stale) { Say "  Could not download the latest version; kept the previous copy$v." 'Yellow' }
-        Say "  Shortcut added$v. In a new PowerShell window, type: $name" 'Green'
+        if ($stale) {
+            $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
+            $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
+            Say "  Could not download the latest version; kept the previous copy$v" 'Yellow'
+        }
         if ((Get-ExecutionPolicy) -in 'Restricted', 'AllSigned') {
             Say "  Windows policy blocks scripts here. Ask IT to allow RemoteSigned." 'Yellow'
-        }
+        } else { Say-Above "In a new PowerShell window, type: $name" }
     } catch {
         Say "  Could not change the shortcut: $($_.Exception.Message)" 'Red'
     }
@@ -657,6 +668,7 @@ function Wait-WithSpinner([scriptblock]$IsDone, [string]$Label = '') {
 # "[ OK ] <label>  m:ss" or "[FAIL] <label>  m:ss"
 function Write-StepResult([bool]$Ok, [string]$Label, [TimeSpan]$Elapsed) {
     if ($script:ProgressHidden) { return }
+    if ($script:LiveOn) { Clear-LiveLine }
     if ($Ok) { Write-Host '[ OK ]' -ForegroundColor Green -NoNewline } else { Write-Host '[FAIL]' -ForegroundColor Red -NoNewline }
     Write-Host (' {0,-34} ' -f $Label) -NoNewline
     Write-Host (Format-Elapsed $Elapsed) -ForegroundColor DarkGray
@@ -725,7 +737,7 @@ function Import-Settings {
 function Save-Settings {
     try {
         New-Item -ItemType Directory -Path $ToolDir -Force | Out-Null
-        $Settings | ConvertTo-Json | Set-Content -LiteralPath $SettingsFile -Encoding UTF8
+        $Settings | ConvertTo-Json | Set-Content -LiteralPath $SettingsFile -Encoding UTF8 -ErrorAction Stop
     } catch { Say "  Could not save settings: $($_.Exception.Message)" 'Red' }
 }
 
@@ -738,7 +750,7 @@ function Invoke-Work([string]$Label, [scriptblock]$Work) {
     $ok = $true; $note = ''
     if ($script:Progress) { $script:Progress.Label = $Label }
     Write-LiveLine (Get-StepText $Label) $sw.Elapsed
-    try { $note = "$(& $Work)" } catch { $ok = $false; $note = $_.Exception.Message }
+    try { $note = "$(& $Work)" } catch { $ok = $false; $note = $_.Exception.Message; $script:WorkFailed++ }
     $text = if ($note) { "${Label}: $note" } else { $Label }
     Clear-LiveLine
     Write-StepResult $ok $text $sw.Elapsed
@@ -858,7 +870,7 @@ function Invoke-ComponentStore {
 function Invoke-Clean([switch]$Deep, [switch]$NoSweep) {
     if ($Deep -and (Test-RestartFirst)) {
         Write-LogLine 'Deep clean not started: Windows needs a restart first'
-        Say '  Restart Windows first: an update or an earlier clean is unfinished.' 'Yellow'
+        Say '  Restart Windows first: an update or an earlier clean is unfinished' 'Yellow'
         Say '  Then run Deep clean again. Quick clean works without a restart.' 'Gray'
         return
     }
@@ -871,21 +883,22 @@ function Invoke-Clean([switch]$Deep, [switch]$NoSweep) {
         $categories += $DeepCategories
         if (Test-Path -LiteralPath $oldWin) {
             if ((Get-Item -LiteralPath $oldWin -Force).CreationTime -lt (Get-Date).AddDays(-10)) { $categories += 'Previous Installations' }
-            else { $oldNote = '  Windows.old kept: newer than 10 days.' }
+            else { $oldNote = '  Windows.old kept: newer than 10 days' }
         }
-        Say '  Deep clean usually takes 10 to 30 minutes.' 'Gray'
+        Say '  Deep clean usually takes 10 to 30 minutes' 'Gray'
         Say ''
     }
     $sweep = $Settings.Sweep -and -not $NoSweep
     # Asked first, so the rest runs unattended; the scheduled clean never empties it
     $emptyBin = $false
     if (-not $RunMode) {
-        $emptyBin = Read-Confirm 'Empty the Recycle Bin? Items are deleted for good'
-        if ($script:AskBack) { Write-LogLine '==== Stopped at the first question ===='; Say-Cancelled 'Nothing cleaned.'; return }
+        $emptyBin = Read-Confirm 'Empty the Recycle Bin? Items are deleted for good.'
+        if ($script:AskBack) { Write-LogLine '==== Stopped at the first question ===='; Say-Cancelled 'Nothing cleaned'; return }
         Say ''
     }
     $total = 2 + [int]$sweep + [int]$emptyBin + [int][bool]$Deep
     $i = 0
+    $script:WorkFailed = 0
     if ($sweep) {
         $i++; $script:Progress = @{ Index = $i; Total = $total }
         Invoke-Work 'Sweep desktop' { Invoke-Sweep }
@@ -910,7 +923,7 @@ function Invoke-Clean([switch]$Deep, [switch]$NoSweep) {
     $text = if ($freed -gt 1MB) { "Freed $(Format-Size $freed) on $env:SystemDrive" } else { "Nothing more to free on $env:SystemDrive" }
     Write-LogLine $text
     Say ''
-    Say "  Completed: $($text.Substring(0, 1).ToLower())$($text.Substring(1))" 'Green'
+    Say "  Completed: $($text.Substring(0, 1).ToLower())$($text.Substring(1))$(if ($script:WorkFailed) { ", $script:WorkFailed failed" })" $(if ($script:WorkFailed) { 'Yellow' } else { 'Green' })
     if ($oldNote) { Say $oldNote 'Gray' }
     if ($Deep -and $script:StoreFailed) {
         Say '  Component store not finished. Restart Windows, then try again.' 'Yellow'
@@ -921,7 +934,7 @@ function Invoke-Clean([switch]$Deep, [switch]$NoSweep) {
 
 function Invoke-Repair {
     Write-LogLine "==== Repair started (version $Version) ===="
-    Say '  Repair can take 15 to 40 minutes.' 'Gray'
+    Say '  Repair can take 15 to 40 minutes' 'Gray'
     Say ''
     $steps = @(
         @{ Label = 'Windows image (DISM)';  Exe = 'dism.exe';   Args = @('/Online', '/Cleanup-Image', '/RestoreHealth') }
@@ -938,7 +951,7 @@ function Invoke-Repair {
     if ($failed) {
         Say "  Completed: $($steps.Count - $failed) passed, $failed not fixed. Restart Windows, then run Repair again." 'Yellow'
         Say-More "Log: $LogFile" -Whole
-    } else { Say '  Completed: Windows is healthy.' 'Green' }
+    } else { Say '  Completed: Windows is healthy' 'Green' }
 }
 
 # Windows notification (shown as from Windows PowerShell); only used by the scheduled clean

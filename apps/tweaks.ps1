@@ -17,7 +17,7 @@
 #   Replaces hibernate and DisplayToggle: their shortcut becomes 'tweaks' and their files are removed
 # =============================================================================
 
-$Version   = '2027.01.02.7'
+$Version   = '2027.01.03.2'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/tweaks.ps1'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'tweaks'
 $LogFile   = Join-Path $ToolDir 'tweaks.log'
@@ -158,6 +158,9 @@ $script:MenuTyped = $Host.Name -like '*ISE*'
 $script:BackKey = if ($script:MenuTyped) { '<' } else { 'Esc' }
 # The last question was left with Esc
 $script:AskBack = $false
+# A fact that the row of a switch does not show: under the title of the next menu, once
+$script:MenuNote = ''
+function Say-Above([string]$Text) { $script:MenuNote = $Text }
 # The title of a screen. The main menu's (the one without ' > ') shows the version after it
 function Write-Banner([string]$Title) {
     $script:MenuRows.Clear(); $script:MenuHead = $null
@@ -256,7 +259,15 @@ function Read-Menu([string]$Default = '', [switch]$Footer) {
     $cur = -1
     for ($i = 0; $i -lt $rows.Count; $i++) { if ($rows[$i].Key -eq $Default) { $cur = $i } }
     # A result's rows follow its rule; a menu's rows follow a blank line
-    if (-not $Footer) { Write-Host '' }
+    if (-not $Footer) {
+        if ($script:MenuNote) {
+            # A menu has one status line: under another one the note goes on from it
+            $top = try { [Console]::CursorTop } catch { 0 }
+            if ($top -eq $script:TitleEnd) { Say "  $script:MenuNote" 'Gray' } else { Say-More $script:MenuNote }
+            $script:MenuNote = ''
+        }
+        Write-Host ''
+    }
     Show-Menu $rows $cur
     $prompt = "Choose $(Get-MenuRange $rows)"
     $typed = $script:MenuTyped
@@ -475,7 +486,7 @@ function Read-Footer([string]$Again, [switch]$Stay) {
     Read-Menu '1' -Footer
 }
 # A question answered no, or left blank: says so, and the next Read-Footer shows the menu again at once
-function Say-Cancelled([string]$Text = 'Cancelled.') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
+function Say-Cancelled([string]$Text = 'Cancelled') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
 # Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
 function Read-Confirm([string]$Prompt) { return ("$(Read-Ask "$Prompt [y/N]")".Trim() -in 'y', 'yes') }
 # <<< menukey
@@ -564,7 +575,6 @@ function Switch-Shortcut([switch]$KeepCopy) {
                 if (Test-Path -LiteralPath $copy) { $script:ShortcutKept = [IO.File]::ReadAllBytes($copy) }
                 Remove-Item -LiteralPath $copy -Force -ErrorAction SilentlyContinue
             }
-            Say "  Shortcut removed." 'Green'
             return
         }
         New-Item -ItemType Directory -Path (Split-Path -Path $copy -Parent) -Force | Out-Null
@@ -582,13 +592,14 @@ function Switch-Shortcut([switch]$KeepCopy) {
             try { Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force -ErrorAction Stop } catch {}
         }
         Add-ProfileLine (Get-ShortcutLine)
-        $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
-        $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
-        if ($stale) { Say "  Could not download the latest version; kept the previous copy$v." 'Yellow' }
-        Say "  Shortcut added$v. In a new PowerShell window, type: $name" 'Green'
+        if ($stale) {
+            $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
+            $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
+            Say "  Could not download the latest version; kept the previous copy$v" 'Yellow'
+        }
         if ((Get-ExecutionPolicy) -in 'Restricted', 'AllSigned') {
             Say "  Windows policy blocks scripts here. Ask IT to allow RemoteSigned." 'Yellow'
-        }
+        } else { Say-Above "In a new PowerShell window, type: $name" }
     } catch {
         Say "  Could not change the shortcut: $($_.Exception.Message)" 'Red'
     }
@@ -615,6 +626,7 @@ function Wait-WithSpinner([scriptblock]$IsDone, [string]$Label = '') {
 # "[ OK ] <label>  m:ss" or "[FAIL] <label>  m:ss"
 function Write-StepResult([bool]$Ok, [string]$Label, [TimeSpan]$Elapsed) {
     if ($script:ProgressHidden) { return }
+    if ($script:LiveOn) { Clear-LiveLine }
     if ($Ok) { Write-Host '[ OK ]' -ForegroundColor Green -NoNewline } else { Write-Host '[FAIL]' -ForegroundColor Red -NoNewline }
     Write-Host (' {0,-34} ' -f $Label) -NoNewline
     Write-Host (Format-Elapsed $Elapsed) -ForegroundColor DarkGray
@@ -668,7 +680,7 @@ function Remove-OldTools {
             if (-not (Test-Shortcut)) { Switch-Shortcut }
             if (-not (Test-Shortcut)) { Say "  Old shortcut kept: could not add 'tweaks'. Turn it on in the menu." 'Yellow'; return }
             Remove-ProfileLine $rx
-            Say '  Shortcut renamed: type tweaks from now on.' 'Gray'
+            Say '  Shortcut renamed: type tweaks from now on' 'Gray'
         }
         foreach ($old in 'hibernate', 'DisplayToggle') {
             $dir = Join-Path $env:LOCALAPPDATA $old
@@ -688,9 +700,9 @@ function Switch-Hibernate {
     $to = if (Test-Hibernate) { 'off' } else { 'on' }
     $out = @(& powercfg.exe /hibernate $to 2>&1)
     if ($LASTEXITCODE -eq 0) { return }
-    Say "  Could not turn hibernate ${to}." 'Red'
+    Say "  Could not turn hibernate ${to}" 'Red'
     $out | Where-Object { "$_".Trim() } | ForEach-Object { Say-More "$_" }
-    if ($to -eq 'on') { Say '  This PC may not support hibernate.' 'Yellow' }
+    if ($to -eq 'on') { Say '  This PC may not support hibernate' 'Yellow' }
 }
 
 # =====================================================================
@@ -715,8 +727,8 @@ function Switch-SmbCache {
     }
 }
 function Restart-Windows {
-    if (-not (Read-Confirm 'Restart now? Unsaved work in open apps is lost')) { Say-Cancelled 'Not restarted.'; return }
-    Say '  Windows restarts in 5 seconds.' 'Yellow'
+    if (-not (Read-Confirm 'Restart now? Unsaved work in open apps is lost.')) { Say-Cancelled 'Not restarted'; return }
+    Say '  Windows restarts in 5 seconds' 'Yellow'
     & shutdown.exe /r /t 5 | Out-Null
 }
 
@@ -733,7 +745,7 @@ function Test-Extended {
 }
 function Switch-Display {
     $exe = Join-Path $env:SystemRoot 'System32\DisplaySwitch.exe'
-    if (-not (Test-Path -LiteralPath $exe)) { Say '  DisplaySwitch.exe is missing on this PC.' 'Red'; return }
+    if (-not (Test-Path -LiteralPath $exe)) { Say '  DisplaySwitch.exe is missing on this PC' 'Red'; return }
     $extend = -not (Test-Extended)
     Start-Process -FilePath $exe -ArgumentList $(if ($extend) { '/extend' } else { '/internal' })
     # The menu row reads the result, so wait until Windows has switched
@@ -741,7 +753,7 @@ function Switch-Display {
     Wait-WithSpinner { (Test-Extended) -eq $extend -or [DateTime]::Now -gt $until } 'Switching the display'
     if ((Test-Extended) -eq $extend) { return }
     if ($extend) { Say '  Display not extended. Connect another screen and try again.' 'Yellow' }
-    else { Say '  Display not changed: the other screens are still on.' 'Yellow' }
+    else { Say '  Display not changed: the other screens are still on' 'Yellow' }
 }
 
 # =====================================================================
@@ -765,7 +777,7 @@ function Invoke-EraseUsb {
     $disks = @(Get-Disk -ErrorAction SilentlyContinue | Where-Object { $_.BusType -eq 'USB' -and -not $_.IsBoot -and -not $_.IsSystem } |
         Sort-Object Number | Select-Object -First 8)
     if (-not $disks.Count) { Say '  No USB drive found. Plug one in and try again.' 'Yellow'; return }
-    Say '  Everything on the chosen drive is erased.' 'Yellow'
+    Say '  Everything on the chosen drive is erased' 'Yellow'
     $keys = 'abcdefgh'
     $names = @(foreach ($d in $disks) {
         $vols = Get-DiskVolumes $d
@@ -783,8 +795,8 @@ function Invoke-EraseUsb {
     $vols = Get-DiskVolumes $d
     Clear-Host
     Write-Banner "Tweaks > Erase USB > $($names[$keys.IndexOf($k)])"
-    Say '  Everything on the chosen drive is erased.' 'Yellow'
-    if (-not (Read-Confirm "Erase everything on $name$(if ($vols) { " ($vols)" }), $(Format-Size $d.Size)?")) { Say-Cancelled 'Nothing erased.'; return }
+    Say '  Everything on the chosen drive is erased' 'Yellow'
+    if (-not (Read-Confirm "Erase everything on $name$(if ($vols) { " ($vols)" }), $(Format-Size $d.Size)?")) { Say-Cancelled 'Nothing erased'; return }
     # The same disk still? A drive plugged in or out meanwhile can take its number
     $now = Get-Disk -Number $d.Number -ErrorAction SilentlyContinue
     if (-not $now -or (Get-DiskIdentity $now) -ne $id -or $now.BusType -ne 'USB' -or $now.IsBoot -or $now.IsSystem) {
@@ -801,7 +813,7 @@ function Invoke-EraseUsb {
     try {
         if (Invoke-Step "Erase and format $name" 'diskpart.exe' @('/s', "`"$script`"") $LogFile) {
             Say ''
-            Say "  $name is empty and ready ($($fs.ToUpper()))." 'Green'
+            Say "  $name is empty and ready ($($fs.ToUpper()))" 'Green'
         }
     } finally {
         Remove-Item -LiteralPath $script -Force -ErrorAction SilentlyContinue

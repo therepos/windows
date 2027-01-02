@@ -12,14 +12,14 @@
 #   Apps open in a window: Update now lists them and asks before closing; the weekly task skips them that week
 #   Other running parts of an app are closed first (forced after 20 s), then reopened as they were (minimized or tray)
 #   A failed update is retried twice (second with winget --force), closing apps that hold its files (same rule)
-#   Update now shows a bar per app; the weekly task runs hidden and ends with a notification
+#   Update now shows the live line for each app; the weekly task runs hidden and ends with a notification
 #   Skipped: apps pinned with 'winget pin add <id>', and Microsoft Store apps
 #   Needs admin (asks); installs Microsoft.WinGet.Client if missing
 #   The task runs a local copy; turning the weekly update on downloads the latest copy (keeps the old one if that fails)
 # =============================================================================
 
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/appupdate.ps1'
-$Version   = '2027.01.02.7'
+$Version   = '2027.01.03.3'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'appupdate'
 $LocalCopy = Join-Path $ToolDir 'appupdate.ps1'
 $LogFile   = Join-Path $ToolDir 'update.log'
@@ -187,6 +187,9 @@ $script:MenuTyped = $Host.Name -like '*ISE*'
 $script:BackKey = if ($script:MenuTyped) { '<' } else { 'Esc' }
 # The last question was left with Esc
 $script:AskBack = $false
+# A fact that the row of a switch does not show: under the title of the next menu, once
+$script:MenuNote = ''
+function Say-Above([string]$Text) { $script:MenuNote = $Text }
 # The title of a screen. The main menu's (the one without ' > ') shows the version after it
 function Write-Banner([string]$Title) {
     $script:MenuRows.Clear(); $script:MenuHead = $null
@@ -285,7 +288,15 @@ function Read-Menu([string]$Default = '', [switch]$Footer) {
     $cur = -1
     for ($i = 0; $i -lt $rows.Count; $i++) { if ($rows[$i].Key -eq $Default) { $cur = $i } }
     # A result's rows follow its rule; a menu's rows follow a blank line
-    if (-not $Footer) { Write-Host '' }
+    if (-not $Footer) {
+        if ($script:MenuNote) {
+            # A menu has one status line: under another one the note goes on from it
+            $top = try { [Console]::CursorTop } catch { 0 }
+            if ($top -eq $script:TitleEnd) { Say "  $script:MenuNote" 'Gray' } else { Say-More $script:MenuNote }
+            $script:MenuNote = ''
+        }
+        Write-Host ''
+    }
     Show-Menu $rows $cur
     $prompt = "Choose $(Get-MenuRange $rows)"
     $typed = $script:MenuTyped
@@ -504,7 +515,7 @@ function Read-Footer([string]$Again, [switch]$Stay) {
     Read-Menu '1' -Footer
 }
 # A question answered no, or left blank: says so, and the next Read-Footer shows the menu again at once
-function Say-Cancelled([string]$Text = 'Cancelled.') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
+function Say-Cancelled([string]$Text = 'Cancelled') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
 # Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
 function Read-Confirm([string]$Prompt) { return ("$(Read-Ask "$Prompt [y/N]")".Trim() -in 'y', 'yes') }
 # <<< menukey
@@ -514,6 +525,7 @@ if (-not $IsAdmin -and -not $RunMode) { Start-Elevated $ScriptUrl; return }
 #  WINGET
 # =====================================================================
 function Initialize-WinGet {
+    Write-LiveLine 'Checking winget'
     if (-not (Get-Module -ListAvailable -Name Microsoft.WinGet.Client)) {
         Log 'Installing the Microsoft.WinGet.Client module' -FileOnly
         Write-LiveLine 'Installing the winget module'
@@ -521,7 +533,7 @@ function Initialize-WinGet {
             Where-Object { $_.Version -ge [version]'2.8.5.201' }
         if (-not $nuget) { Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Scope AllUsers -Force | Out-Null }
         Install-Module -Name Microsoft.WinGet.Client -Repository PSGallery -Scope AllUsers -Force
-        Clear-LiveLine
+        Write-LiveLine 'Checking winget'
     }
     Import-Module Microsoft.WinGet.Client -ErrorAction Stop
     $ok = $false
@@ -530,15 +542,16 @@ function Initialize-WinGet {
         Log 'winget is missing or broken, repairing it' -FileOnly
         Write-LiveLine 'Repairing winget'
         Repair-WinGetPackageManager -Latest -Force -AllUsers | Out-Null
-        Clear-LiveLine
+        Write-LiveLine 'Checking winget'
     }
     try { & winget.exe source update --disable-interactivity *> $null } catch {}
+    Clear-LiveLine
 }
 
 # The task can start right after the PC wakes, before Wi-Fi is back: wait up to 10 min (live line in a window)
 function Wait-Network {
     try { $null = [Net.Dns]::GetHostEntry('cdn.winget.microsoft.com'); return $true } catch {}
-    Log 'No internet yet, waiting up to 10 min' 'Gray'
+    Log 'No internet yet, waiting up to 10 min' -FileOnly
     $netWait = @{ Until = (Get-Date).AddMinutes(10); Next = (Get-Date).AddSeconds(10); Ok = $false }
     $script:Progress = $null
     Wait-WithSpinner ({
@@ -547,7 +560,7 @@ function Wait-Network {
             try { $null = [Net.Dns]::GetHostEntry('cdn.winget.microsoft.com'); $netWait.Ok = $true } catch {}
         }
         $netWait.Ok -or (Get-Date) -ge $netWait.Until
-    }.GetNewClosure()) 'Waiting for the internet'
+    }.GetNewClosure()) 'No internet yet, waiting up to 10 min'
     $netWait.Ok
 }
 
@@ -688,7 +701,7 @@ function Close-AppProcesses($procs) {
         & taskkill.exe /PID $p.Id *> $null
     }
     $deadline = (Get-Date).AddSeconds(20)
-    while ((Get-Date) -lt $deadline -and @($procs | Where-Object { Test-Running $_ }).Count) { Start-Sleep -Milliseconds 500 }
+    Wait-WithSpinner { (Get-Date) -ge $deadline -or -not @($procs | Where-Object { Test-Running $_ }).Count } 'Waiting for the apps to close'
     foreach ($p in $procs) {
         if (Test-Running $p) {
             Log "Force-closing $($p.ProcessName) (PID $($p.Id))" 'Yellow'
@@ -748,7 +761,7 @@ function Close-FileUsers($pkg, $dirs, $protect) {
     if ($held.Count) {
         $heldProcs = @($procs | Where-Object { $held -contains $_.Path })
         $ok = $false
-        if (-not $RunMode) { $ok = Read-Confirm "Close $(Get-ProcNames $heldProcs) to retry? Save open work first" }
+        if (-not $RunMode) { $ok = Read-Confirm "Close $(Get-ProcNames $heldProcs) to retry? Save open work first." }
         if (-not $ok) {
             Say-List 'Left open:' @($heldProcs | ForEach-Object { $_.ProcessName } | Select-Object -Unique) 'Yellow'
             Log "Left open: $(Get-ProcNames $heldProcs)" -FileOnly
@@ -779,6 +792,7 @@ function Get-WindowState($p) {
 # minimize button, so apps set to 'minimize to tray' go back to the tray
 function Restore-WindowState([string]$path) {
     for ($i = 0; $i -lt 30; $i++) {
+        Write-LiveLine (Get-StepText 'Waiting for its window')
         Start-Sleep -Milliseconds 500
         $w = Get-Process -ErrorAction SilentlyContinue | Where-Object {
             $pp = $null; try { $pp = $_.Path } catch {}
@@ -799,7 +813,7 @@ function Open-Apps($items) {
         if (-not (Test-Path -LiteralPath $it.Path)) { continue }
         Log "Reopening $(Split-Path -Path $it.Path -Leaf)$(if ($it.State -ne 'normal') { " ($($it.State))" })" -More
         Start-Process -FilePath (Join-Path $env:windir 'explorer.exe') -ArgumentList "`"$($it.Path)`""
-        if ($it.State -ne 'normal') { Restore-WindowState $it.Path }
+        if ($it.State -ne 'normal') { Restore-WindowState $it.Path; Clear-LiveLine }
     }
 }
 
@@ -827,6 +841,7 @@ function Wait-WithSpinner([scriptblock]$IsDone, [string]$Label = '') {
 # "[ OK ] <label>  m:ss" or "[FAIL] <label>  m:ss"
 function Write-StepResult([bool]$Ok, [string]$Label, [TimeSpan]$Elapsed) {
     if ($script:ProgressHidden) { return }
+    if ($script:LiveOn) { Clear-LiveLine }
     if ($Ok) { Write-Host '[ OK ]' -ForegroundColor Green -NoNewline } else { Write-Host '[FAIL]' -ForegroundColor Red -NoNewline }
     Write-Host (' {0,-34} ' -f $Label) -NoNewline
     Write-Host (Format-Elapsed $Elapsed) -ForegroundColor DarkGray
@@ -948,6 +963,7 @@ function Update-OnePackage($pkg, $protect, $dirs, [bool]$CanCloseWindows) {
                 if ($null -ne $code) { $detail = 'winget exit code 0x{0:X8}' -f $code }
             }
 
+            Write-LiveLine (Get-StepText "$($pkg.Name)")
             if ($status -eq 'Ok') {
                 $now = Get-WinGetPackage -Id $pkg.Id -MatchOption Equals -ErrorAction SilentlyContinue | Select-Object -First 1
                 if ($now -and $now.IsUpdateAvailable -and "$($now.InstalledVersion)" -eq "$($pkg.InstalledVersion)") {
@@ -961,13 +977,13 @@ function Update-OnePackage($pkg, $protect, $dirs, [bool]$CanCloseWindows) {
             # winget lists it as installed but cannot find it to update (a winget bug, seen with
             # zip-based apps like FFmpeg): retrying does not help, a one-time reinstall does
             if ($detail -match 'No (installed )?packages? (matched|found)' -or $detail -match '8A150014') {
-                Log 'Skipped: winget cannot find the installed copy to update.' 'Gray'
+                Log 'Skipped: winget cannot find the installed copy to update' 'Gray'
                 Log 'Fix once in PowerShell:' -More
                 Log "winget uninstall --id $($pkg.Id) --exact; winget install --id $($pkg.Id) --exact" -More -Whole
                 return 'skipped'
             }
             if ($status -eq 'NoApplicableUpgrade') {
-                Log 'Skipped: winget has no update that fits this install.' 'Gray'
+                Log 'Skipped: winget has no update that fits this install' 'Gray'
                 return 'skipped'
             }
             # Trust what is installed over what was reported: if the update is in, it worked
@@ -979,7 +995,7 @@ function Update-OnePackage($pkg, $protect, $dirs, [bool]$CanCloseWindows) {
             }
             Log "Attempt $try failed: $status, $detail" 'Yellow'
             # Often another installer (Windows Update, msiexec) was busy: wait before retrying
-            if ($try -lt 3) { Start-Sleep -Seconds 60 }
+            if ($try -lt 3) { $until = (Get-Date).AddSeconds(60); Wait-WithSpinner { (Get-Date) -ge $until } 'Waiting to try again' }
         }
         Log 'Not updated after 3 attempts' 'Red'
         return 'failed'
@@ -1013,7 +1029,7 @@ function Invoke-Update {
     $mutex = New-Object System.Threading.Mutex($false, 'Global\appupdate')
     $got = $false
     try { $got = $mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $got = $true }
-    if (-not $got) { Log 'An update is already running.' 'Yellow'; return }
+    if (-not $got) { Log 'An update is already running' 'Yellow'; return }
     try {
         # Keep the log small
         if (Test-Path -LiteralPath $LogFile) {
@@ -1025,12 +1041,14 @@ function Invoke-Update {
         if (-not (Wait-Network)) { Log 'No internet. Nothing updated.' 'Red'; Save-Last 'no internet'; return }
         Initialize-WinGet
         $script:RebootNeeded = $false
+        Write-LiveLine 'Looking for updates'
         $pins    = Get-PinLines
         $protect = Get-ProtectedPids
         $pkgs = @(Get-WinGetPackage -ErrorAction Stop | Where-Object {
             $_.IsUpdateAvailable -and $_.Source -eq 'winget' -and $_.Id -ne 'Microsoft.AppInstaller' })
         $dirsOf = @{}
         foreach ($p in $pkgs) { $dirsOf[$p.Id] = Get-AppDirs $p }
+        Clear-LiveLine
         # Apps open in a window: Update now lists them and asks once; the weekly task skips them
         $closeOk = @{}
         if (-not $RunMode) {
@@ -1044,14 +1062,14 @@ function Invoke-Update {
             }
             if ($open.Count) {
                 Say-List 'Open apps to close and reopen:' @($open | ForEach-Object { "$($_.Name)  ($($_.Procs))" }) 'Yellow'
-                if (Read-Confirm 'Close them to update? Save open work first') {
+                if (Read-Confirm 'Close them to update? Save open work first.') {
                     foreach ($o in $open) { $closeOk[$o.Id] = $true }
                 } elseif ($script:AskBack) {
                     Log '==== Stopped at the question about open apps ====' -FileOnly
-                    Say-Cancelled 'Nothing updated.'
+                    Say-Cancelled 'Nothing updated'
                     return
                 } else {
-                    Say '  Those apps stay open and are skipped.' 'Gray'
+                    Say '  Those apps stay open and are skipped' 'Gray'
                 }
             }
         }
@@ -1068,7 +1086,7 @@ function Invoke-Update {
         if ($script:RebootNeeded) { $summary += ', restart needed' }
         Log "==== Done: $summary ====" -FileOnly
         Say ''
-        Say "  Completed: $summary" $(if ($n.failed) { 'Red' } else { 'Green' })
+        Say "  Completed: $summary" $(if ($n.failed) { 'Yellow' } else { 'Green' })
         Save-Last $summary
     } catch {
         Log 'The update stopped. Try again.' 'Red'
@@ -1093,14 +1111,13 @@ function Enable-WeeklyTask {
         # Nothing to say: the menu row shows the result
     } elseif ($PSCommandPath -and $PSCommandPath -ine $LocalCopy -and (Test-Path -LiteralPath $PSCommandPath)) {
         Copy-Item -LiteralPath $PSCommandPath -Destination $LocalCopy -Force
-        Say '  Could not download the latest version; saved this copy.' 'Yellow'
+        Say '  Could not download the latest version; saved this copy' 'Yellow'
     } elseif (Test-Path -LiteralPath $LocalCopy) {
-        Say '  Could not download the latest version; kept the saved copy.' 'Yellow'
+        Say '  Could not download the latest version; kept the saved copy' 'Yellow'
     } else {
         throw 'the download failed. Check the connection and try again.'
     }
     Unblock-File -LiteralPath $LocalCopy -ErrorAction SilentlyContinue
-    Say '  Checking winget' 'Gray'
     Initialize-WinGet
     $user      = [Security.Principal.WindowsIdentity]::GetCurrent().Name
     $action    = New-ScheduledTaskAction -Execute 'powershell.exe' `
@@ -1112,8 +1129,6 @@ function Enable-WeeklyTask {
                     -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 3) -MultipleInstances IgnoreNew
     Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $principal `
         -Settings $settings -Description 'Updates all apps with winget (therepos/windows appupdate.ps1)' -Force -ErrorAction Stop | Out-Null
-    $next = (Get-ScheduledTaskInfo -TaskName $TaskName -ErrorAction SilentlyContinue).NextRunTime
-    Say "  Weekly update on. Next run: $(if ($next) { $next.ToString('ddd d MMM yyyy HH:mm') } else { "$RunDay $RunAt" })" 'Green'
 }
 
 function Disable-WeeklyTask {
@@ -1207,7 +1222,6 @@ function Switch-Shortcut([switch]$KeepCopy) {
                 if (Test-Path -LiteralPath $copy) { $script:ShortcutKept = [IO.File]::ReadAllBytes($copy) }
                 Remove-Item -LiteralPath $copy -Force -ErrorAction SilentlyContinue
             }
-            Say "  Shortcut removed." 'Green'
             return
         }
         New-Item -ItemType Directory -Path (Split-Path -Path $copy -Parent) -Force | Out-Null
@@ -1225,13 +1239,14 @@ function Switch-Shortcut([switch]$KeepCopy) {
             try { Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force -ErrorAction Stop } catch {}
         }
         Add-ProfileLine (Get-ShortcutLine)
-        $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
-        $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
-        if ($stale) { Say "  Could not download the latest version; kept the previous copy$v." 'Yellow' }
-        Say "  Shortcut added$v. In a new PowerShell window, type: $name" 'Green'
+        if ($stale) {
+            $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
+            $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
+            Say "  Could not download the latest version; kept the previous copy$v" 'Yellow'
+        }
         if ((Get-ExecutionPolicy) -in 'Restricted', 'AllSigned') {
             Say "  Windows policy blocks scripts here. Ask IT to allow RemoteSigned." 'Yellow'
-        }
+        } else { Say-Above "In a new PowerShell window, type: $name" }
     } catch {
         Say "  Could not change the shortcut: $($_.Exception.Message)" 'Red'
     }
@@ -1253,14 +1268,14 @@ function Save-Schedule {
             Set-ScheduledTask -TaskName $TaskName -Trigger $trigger -ErrorAction Stop | Out-Null
         }
     } catch {
-        Say "  Could not save the day and time: $($_.Exception.Message)" 'Red'
+        Say "  Could not save settings: $($_.Exception.Message)" 'Red'
     }
 }
 
 function Set-DaySetting {
     while ($true) {
         $in = "$(Read-Ask "Day, e.g. Sun or Sunday [$RunDay]")".Trim()
-        if (-not $in) { Say-Cancelled 'Day unchanged.'; return }
+        if (-not $in) { Say-Cancelled 'Day unchanged'; return }
         $match = @($Days | Where-Object { $in.Length -ge 2 -and $_.StartsWith($in, 'OrdinalIgnoreCase') })
         if ($match.Count -eq 1) { break }
         Say "  Not a day: $in" 'Yellow'
@@ -1273,7 +1288,7 @@ function Set-DaySetting {
 function Set-TimeSetting {
     while ($true) {
         $in = "$(Read-Ask "Time, 24-hour HH:mm [$RunAt]")".Trim()
-        if (-not $in) { Say-Cancelled 'Time unchanged.'; return }
+        if (-not $in) { Say-Cancelled 'Time unchanged'; return }
         if ($in -match '^([01]?\d|2[0-3]):([0-5]\d)$') { break }
         Say "  Not a time: $in (e.g. 23:45)" 'Yellow'
     }
@@ -1528,7 +1543,7 @@ while ($true) {
         switch ($choice) {
             '1' { if ((Get-TaskState) -eq '[off]') { Enable-WeeklyTask } else { Disable-WeeklyTask } }
             '2' { Invoke-Update }
-            '3' { if (Test-Path -LiteralPath $LogFile) { Start-Process notepad.exe -ArgumentList "`"$LogFile`"" } else { Say '  No log yet.' 'Gray' } }
+            '3' { if (Test-Path -LiteralPath $LogFile) { Start-Process notepad.exe -ArgumentList "`"$LogFile`"" } else { Say '  No log yet' 'Gray' } }
         }
     } catch {
         Say "  $($failed[$choice])" 'Red'

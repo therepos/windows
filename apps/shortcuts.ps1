@@ -16,7 +16,7 @@
 #   No admin. The list is apps/index.json in the repo (built by scripts/docgen-pages.py)
 # =============================================================================
 
-$Version   = '2027.01.02.6'
+$Version   = '2027.01.03.2'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/shortcuts.ps1'
 $IndexUrl  = 'https://github.com/therepos/windows/raw/main/apps/index.json'
 $Keys      = 'abcdefghijklmnopqrstuvwxyz'   # keys of a list's rows
@@ -115,6 +115,9 @@ $script:MenuTyped = $Host.Name -like '*ISE*'
 $script:BackKey = if ($script:MenuTyped) { '<' } else { 'Esc' }
 # The last question was left with Esc
 $script:AskBack = $false
+# A fact that the row of a switch does not show: under the title of the next menu, once
+$script:MenuNote = ''
+function Say-Above([string]$Text) { $script:MenuNote = $Text }
 # The title of a screen. The main menu's (the one without ' > ') shows the version after it
 function Write-Banner([string]$Title) {
     $script:MenuRows.Clear(); $script:MenuHead = $null
@@ -213,7 +216,15 @@ function Read-Menu([string]$Default = '', [switch]$Footer) {
     $cur = -1
     for ($i = 0; $i -lt $rows.Count; $i++) { if ($rows[$i].Key -eq $Default) { $cur = $i } }
     # A result's rows follow its rule; a menu's rows follow a blank line
-    if (-not $Footer) { Write-Host '' }
+    if (-not $Footer) {
+        if ($script:MenuNote) {
+            # A menu has one status line: under another one the note goes on from it
+            $top = try { [Console]::CursorTop } catch { 0 }
+            if ($top -eq $script:TitleEnd) { Say "  $script:MenuNote" 'Gray' } else { Say-More $script:MenuNote }
+            $script:MenuNote = ''
+        }
+        Write-Host ''
+    }
     Show-Menu $rows $cur
     $prompt = "Choose $(Get-MenuRange $rows)"
     $typed = $script:MenuTyped
@@ -432,7 +443,7 @@ function Read-Footer([string]$Again, [switch]$Stay) {
     Read-Menu '1' -Footer
 }
 # A question answered no, or left blank: says so, and the next Read-Footer shows the menu again at once
-function Say-Cancelled([string]$Text = 'Cancelled.') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
+function Say-Cancelled([string]$Text = 'Cancelled') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
 # Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
 function Read-Confirm([string]$Prompt) { return ("$(Read-Ask "$Prompt [y/N]")".Trim() -in 'y', 'yes') }
 # <<< menukey
@@ -521,7 +532,6 @@ function Switch-Shortcut([switch]$KeepCopy) {
                 if (Test-Path -LiteralPath $copy) { $script:ShortcutKept = [IO.File]::ReadAllBytes($copy) }
                 Remove-Item -LiteralPath $copy -Force -ErrorAction SilentlyContinue
             }
-            Say "  Shortcut removed." 'Green'
             return
         }
         New-Item -ItemType Directory -Path (Split-Path -Path $copy -Parent) -Force | Out-Null
@@ -539,13 +549,14 @@ function Switch-Shortcut([switch]$KeepCopy) {
             try { Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force -ErrorAction Stop } catch {}
         }
         Add-ProfileLine (Get-ShortcutLine)
-        $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
-        $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
-        if ($stale) { Say "  Could not download the latest version; kept the previous copy$v." 'Yellow' }
-        Say "  Shortcut added$v. In a new PowerShell window, type: $name" 'Green'
+        if ($stale) {
+            $v = Select-String -LiteralPath $copy -Pattern "^\`$Version\s*=\s*'([^']+)'" | Select-Object -First 1
+            $v = if ($v) { " (version $($v.Matches[0].Groups[1].Value))" } else { '' }
+            Say "  Could not download the latest version; kept the previous copy$v" 'Yellow'
+        }
         if ((Get-ExecutionPolicy) -in 'Restricted', 'AllSigned') {
             Say "  Windows policy blocks scripts here. Ask IT to allow RemoteSigned." 'Yellow'
-        }
+        } else { Say-Above "In a new PowerShell window, type: $name" }
     } catch {
         Say "  Could not change the shortcut: $($_.Exception.Message)" 'Red'
     }
@@ -595,7 +606,7 @@ function Enable-Script([string]$Name) {
         if ($fetched) { return }
         $v = Get-CopyVersion $Name
         $v = if ($v) { " (version $v)" } else { '' }
-        return @{ Text = "$Name on$v, but the download failed: this is the copy saved before."; Color = 'Yellow' }
+        return @{ Text = "$Name on$v, but the download failed: this is the copy saved before"; Color = 'Yellow' }
     } catch {
         return @{ Text = "Could not turn $Name on: $($_.Exception.Message)"; Color = 'Red' }
     }
@@ -665,8 +676,8 @@ function Show-Scripts {
         Clear-Host
         Write-Banner 'Shortcuts > Scripts'
         # One status line: what went wrong, else how to use the list. The rest goes on under it
-        $use = if ($items.Count) { "On: type its name at the PowerShell prompt to run it.$(if ($pages -gt 1) { " Page $($page + 1) of $pages" })" } else { 'Nothing to show.' }
-        $gone = 'Script list not loaded (no connection?): only shortcuts that are on.'
+        $use = if ($items.Count) { "On: type its name at the PowerShell prompt to run it$(if ($pages -gt 1) { ". Page $($page + 1) of $pages." })" } else { 'Nothing to show' }
+        $gone = 'Script list not loaded (no connection?): only shortcuts that are on'
         if ($note) {
             Say "  $($note.Text)" $note.Color
             if (-not $script:CatalogLoaded) { Say-More $gone }
@@ -704,7 +715,7 @@ function Show-Scripts {
 function Invoke-Update {
     $script:Reopen = $false
     $names = @(Get-OnNames)
-    if (-not $names.Count) { Say-Cancelled 'No shortcut is on.'; return }
+    if (-not $names.Count) { Say-Cancelled 'No shortcut is on'; return }
     $failed = 0
     foreach ($n in $names) {
         $ScriptUrl = Get-ScriptUrl $n
@@ -724,7 +735,7 @@ function Invoke-Update {
     Say ''
     if ($failed) { Say "  Completed: $($names.Count - $failed) updated, $failed failed. Check the connection and try again." 'Yellow' }
     else { Say "  Completed: $($names.Count) updated" 'Green' }
-    if ($script:Reopen) { Say-More 'Back opens the new version of Shortcuts.' }
+    if ($script:Reopen) { Say-More 'Back opens the new version of Shortcuts' }
 }
 
 # >>> layout
