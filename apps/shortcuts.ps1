@@ -16,7 +16,7 @@
 #   No admin. The list is apps/index.json in the repo (built by scripts/docgen-pages.py)
 # =============================================================================
 
-$Version   = '2027.01.01.5'
+$Version   = '2027.01.02'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/shortcuts.ps1'
 $IndexUrl  = 'https://github.com/therepos/windows/raw/main/apps/index.json'
 $PageSize  = 20
@@ -50,7 +50,7 @@ function Get-ScreenWidth {
     $w
 }
 # The [ASK?] tag in front of every question and typed value, where the tag of a message comes
-function Write-Ask { Write-Host '  [ASK?]' -ForegroundColor Cyan -NoNewline; Write-Host ' ' -NoNewline }
+function Write-Ask { Write-Host '  [ASK?]' -ForegroundColor Magenta -NoNewline; Write-Host ' ' -NoNewline }
 # A typed value: the tag, then Read-Host with the prompt
 function Read-Ask([string]$Prompt, [switch]$AsSecureString) {
     Write-Ask
@@ -517,7 +517,7 @@ function Invoke-Update {
             Say ("  {0,-14} {1}" -f $n, $v) 'Green'
         } else {
             $failed++
-            Say ("  {0,-14} download failed, kept the saved copy" -f $n) 'Red'
+            Say ("  {0,-14} not downloaded, kept the saved copy" -f $n) 'Red'
         }
     }
     Say ''

@@ -21,7 +21,7 @@ def ensure(pkg, import_name=None):
     except ImportError:
         print(f"This tool needs the Python package {pkg}, which is not installed.")
         if input(f"Install {pkg} now with pip? [y/N]: ").strip().lower() not in ("y", "yes"):
-            raise ImportError(f"{pkg} not installed. To install it yourself: python -m pip install {pkg}")
+            raise ImportError(f"{pkg} not installed. To install it by hand: python -m pip install {pkg}")
         pip = [sys.executable, "-m", "pip", "install"]
         for flags in ([], ["--user"], ["--break-system-packages"]):
             try:

@@ -22,7 +22,7 @@
 #   No PowerShell: chcp 65001, then dir "C:\Folder" /s /b /a-d > "%USERPROFILE%\Downloads\filelist.txt"
 # =============================================================================
 
-$Version   = '2027.01.01.5'
+$Version   = '2027.01.02'
 # Menus here are typed (PowerShell ISE has no keypress), so Back and More keep their keys
 $script:MenuTyped = $true
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/filemap.ps1'
@@ -59,7 +59,7 @@ function Get-ScreenWidth {
     $w
 }
 # The [ASK?] tag in front of every question and typed value, where the tag of a message comes
-function Write-Ask { Write-Host '  [ASK?]' -ForegroundColor Cyan -NoNewline; Write-Host ' ' -NoNewline }
+function Write-Ask { Write-Host '  [ASK?]' -ForegroundColor Magenta -NoNewline; Write-Host ' ' -NoNewline }
 # A typed value: the tag, then Read-Host with the prompt
 function Read-Ask([string]$Prompt, [switch]$AsSecureString) {
     Write-Ask
@@ -387,7 +387,7 @@ function Test-PathQuiet([string]$path, [string]$type = 'Any') {
 function Read-TargetFolder {
     $default = Get-DownloadsFolder
     Say ""
-    Say "  Which folder? Type or drag it here (a drive like Z:\ works too)." 'Cyan'
+    Say "  Folder: type or drag it here (a drive like Z:\ works too)." 'Cyan'
     while ($true) {
         $answer = Read-Ask "Folder [$default]"
         $path = if ([string]::IsNullOrWhiteSpace($answer)) { $default } else { [Environment]::ExpandEnvironmentVariables($answer.Trim().Trim('"').Trim("'")) }
@@ -822,7 +822,7 @@ function Test-RelPath([string]$rel) {
 
 function Read-PlanFile {
     Say ""
-    Say "  Plan file? A CSV with columns From and To (paths inside the two folders). Type or drag it here." 'Cyan'
+    Say "  Plan file: a CSV with columns From and To (paths inside the two folders). Type or drag it here." 'Cyan'
     while ($true) {
         $answer = "$(Read-Ask 'Plan (blank = cancel)')".Trim().Trim('"').Trim("'")
         if (-not $answer) { return '' }
@@ -981,7 +981,7 @@ function Start-Arrange {
     Show-PlanCounts $rows
     $failed = @($rows | Where-Object { $_.Status -like 'Failed*' -or $_.Status -in 'Changed since plan', 'Copy differs' }).Count
     Say ""
-    if ($failed) { Say ("  Completed: {0:N0} file(s) not copied correctly, see the log" -f $failed) 'Yellow' }
+    if ($failed) { Say ("  Completed: {0:N0} copied and checked, {1:N0} not copied correctly (see the log)" -f ($ready - $failed), $failed) 'Yellow' }
     else         { Say ("  Completed: {0:N0} file(s) copied and checked, originals untouched" -f $ready) 'Green' }
     Say "         Saved to: $dst" 'Gray'
     Say "         Log:      $log" 'Gray'
@@ -1017,7 +1017,7 @@ function Read-Choice([int]$Max, [string]$Default = '') {
         $c = "$(Read-Host "  Choose 0-$Max$(if ($Default) { " [$Default]" })")".Trim()
         if (-not $c) { $c = $Default }
         if ($valid -contains $c) { return $c }
-        Say "  Please type a number from 0 to $Max." 'Yellow'
+        Say "  Type a number from 0 to $Max." 'Yellow'
     }
 }
 function Set-WordSetting([string]$Field, [string]$What, [string]$None) {
@@ -1264,8 +1264,7 @@ $Target      = Read-TargetFolder
 $WithHash    = $false
 if ($choice -eq '1') {
     Say ""
-    Say "  Fingerprints show which files have the same content. Slower: every file is read," 'Gray'
-    Say "         and cloud-only files are downloaded first." 'Gray'
+    Say "  Fingerprints show which files have the same content. Slower: every file is read, and cloud-only files are downloaded first." 'Gray'
     $WithHash = ("$(Read-Ask 'Add fingerprints? y/n [n]')".Trim() -in 'y', 'yes')
 }
 $DisplayRoot = Get-DisplayRoot $Target

@@ -15,7 +15,7 @@
 #   PC only connects out, so a locked-down PC can Send and Fetch even when it cannot open a port
 # =============================================================================
 
-$Version   = '2027.01.01.5'
+$Version   = '2027.01.02'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/filesend.ps1'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'filesend'
 $Port      = 53318
@@ -51,7 +51,7 @@ function Get-ScreenWidth {
     $w
 }
 # The [ASK?] tag in front of every question and typed value, where the tag of a message comes
-function Write-Ask { Write-Host '  [ASK?]' -ForegroundColor Cyan -NoNewline; Write-Host ' ' -NoNewline }
+function Write-Ask { Write-Host '  [ASK?]' -ForegroundColor Magenta -NoNewline; Write-Host ' ' -NoNewline }
 # A typed value: the tag, then Read-Host with the prompt
 function Read-Ask([string]$Prompt, [switch]$AsSecureString) {
     Write-Ask
@@ -980,7 +980,7 @@ function Select-Host([string]$Action, [string]$Summary, [switch]$Pull) {
             Clear-Host
             Write-Banner "FILESEND > $Action"
             Say "  $Summary" 'Gray'
-            Say "  Searching..." 'DarkGray'
+            Say "  Searching..." 'Gray'
             $found = @(Find-Receivers $Settings.Peers | Select-Object -First 6)
         }
         Clear-Host
@@ -1206,11 +1206,11 @@ function Invoke-Receive {
     if (-not $code) { return 'back' }
     $dir  = Get-SaveDir
     Say ""
-    Say "  Share files for the other PC to Fetch? Drop them here, or a blank line to only receive." 'Cyan'
+    Say "  Files for the other PC to Fetch: drop them here, or a blank line to only receive." 'Cyan'
     $dropped = @(Read-DroppedPaths 'files to share' -AllowEmpty)
     $shareItems = @(); if ($dropped.Count) { $shareItems = @(Get-SendItems $dropped) }
     Enable-Firewall
-    if (Test-PublicNetwork) { Say "  This network is set to Public: Receive works on Private only (Settings > Network & internet > your network > Private)." 'Yellow' }
+    if (Test-PublicNetwork) { Say "  This network is set to Public: Receive works on Private only (Settings > Network & internet > network name > Private)." 'Yellow' }
     $listener = New-Object Net.Sockets.TcpListener ([Net.IPAddress]::Any, $Port)
     try { $listener.Start() }
     catch { Say "  Port $Port is busy: Receive is already open in another window." 'Red'; return }
@@ -1225,7 +1225,7 @@ function Invoke-Receive {
         Say ("  Sharing   {0} file{1}, {2} for Fetch" -f @($shareItems).Count, $(if (@($shareItems).Count -ne 1) { 's' }), (Format-Size $st)) 'Gray'
     }
     Say ""
-    Say "  Waiting. Any key stops." 'Cyan'
+    Say "  Waiting. Any key stops." 'Gray'
     Say ""
     try { while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) } } catch {}
     $seen = $false

@@ -19,7 +19,7 @@
 #   sweep and without emptying the Recycle Bin
 # =============================================================================
 
-$Version   = '2027.01.01.6'
+$Version   = '2027.01.02'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/cleanup.ps1'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'cleanup'
 $LocalCopy = Join-Path $ToolDir 'cleanup.ps1'
@@ -111,7 +111,7 @@ function Get-ScreenWidth {
     $w
 }
 # The [ASK?] tag in front of every question and typed value, where the tag of a message comes
-function Write-Ask { Write-Host '  [ASK?]' -ForegroundColor Cyan -NoNewline; Write-Host ' ' -NoNewline }
+function Write-Ask { Write-Host '  [ASK?]' -ForegroundColor Magenta -NoNewline; Write-Host ' ' -NoNewline }
 # A typed value: the tag, then Read-Host with the prompt
 function Read-Ask([string]$Prompt, [switch]$AsSecureString) {
     Write-Ask
@@ -722,9 +722,9 @@ function Invoke-Repair {
     $script:Progress = $null
     Say ''
     if ($failed) {
-        Say "  $failed step(s) found a problem they could not fix. Restart Windows and run Repair again." 'Yellow'
+        Say "  Completed: $($steps.Count - $failed) passed, $failed with a problem not fixed. Restart Windows and run Repair again." 'Yellow'
         Say "  Log: $LogFile" 'Gray'
-    } else { Say '  Windows is healthy.' 'Green' }
+    } else { Say '  Completed: Windows is healthy.' 'Green' }
 }
 
 # Windows notification (shown as from Windows PowerShell); only used by the scheduled clean

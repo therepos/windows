@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Purpose: Export VBA modules, ribbon XML and the .xlam from your Excel add-in
+# Purpose: Export VBA modules, ribbon XML and the .xlam from an Excel add-in
 # =============================================================================
 # Note:
 #   Double-click to run. Scans installed add-in paths and the script's own folder
@@ -37,7 +37,7 @@ def ensure_oletools():
     print("\nThis tool needs the Python package oletools, which is not installed.")
     answer = input("Install oletools now with pip? [y/N]: ").strip().lower()
     if answer not in ("y", "yes"):
-        print("Not installed. To install it yourself: python -m pip install oletools")
+        print("Not installed. To install it by hand: python -m pip install oletools")
         pause()
         sys.exit(1)
     try:
@@ -316,7 +316,7 @@ def main():
 
     print()
     print("=" * 40)
-    print("  Done!")
+    print("  Completed: add-in file copied, other parts as listed above")
     print("=" * 40)
     pause()
 

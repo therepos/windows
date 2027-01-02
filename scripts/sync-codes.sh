@@ -45,7 +45,7 @@ function Get-ScreenWidth {
     $w
 }
 # The [ASK?] tag in front of every question and typed value, where the tag of a message comes
-function Write-Ask { Write-Host '  [ASK?]' -ForegroundColor Cyan -NoNewline; Write-Host ' ' -NoNewline }
+function Write-Ask { Write-Host '  [ASK?]' -ForegroundColor Magenta -NoNewline; Write-Host ' ' -NoNewline }
 # A typed value: the tag, then Read-Host with the prompt
 function Read-Ask([string]$Prompt, [switch]$AsSecureString) {
     Write-Ask
@@ -698,7 +698,7 @@ $Categories = [ordered]@{
             'Suspicious files may be uploaded to the vendor for analysis',
             'Network protection modules check the addresses programs connect to')
         NotSees = @(
-            'Typically keeps no record of what you do with clean files',
+            'Typically keeps no record of activity on clean files',
             'Keystrokes and the screen')
         React = 'Usually a malware scan of the test file when it was written or read, not monitoring of the transfer.'
     }

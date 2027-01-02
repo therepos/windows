@@ -14,7 +14,7 @@
 # =============================================================================
 
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/lagcheck.ps1'
-$Version   = '2027.01.01.5'
+$Version   = '2027.01.02'
 
 # >>> elevate
 function Test-Admin {
@@ -89,7 +89,7 @@ function Get-ScreenWidth {
     $w
 }
 # The [ASK?] tag in front of every question and typed value, where the tag of a message comes
-function Write-Ask { Write-Host '  [ASK?]' -ForegroundColor Cyan -NoNewline; Write-Host ' ' -NoNewline }
+function Write-Ask { Write-Host '  [ASK?]' -ForegroundColor Magenta -NoNewline; Write-Host ' ' -NoNewline }
 # A typed value: the tag, then Read-Host with the prompt
 function Read-Ask([string]$Prompt, [switch]$AsSecureString) {
     Write-Ask
@@ -1071,7 +1071,7 @@ $LagSections = @(
             ("Query '{0}': {1} ms, {2} rows {3}" -f $q.Name, $ms, $n, $(if ($err) { "ERROR $(Short $err 150)" } else { '' }))
             if ($ms -ge 2000) { Add-Flag "Search index query '$($q.Name)' took $ms ms (index busy or broken)." 'search' }
             if ($err) { Add-Flag "Search index query '$($q.Name)' failed: $(Short $err 100)" 'search' }
-            elseif ($n -eq 0 -and $q.Name -eq 'anything in user profile') { Add-Flag "The search index returns nothing for the user profile: user files are not indexed (index empty or rebuilding)." 'search' 'your files are not in the index' }
+            elseif ($n -eq 0 -and $q.Name -eq 'anything in user profile') { Add-Flag "The search index returns nothing for the user profile: user files are not indexed (index empty or rebuilding)." 'search' 'personal files are not in the index' }
         }
         $conn.Close()
     } catch { "Could not open the Windows Search index: $($_.Exception.Message)"; Add-Flag "Windows Search index cannot be opened: $(Short $_.Exception.Message 120)" 'search' }
@@ -1500,24 +1500,24 @@ $a = 0; $b = 0; $d = 0; $c.NumberOfItemsToIndex([ref]$a, [ref]$b, [ref]$d)
 # Flags without a key are notes: counted on screen, listed in the report only
 $LagAdvice = @{
     restart  = @{ Rank = 1; Say = 'Windows has not had a real restart'; Do = 'Restart now (Start > Power > Restart, not Shut down).' }
-    memory   = @{ Rank = 1; Say = 'Memory is full, so Windows keeps moving things to disk'; Do = 'Close apps and browser tabs you do not need, then Restart.' }
+    memory   = @{ Rank = 1; Say = 'Memory is full, so Windows keeps moving things to disk'; Do = 'Close unneeded apps and browser tabs, then Restart.' }
     leak     = @{ Rank = 1; Say = 'A system component is hoarding memory (a leak)'; Do = 'Restart (not Shut down). If it returns, show IT the report.' }
     cpu      = @{ Rank = 1; Say = 'A program keeps the processor busy'; Do = 'Close it, or wait if it is an update or a virus scan.' }
     slowcpu  = @{ Rank = 1; Say = 'The processor is running slowed down (heat or power saving)'; Do = 'Plug in the charger, let it cool, keep the air vents clear.' }
     disk     = @{ Rank = 1; Say = 'The disk is slow or busy'; Do = 'If it stays after a Restart, the disk needs replacing (with an SSD).' }
-    diskbad  = @{ Rank = 1; Say = 'The disk reports faults'; Do = 'Back up your files now, then have the disk replaced.' }
+    diskbad  = @{ Rank = 1; Say = 'The disk reports faults'; Do = 'Back up all files now, then have the disk replaced.' }
     diskfull = @{ Rank = 1; Say = 'The disk is almost full'; Do = "Free up space (the 'cleanup' script helps)." }
     frozen   = @{ Rank = 1; Say = 'A program is frozen'; Do = 'Close it (Task Manager > End task).' }
     graphics = @{ Rank = 1; Say = 'The graphics driver is missing or faulty'; Do = 'Install the graphics driver from the PC maker.' }
     update   = @{ Rank = 1; Say = 'Windows is installing updates in the background'; Do = 'Let it finish, then Restart.' }
     lowram   = @{ Rank = 2; Say = 'This PC has little memory'; Do = 'Keep fewer apps open, or add memory.' }
-    security = @{ Rank = 2; Say = 'Security software slows every program start and file open'; Do = 'On a work PC this is normal (ask IT). On your own PC, keep one antivirus and remove the rest.' }
+    security = @{ Rank = 2; Say = 'Security software slows every program start and file open'; Do = 'On a work PC this is normal (ask IT). On a personal PC, keep one antivirus and remove the rest.' }
     twoav    = @{ Rank = 2; Say = 'Two antivirus programs run at once'; Do = 'Keep one antivirus: uninstall the extra one, or ask IT on a work PC.' }
-    startup  = @{ Rank = 2; Say = 'Many programs start with Windows'; Do = 'Turn off those you do not need: Task Manager > Startup apps.' }
-    boot     = @{ Rank = 2; Say = 'Starting Windows takes long'; Do = 'Turn off startup apps you do not need: Task Manager > Startup apps.' }
+    startup  = @{ Rank = 2; Say = 'Many programs start with Windows'; Do = 'Turn off the unneeded ones: Task Manager > Startup apps.' }
+    boot     = @{ Rank = 2; Say = 'Starting Windows takes long'; Do = 'Turn off unneeded startup apps: Task Manager > Startup apps.' }
     search   = @{ Rank = 2; Say = 'Windows search is not working properly'; Do = 'Restart. If it stays, rebuild the index: Settings > Search > Searching Windows.' }
-    desktop  = @{ Rank = 2; Say = 'The desktop (Explorer, Start menu) is struggling'; Do = 'Restart. If it stays, show the report to whoever helps you.' }
-    network  = @{ Rank = 2; Say = 'Slow network lookups make search and file windows wait'; Do = 'Check Wi-Fi or VPN; disconnect network drives you no longer use.' }
+    desktop  = @{ Rank = 2; Say = 'The desktop (Explorer, Start menu) is struggling'; Do = 'Restart. If it stays, show the report to whoever supports this PC.' }
+    network  = @{ Rank = 2; Say = 'Slow network lookups make search and file windows wait'; Do = 'Check Wi-Fi or VPN; disconnect unused network drives.' }
     driver   = @{ Rank = 2; Say = 'A hardware driver is misbehaving'; Do = 'Install driver and BIOS updates from the PC maker.' }
     diskhot  = @{ Rank = 2; Say = 'The disk is running hot'; Do = 'Make sure the vents are clear and the laptop is on a hard surface.' }
 }

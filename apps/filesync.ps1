@@ -24,7 +24,7 @@
 #   Folders are kept only while the window is open (fine on a shared PC). No admin, no downloads
 # =============================================================================
 
-$Version      = '2027.01.01.5'
+$Version      = '2027.01.02'
 $ToolDir      = Join-Path $env:LOCALAPPDATA 'filesync'
 $ScriptUrl    = 'https://github.com/therepos/windows/raw/main/apps/filesync.ps1'
 $Preview      = 10                      # lines shown before "... and N more"
@@ -60,7 +60,7 @@ function Get-ScreenWidth {
     $w
 }
 # The [ASK?] tag in front of every question and typed value, where the tag of a message comes
-function Write-Ask { Write-Host '  [ASK?]' -ForegroundColor Cyan -NoNewline; Write-Host ' ' -NoNewline }
+function Write-Ask { Write-Host '  [ASK?]' -ForegroundColor Magenta -NoNewline; Write-Host ' ' -NoNewline }
 # A typed value: the tag, then Read-Host with the prompt
 function Read-Ask([string]$Prompt, [switch]$AsSecureString) {
     Write-Ask
@@ -914,7 +914,7 @@ function Invoke-Update([bool]$AtoB, [bool]$BtoA, $c = $null) {
     $other = @($c.Different | Where-Object { (-not $AtoB -and $_.Newer -eq 'A') -or (-not $BtoA -and $_.Newer -eq 'B') })
     Say ""
     if ($tied.Count) {
-        Show-List 'SAME DATE, DIFFERENT CONTENT - LEFT ALONE, CHECK THESE YOURSELF' @($tied | ForEach-Object { $_.Path }) 'Yellow'
+        Show-List 'SAME DATE, DIFFERENT CONTENT - LEFT ALONE, CHECK THESE BY HAND' @($tied | ForEach-Object { $_.Path }) 'Yellow'
         Say ""
     }
     if ($other.Count) {
