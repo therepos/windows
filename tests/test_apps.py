@@ -91,6 +91,10 @@ function Read-Ask { "$Tmp/to" } function Read-Confirm { throw 'needs Enter' }
         self.shows("1 /new.txt", out)
         self.assertNotIn("INFO", out)
 
+    def test_result_of_a_step_clears_the_live_line(self):
+        out = self.run_code("filesend", "Write-LiveLine 'Connecting'\nWrite-StepResult $false 'Not sent' ([TimeSpan]::Zero)")
+        self.assertRegex(out, r"Connecting +\n +\n\[FAIL\] Not sent")
+
     def test_app_update_waits_in_the_live_line(self):
         out = self.run_code("appupdate", """
 function Test-Running { $script:asked++; $script:asked -lt 3 }

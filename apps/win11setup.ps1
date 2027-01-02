@@ -504,6 +504,7 @@ function Wait-WithSpinner([scriptblock]$IsDone, [string]$Label = '') {
 # "[ OK ] <label>  m:ss" or "[FAIL] <label>  m:ss"
 function Write-StepResult([bool]$Ok, [string]$Label, [TimeSpan]$Elapsed) {
     if ($script:ProgressHidden) { return }
+    if ($script:LiveOn) { Clear-LiveLine }
     if ($Ok) { Write-Host '[ OK ]' -ForegroundColor Green -NoNewline } else { Write-Host '[FAIL]' -ForegroundColor Red -NoNewline }
     Write-Host (' {0,-34} ' -f $Label) -NoNewline
     Write-Host (Format-Elapsed $Elapsed) -ForegroundColor DarkGray
@@ -746,9 +747,7 @@ if (Get-Command winget.exe -ErrorAction SilentlyContinue) {
         # winget install fails on an app that is already there and up to date
         Write-LiveLine (Get-StepText "Checking $name")
         & winget.exe list --id $app.Id -e --accept-source-agreements --disable-interactivity *> $null
-        $there = $LASTEXITCODE -eq 0
-        Clear-LiveLine
-        if ($there) {
+        if ($LASTEXITCODE -eq 0) {
             Write-StepResult $true "$name already installed" ([TimeSpan]::Zero)
             continue
         }
