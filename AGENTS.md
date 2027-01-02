@@ -167,7 +167,7 @@ All screens look the same here and in therepos/proxmox, and proxmox sets the loo
 colours and spacing. A rule that differs here says why; anything else that differs is a mistake.
 
 - Five tags, each 6 wide. Four are added by `Say` from the colour: `[ OK ]` (Green) done or as it should be, `[INFO]` (Gray) a
-  neutral fact, a wait, `Cancelled.` or `Skipped.`, `[WARN]` (Yellow) take care, or an entry to correct, `[FAIL]` (Red) it did
+  neutral fact, `Cancelled.` or `Skipped.`, `[WARN]` (Yellow) take care, or an entry to correct, `[FAIL]` (Red) it did
   not work. The fifth, `[ASK?]` (Magenta), comes before a question or a value to type.
 - A screen starts at the left edge and is 79 wide, or as wide as a narrower window (`Get-ScreenWidth`): the rules of `Write-Banner` and `Read-Footer`
   are that wide, and `Say` continues a message that is wider under its own text, cut at a space, never a script by hand.
@@ -175,7 +175,8 @@ colours and spacing. A rule that differs here says why; anything else that diffe
   from it is a `Say-More` line.
 - The text says the result without repeating the tag: no `DONE`, `FAILED`, `Error:`, `Warning:`. The last line of a job
   with several steps or items starts with `Completed:` and gives what worked and what did not (`Completed: 3 updated, 1 failed`),
-  never `3 of 4`, which reads as progress. It is Yellow when anything failed; `Nothing to copy` is Gray (lint checks both). One plain action does not (`Firewall rule added.`).
+  never `3 of 4`, which reads as progress. It is Yellow when anything failed; `Nothing to copy` is Gray (lint checks both).
+  One plain action has no `Completed:` (`Firewall rule added.`).
 - All other text on a screen (a line that goes on, a list, a heading above a question, a path) has no tag and starts under
   the message text, 7 in (the 6 of the tag and a space), through `Say-More`, never typed spaces and never in a colour (lint
   checks): `Say-More '  - item'` for a list, `-Whole` for a path or command to copy. A result starts right under its title and
