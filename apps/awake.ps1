@@ -625,7 +625,7 @@ function Import-Settings {
 function Save-Settings {
     try {
         New-Item -ItemType Directory -Path $ToolDir -Force | Out-Null
-        $Settings | ConvertTo-Json | Set-Content -LiteralPath $SettingsFile -Encoding UTF8
+        $Settings | ConvertTo-Json | Set-Content -LiteralPath $SettingsFile -Encoding UTF8 -ErrorAction Stop
     } catch { Say "  Could not save settings: $($_.Exception.Message)" 'Red' }
 }
 function Get-HoursText([int]$Hours) { if (-not $Hours) { 'never' } elseif ($Hours -eq 1) { '1 hour' } else { "$Hours hours" } }

@@ -1073,7 +1073,7 @@ function Close-Job([string[]]$Steps) {
 function Copy-Missing([string]$FromName, [string]$ToName, $Source, [string[]]$Missing) {
     $to = $Settings."Folder$ToName"
     Say ""
-    if (-not $Missing.Count) { Say "  $FromName -> ${ToName}: nothing to copy, $ToName already has every file in $FromName." 'Green'; return 'none' }
+    if (-not $Missing.Count) { Say "  $FromName -> ${ToName}: nothing to copy, $ToName already has every file in $FromName." 'Gray'; return 'none' }
     $title = "$FromName -> ${ToName}: FILES TO COPY"
     Show-List $title $Missing
     Say ""

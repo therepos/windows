@@ -1215,7 +1215,7 @@ function Import-Settings {
 function Save-Settings {
     try {
         New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($SettingsFile)) -Force | Out-Null
-        $Settings | ConvertTo-Json | Set-Content -LiteralPath $SettingsFile -Encoding UTF8
+        $Settings | ConvertTo-Json | Set-Content -LiteralPath $SettingsFile -Encoding UTF8 -ErrorAction Stop
     } catch { Say "  Could not save settings: $($_.Exception.Message)" 'Red' }
 }
 function Format-Words([string]$text, [string]$none) {

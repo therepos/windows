@@ -20,7 +20,7 @@ $script:LiveFrame = 0
 function Start-Sleep { }
 function Get-ConsoleWidth { 79 }
 """
-COLOURS = "function Write-Host($Text, $ForegroundColor, $BackgroundColor, [switch]$NoNewline) { [Console]::Write($(if (\"$Text\".Trim()) { \"<$ForegroundColor>\" }) + $Text + $(if (-not $NoNewline) { \"`n\" })) }\n"
+COLOURS = "function Write-Host($Text, $ForegroundColor, $BackgroundColor, [switch]$NoNewline) { [Console]::Write($(if ($ForegroundColor -and \"$Text\".Trim()) { \"<$ForegroundColor>\" }) + $Text + $(if (-not $NoNewline) { \"`n\" })) }\n"
 
 
 class Apps(unittest.TestCase):
@@ -102,6 +102,26 @@ Say-More "$($open.Count)"
         self.shows("Closing chrome (PID 5) [", out)
         self.shows("] 1 of 2 Waiting for the apps to close 0:00", out)
         self.assertNotIn("Force", out)
+
+    def test_failed_save_of_settings_says_the_same(self):
+        for app, save in {"addinsetup": "Save-Settings", "agentinfo": "[void](Save-Settings @{ a = 1 })", "appupdate": "Save-Schedule", "awake": "Save-Settings",
+                          "cleanup": "Save-Settings", "filemap": "Save-Settings", "filesend": "Export-Settings", "zipper": "Export-Settings"}.items():
+            with self.subTest(app=app):
+                # The settings file is a folder, so it cannot be written
+                out = self.run_code(app, f"$ToolDir = $Tmp; $SettingsFile = \"$Tmp/settings.json\"; $Settings = @{{ a = 1 }}\nNew-Item -ItemType Directory $SettingsFile -Force | Out-Null\n{save}", colours=True)
+                self.shows("<Red>[FAIL] Could not save settings: ", out)
+
+    def test_cleanup_with_a_failure_ends_yellow(self):
+        code = "$ToolDir = $Tmp; $LogFile = \"$Tmp/log\"; $QuickCategories = @(); $Settings = @{ Sweep = $false }; $env:SystemDrive = 'C:'\nfunction Get-FreeBytes { 5 } function Read-Confirm { $false } function Clear-TempFolders { }\n"
+        out = self.run_code("cleanup", code + "function Invoke-DiskCleanup { throw 'stopped after 30 minutes' }\nInvoke-Clean", colours=True)
+        self.shows("<Yellow>[WARN] Completed: nothing more to free on C:, 1 failed", out)
+        out = self.run_code("cleanup", code + "function Invoke-DiskCleanup { }\nInvoke-Clean", colours=True)
+        self.assertTrue(out.rstrip().endswith("Completed: nothing more to free on C:"), out)
+        self.shows("<Green>[ OK ]", out)
+
+    def test_filesync_nothing_to_copy_is_gray(self):
+        out = self.run_code("filesync", "$Settings = @{ FolderA = 'a'; FolderB = 'b' }\nCopy-Missing 'A' 'B' @{} @()", colours=True)
+        self.shows("<Gray>[INFO] A -> B: nothing to copy", out)
 
 
 if __name__ == "__main__":

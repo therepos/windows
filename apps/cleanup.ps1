@@ -725,7 +725,7 @@ function Import-Settings {
 function Save-Settings {
     try {
         New-Item -ItemType Directory -Path $ToolDir -Force | Out-Null
-        $Settings | ConvertTo-Json | Set-Content -LiteralPath $SettingsFile -Encoding UTF8
+        $Settings | ConvertTo-Json | Set-Content -LiteralPath $SettingsFile -Encoding UTF8 -ErrorAction Stop
     } catch { Say "  Could not save settings: $($_.Exception.Message)" 'Red' }
 }
 
@@ -738,7 +738,7 @@ function Invoke-Work([string]$Label, [scriptblock]$Work) {
     $ok = $true; $note = ''
     if ($script:Progress) { $script:Progress.Label = $Label }
     Write-LiveLine (Get-StepText $Label) $sw.Elapsed
-    try { $note = "$(& $Work)" } catch { $ok = $false; $note = $_.Exception.Message }
+    try { $note = "$(& $Work)" } catch { $ok = $false; $note = $_.Exception.Message; $script:WorkFailed++ }
     $text = if ($note) { "${Label}: $note" } else { $Label }
     Clear-LiveLine
     Write-StepResult $ok $text $sw.Elapsed
@@ -886,6 +886,7 @@ function Invoke-Clean([switch]$Deep, [switch]$NoSweep) {
     }
     $total = 2 + [int]$sweep + [int]$emptyBin + [int][bool]$Deep
     $i = 0
+    $script:WorkFailed = 0
     if ($sweep) {
         $i++; $script:Progress = @{ Index = $i; Total = $total }
         Invoke-Work 'Sweep desktop' { Invoke-Sweep }
@@ -910,7 +911,7 @@ function Invoke-Clean([switch]$Deep, [switch]$NoSweep) {
     $text = if ($freed -gt 1MB) { "Freed $(Format-Size $freed) on $env:SystemDrive" } else { "Nothing more to free on $env:SystemDrive" }
     Write-LogLine $text
     Say ''
-    Say "  Completed: $($text.Substring(0, 1).ToLower())$($text.Substring(1))" 'Green'
+    Say "  Completed: $($text.Substring(0, 1).ToLower())$($text.Substring(1))$(if ($script:WorkFailed) { ", $script:WorkFailed failed" })" $(if ($script:WorkFailed) { 'Yellow' } else { 'Green' })
     if ($oldNote) { Say $oldNote 'Gray' }
     if ($Deep -and $script:StoreFailed) {
         Say '  Component store not finished. Restart Windows, then try again.' 'Yellow'

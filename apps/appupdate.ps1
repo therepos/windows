@@ -1074,7 +1074,7 @@ function Invoke-Update {
         if ($script:RebootNeeded) { $summary += ', restart needed' }
         Log "==== Done: $summary ====" -FileOnly
         Say ''
-        Say "  Completed: $summary" $(if ($n.failed) { 'Red' } else { 'Green' })
+        Say "  Completed: $summary" $(if ($n.failed) { 'Yellow' } else { 'Green' })
         Save-Last $summary
     } catch {
         Log 'The update stopped. Try again.' 'Red'
@@ -1256,7 +1256,7 @@ function Save-Schedule {
             Set-ScheduledTask -TaskName $TaskName -Trigger $trigger -ErrorAction Stop | Out-Null
         }
     } catch {
-        Say "  Could not save the day and time: $($_.Exception.Message)" 'Red'
+        Say "  Could not save settings: $($_.Exception.Message)" 'Red'
     }
 }
 

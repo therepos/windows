@@ -1262,7 +1262,7 @@ function Save-Settings($set) {
         $set | ConvertTo-Json | Set-Content -LiteralPath $SettingsFile -Encoding ASCII -ErrorAction Stop
         return $true
     } catch {
-        Say "  Could not save the settings: $(Get-ErrorText $_)" 'Red'
+        Say "  Could not save settings: $(Get-ErrorText $_)" 'Red'
         return $false
     }
 }

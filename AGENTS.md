@@ -175,7 +175,7 @@ colours and spacing. A rule that differs here says why; anything else that diffe
   from it is a `Say-More` line.
 - The text says the result without repeating the tag: no `DONE`, `FAILED`, `Error:`, `Warning:`. The last line of a job
   with several steps or items starts with `Completed:` and gives what worked and what did not (`Completed: 3 updated, 1 failed`),
-  never `3 of 4`, which reads as progress; one plain action does not (`Firewall rule added.`).
+  never `3 of 4`, which reads as progress. It is Yellow when anything failed; `Nothing to copy` is Gray (lint checks both). One plain action does not (`Firewall rule added.`).
 - All other text on a screen (a line that goes on, a list, a heading above a question, a path) has no tag and starts under
   the message text, 7 in (the 6 of the tag and a space), through `Say-More`, never typed spaces and never in a colour (lint
   checks): `Say-More '  - item'` for a list, `-Whole` for a path or command to copy. A result starts right under its title and
@@ -234,7 +234,8 @@ colours and spacing. A rule that differs here says why; anything else that diffe
   puts `1 <Action>` above them, and Enter runs it again on a fresh screen: the one row that therepos/proxmox does not have. One-shot tools
   run once and end at the prompt, with no pause.
 - PowerShell ISE reads no single key, so there the same rows are answered by typing, and Back is `<` and Enter, shown as `<  Back`.
-- Settings is a submenu `<Tool> > Settings`, saved between runs; blank keeps the current value.
+- Settings is a submenu `<Tool> > Settings`, saved between runs; blank keeps the current value. A failed save says
+  `Could not save settings: <reason>` (lint checks).
 - As few keys as possible: a switch or a setting is one pick and the same menu shows again at once, on any menu and at any
   depth, as in therepos/proxmox. Its row shows the result (`[on]`/`[off]` or the new value), so its branch ends with
   `Read-Footer -Stay`, which stops only after a warning or failure; the menu keeps the picked row highlighted (pass the

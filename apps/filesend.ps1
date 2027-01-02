@@ -555,7 +555,7 @@ function Export-Settings {
     try {
         New-Item -ItemType Directory -Path $ToolDir -Force -ErrorAction Stop | Out-Null
         $Settings | ConvertTo-Json | Set-Content -LiteralPath $SettingsFile -Encoding UTF8 -ErrorAction Stop
-    } catch { Say "  Settings not saved: $($_.Exception.Message)" 'Red' }
+    } catch { Say "  Could not save settings: $($_.Exception.Message)" 'Red' }
 }
 
 function Read-NewCode([string]$Prompt) {

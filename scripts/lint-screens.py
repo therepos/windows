@@ -123,6 +123,16 @@ class Unit:
             says(SWITCHED)
         if re.search(r"\.\.\.?$", plain) and re.search(r"\w", words(s.raw)) and not re.search(r"\.Substring\([^<]*>>\.+$", s.raw) and kind != "ask":
             says("a wait shows the live line: Write-LiveLine 'Searching', then Clear-LiveLine; no dots at the end")
+        # The same colour and words for the same thing, in every script
+        if kind == "say":
+            colours = {fill(t).lower() for t in c["args"][1][0]} if len(c["args"]) > 1 else {"gray"}
+            if plain.startswith("Completed:") and ("red" in colours or "failed" in plain and colours == {"green"}):
+                says("a job with failures ends Yellow: Red is for what did not work at all")
+            if re.search(r"\bnothing to \w+", plain, re.I) and colours & {"green", "yellow", "red"}:
+                says("'Nothing to copy' is a neutral fact: Gray")
+            saves = any(x["func"] == c["func"] and "$settingsfile" in x["src"].lower() for x in self.named("set-content"))
+            if (saves and "red" in colours or re.search(r"\bsettings?\b", plain, re.I)) and re.search(r"\bnot (?:be )?saved?\b|\bcannot save", plain, re.I) and not plain.startswith("Could not save settings:"):
+                says("a failed save of settings says: Could not save settings: <reason>")
         if kind == "say" and s.colour in ("gray", "") and WAIT.search(re.sub(r"\.$", "", plain)):
             says("a wait shows the live line only, no message too: Write-LiveLine 'Reading A'")
         if re.match(r"\[(?: OK |INFO|WARN|FAIL|ASK\?|[A-Z]{2,7}|[!*+xi-])\]", plain):
@@ -220,6 +230,8 @@ class Unit:
             if (name in ("set-content", "add-content", "out-file", ">") or method.startswith(("writeall", "appendall")) and len(c["args"]) < 3) \
                     and re.search(r"\$profile\b", src + str(c["args"]) + str(c["named"]), re.I):
                 self.bad(c, "never write a profile like this (5.1 changes its encoding): Add-ProfileLine and Remove-ProfileLine (shortcut block)")
+            if name == "set-content" and "$settingsfile" in src.lower() and not re.search(r"-ErrorAction Stop\b", src, re.I):
+                self.bad(c, "a failed save must be seen: Set-Content ... -ErrorAction Stop, so catch says 'Could not save settings'")
             if name == "split-path" and "literalpath" in c["named"] and len(c["named"]) > 1:
                 self.bad(c, "Split-Path -LiteralPath cannot take -Parent/-Leaf in 5.1: use [IO.Path]::GetDirectoryName / GetFileName")
             if name == "$?":
