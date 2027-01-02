@@ -15,10 +15,12 @@ windows
 │   ├── index.json
 │   └── win11setup.json
 ├── references
-└── scripts
-    ├── sync-codes.sh
-    ├── lint.sh
-    └── docgen-pages.py
+├── scripts
+│   ├── sync-codes.sh
+│   ├── lint.sh
+│   ├── lint-screens.py
+│   └── docgen-pages.py
+└── tests
 ```
 
 - **AGENTS.md** - the rules every script follows.
@@ -29,7 +31,9 @@ windows
 - **references** - explainers shown on the script page's site.
 - **sync-codes.sh** - script with the block `# >>> name` and `# <<< name` gets the same code.
 - **lint.sh** - checks every script against `AGENTS.md` and fixes what is safe to fix.
+- **lint-screens.py** - the part of the lint that reads what a script shows: messages, questions, menus and titles.
 - **docgen-pages.py** - builds the script page and `index.json` from the top lines of each script.
+- **tests** - proves that the lint finds each mistake.
 
 ## Shared
 

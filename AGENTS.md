@@ -63,7 +63,7 @@ These apply in every therepos repo. This repo's own rules, outside this section,
 
 ## Layout
 
-- Root: docs only (`AGENTS.md`, `CLAUDE.md`, `README.md`), plus `apps/`, `references/`, `scripts/`, `.github/`.
+- Root: docs only (`AGENTS.md`, `CLAUDE.md`, `README.md`), plus `apps/`, `references/`, `scripts/`, `tests/`, `.github/`.
 - `README.md`: recall notes (Shared rules > Documents). A new block or top-level file gets a line in its tree and a note.
 - `references/<name>.html`: standalone explainers (not scripts), copied as-is into the pages site by
   `docgen-pages.py` and linked from `README.md` under References; light/dark via `prefers-color-scheme`, ASCII
@@ -73,6 +73,7 @@ These apply in every therepos repo. This repo's own rules, outside this section,
   live in a private repo, never here.
 - `scripts/` (repo helpers, never run by users): `sync-codes.sh` shared blocks, `lint.sh` checks and safe
   fixes, `docgen-pages.py` the script page (therepos.github.io/windows, built and deployed by CI).
+- `tests/`: plants each mistake that `scripts/lint.sh` and its helper `lint-screens.py` must find; CI runs it after the lint.
 - Script page: title `Windows Scripts`, one row per script (its file name without the extension, e.g. `filemap`,
   purpose, icon buttons: copy command for bootstrap scripts, download for every script; hover text `Copy command` /
   `Download .<ext>`), GitHub icon link in the footer.
@@ -183,7 +184,7 @@ colours and spacing. A rule that differs here says why; anything else that diffe
   `# Purpose:` line (shown by `shortcuts.ps1`) included: name the thing instead (`Zip password needed once`, not
   `Your zip password is needed once`). Comments and docs are not covered. A word the script matches, or text quoted from
   another program, stays as it is: end that line with `# not own text`.
-- Lint checks hand-written tags, repeated tags and own live lines.
+- Lint checks hand-written tags, repeated tags, own live lines and job counters printed as lines (`[3/40]`).
 
 ## Menus (see zipper.ps1)
 
@@ -195,7 +196,7 @@ colours and spacing. A rule that differs here says why; anything else that diffe
   them itself (lint checks). Exit ends the script and leaves the PowerShell prompt (`break` / `return`, never
   `[Environment]::Exit`; lint checks).
 - Three keys are the same on every screen: Esc is `Back`, one screen at a time, `>` or Right is `More` (drawn last, `More` above `Back`;
-  neither has a number) and `0` exits. In a menu `<` and Left go back too, without being shown. Every menu but the main one has `Back`;
+  neither has a number) and `0` exits. In a menu `<` and Left go back too, without being shown. Every menu but the main one has `Back` (lint checks);
   on the main menu Esc does nothing. There is no key that jumps to the main menu: the title shows how many times Esc goes back.
 - Each key is a DarkGray block 5 wide; Back, More and Exit labels are dimmed. The key Enter picks (the default, the last
   choice) is a White block; Up/Down move it, Space or Enter picks it. The prompt `Choose 0-N [x]` is made from the rows; one
@@ -208,10 +209,10 @@ colours and spacing. A rule that differs here says why; anything else that diffe
 - A title is the full path from the script's main menu, on every screen: `Zipper > Settings > Password` (lint checks that it starts with the main menu's
   title).
 - One title per screen. Choosing an action clears the screen and shows `Write-Banner '<Tool> > <Option>'` above
-  its result; the action prints no title of its own. Log markers (`==== Update started ====`) go to the log file only;
+  its result, `<Option>` as its row says it (lint checks); the action prints no title of its own. Log markers (`==== Update started ====`) go to the log file only;
   a menu value such as `last: 2026-12-21 23:45` shows the date and time only, counts stay in the log.
 - Repeated-use tools end the result with `Read-Footer`: a rule, then ` Esc  Back` and `0 Exit`, Back
-  highlighted, so Enter shows the menu it came from with the last choice as default (`1` too, from habit). Navigation
+  highlighted, so Enter shows the menu it came from with the last choice as default (lint checks; `1` too, from habit). Navigation
   (Settings, Back) skips it. An action the user repeats (zipper's Zip, Unzip) ends with `Read-Footer -Again '<Action>'`, which
   puts `1 <Action>` above them, and Enter runs it again on a fresh screen: the one row that therepos/proxmox does not have. One-shot tools
   run once and end at the prompt, with no pause.

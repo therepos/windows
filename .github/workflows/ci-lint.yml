@@ -86,3 +86,7 @@ jobs:
 
       - name: Lint
         run: bash scripts/lint.sh ${{ steps.scope.outputs.args }}
+
+      - name: Test the lint
+        if: ${{ !cancelled() }}
+        run: python3 -m unittest discover -s tests
