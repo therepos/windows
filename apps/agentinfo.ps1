@@ -14,7 +14,7 @@
 #   The list of agents alone: sysinfo, option 4
 # =============================================================================
 
-$Version      = '2027.01.02.4'
+$Version      = '2027.01.02.5'
 $ScriptUrl    = 'https://github.com/therepos/windows/raw/main/apps/agentinfo.ps1'
 $ToolDir      = Join-Path $env:LOCALAPPDATA 'agentinfo'
 # In ProgramData, so an admin window of another account reads it too
@@ -443,7 +443,11 @@ function Test-Admin {
 function Start-Elevated([string]$ScriptUrl) {
     Write-Host "[INFO] Requesting administrator rights..." -ForegroundColor Gray
     $run = if ($PSCommandPath) { "& '$($PSCommandPath -replace "'", "''")'" } else { "irm '${ScriptUrl}?$(Get-Random)' | iex" }
-    $cmd = "[Net.ServicePointManager]::SecurityProtocol = 'Tls12'; try { $run } catch { Write-Host `$_ -ForegroundColor Red }"
+    # The window starts without the profile, which can be slow or fail. Once the script ends, by Ctrl+C too, only its
+    # shortcut lines are run, so their names work at the prompt
+    $names = 'Get-Content -LiteralPath $PROFILE.CurrentUserAllHosts, $PROFILE.CurrentUserCurrentHost -ErrorAction SilentlyContinue | ' +
+        'Where-Object { $_ -match ''^function ([a-z0-9]+) \{ & "\$env:LOCALAPPDATA\\\1\\\1\.ps1" \}$'' } | Invoke-Expression'
+    $cmd = "[Net.ServicePointManager]::SecurityProtocol = 'Tls12'; try { $run } catch { Write-Host `$_ -ForegroundColor Red } finally { $names }"
     # Encoded, so Windows Terminal does not split the command at ';' or mangle quotes
     $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))
     # -NoExit: Exit, or the end of the script, leaves a PowerShell prompt instead of closing the window

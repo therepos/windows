@@ -463,7 +463,8 @@ BLOCK
 
 # elevate: re-run this script as admin, in Windows Terminal when installed (Windows ignores
 # the default-terminal setting for admin windows). From GitHub it re-runs the bootstrap, from a
-# file (shortcut) that file, then closes this window. The admin window stays open at a prompt when the script ends.
+# file (shortcut) that file, then closes this window. The admin window stays open at a prompt when the script ends,
+# where the shortcut names work.
 # shellcheck disable=SC2034  # read via ${!var} below
 BLOCK_elevate=$(cat <<'BLOCK'
 function Test-Admin {
@@ -473,7 +474,11 @@ function Test-Admin {
 function Start-Elevated([string]$ScriptUrl) {
     Write-Host "[INFO] Requesting administrator rights..." -ForegroundColor Gray
     $run = if ($PSCommandPath) { "& '$($PSCommandPath -replace "'", "''")'" } else { "irm '${ScriptUrl}?$(Get-Random)' | iex" }
-    $cmd = "[Net.ServicePointManager]::SecurityProtocol = 'Tls12'; try { $run } catch { Write-Host `$_ -ForegroundColor Red }"
+    # The window starts without the profile, which can be slow or fail. Once the script ends, by Ctrl+C too, only its
+    # shortcut lines are run, so their names work at the prompt
+    $names = 'Get-Content -LiteralPath $PROFILE.CurrentUserAllHosts, $PROFILE.CurrentUserCurrentHost -ErrorAction SilentlyContinue | ' +
+        'Where-Object { $_ -match ''^function ([a-z0-9]+) \{ & "\$env:LOCALAPPDATA\\\1\\\1\.ps1" \}$'' } | Invoke-Expression'
+    $cmd = "[Net.ServicePointManager]::SecurityProtocol = 'Tls12'; try { $run } catch { Write-Host `$_ -ForegroundColor Red } finally { $names }"
     # Encoded, so Windows Terminal does not split the command at ';' or mangle quotes
     $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))
     # -NoExit: Exit, or the end of the script, leaves a PowerShell prompt instead of closing the window
