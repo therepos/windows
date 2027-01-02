@@ -133,6 +133,20 @@ function Copy-File { throw 'disk full' }
         self.shows("[WARN] Failed (1): x.txt: disk full", out)
         self.shows("[WARN] Not read (1): y.txt: no access", self.run_code("filesync", "Show-Errors @('y.txt: no access')"))
 
+    def test_agent_warnings_are_short_on_screen_and_whole_in_the_report(self):
+        long = "HTTPS to example.com is decrypted and inspected (certificate issued by CN=Example Gateway CA, O=Example)."
+        out = self.run_code("agentinfo", f"""
+$script:AgentFlags = New-Object System.Collections.Generic.List[string]; $script:AgentFlagLists = @{{}}
+Add-AgentFlag '{long}' -Short 'HTTPS to example.com is decrypted and inspected'
+Add-AgentFlag 'Zscaler reacted to the peer transfer.' -Short 'Zscaler reacted: peer'
+Add-AgentFlag 'Can typically read content:' @('a', 'b')
+Show-AgentFlags; Say-More '--'
+foreach ($f in $script:AgentFlags) {{ Say-More $f -Whole }}
+""")
+        screen, report = out.split("--")
+        self.assertEqual(screen.split(), "[WARN] HTTPS to example.com is decrypted and inspected [WARN] Zscaler reacted to the peer transfer. [WARN] Can typically read content: a b".split())
+        self.shows(long, report)
+
 
 if __name__ == "__main__":
     unittest.main()

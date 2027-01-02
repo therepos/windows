@@ -220,6 +220,10 @@ class Unit:
                     or name in ("cmd", "cmd.exe") and re.search(r"/c\W+(?:pause|choice)\b", src, re.I) \
                     or console and (method in ("readline", "promptforchoice") or method in ("readkey", "read") and not c["unused"]):       # unused: it only ends a wait
                 self.bad(c, "ask with Read-Ask, Read-Confirm or Read-Key (menukey block): they show Esc Back")
+            if name == "add-agentflag":
+                texts, short = (c["args"] or [[[]]])[0][0], c["named"].get("short", [[]])[0]
+                if max((len(words(t)) for t in short or texts), default=0) > 72:
+                    self.bad(c, "a warning over 72 characters has a short text for the screen: Add-AgentFlag '<report>' -Short '<screen>'")
             if name == "write-progress" or KINDS.get(name) == "host" and "0x2588" in src:
                 self.bad(c, LIVE)
             if name == "out-host":

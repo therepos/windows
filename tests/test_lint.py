@@ -149,6 +149,7 @@ SNIPPETS = [
      ["Say \"  $ok of $all\" 'Green'", "Say ('  {0} of {1} copied' -f $ok, $all) 'Green'", "Say \"  $ok of $all files copied.\" 'Yellow'"],
      ["Say '  Completed: 3 copied' 'Green'", "Say ('  {0} of {1} top folders have no matching file' -f $n, $all) 'Yellow'",
       "Say \"  $used of $size GB used on $drive\" 'Gray'"]),
+    ("has a short text for the screen", [f"Add-AgentFlag '{X73}'", f"Add-AgentFlag '{X73}' -Short '{X73}'"], [f"Add-AgentFlag '{X73}' -Short '{X72}'", f"Add-AgentFlag \"{X72}$name\""]),
     ("a list starts beside its heading",
      ["Say-More \"Skills: $($names -join ', ')\"", "Say ('  Skills: {0}' -f ($names -join ', ')) 'Gray'", "$all = $names -join ', '\nSay \"  Skills: $all\" 'Gray'",
       'Log "Skills: $(Get-Names $names)"', "Say ('  Skills: ' + ($names -join ', ')) 'Gray'", "Say \"  Skills: $([string]::Join(', ', $names))\" 'Gray'",

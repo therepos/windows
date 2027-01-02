@@ -124,7 +124,7 @@ function Next-Loop($ast) {
 }
 
 # The commands and methods that lint-screens.py asks about, next to the functions of the script
-$Watch = '^(Say|Say-.*|Log|Write-.*|Read-.*|Switch-Shortcut|echo|Out-Host|Out-File|Set-Content|Add-Content|Get-Credential|pause|choice(\.exe)?|Split-Path|Stop-Process|Invoke-Step|Wait-WithSpinner|cmd(\.exe)?)$'
+$Watch = '^(Say|Say-.*|Log|Add-AgentFlag|Write-.*|Read-.*|Switch-Shortcut|echo|Out-Host|Out-File|Set-Content|Add-Content|Get-Credential|pause|choice(\.exe)?|Split-Path|Stop-Process|Invoke-Step|Wait-WithSpinner|cmd(\.exe)?)$'
 $WatchMethod = '^\[console\]::|^\$host\.ui\.write|^\[(io\.)?file\]::(write|append)all|\.(readkey|readline|promptforchoice|setshouldexit)$|^\[environment\]::exit$'
 
 function Get-Unit([string]$File, [string]$Block, [string]$Src, [string]$Full) {

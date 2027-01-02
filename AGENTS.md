@@ -138,7 +138,7 @@ These apply in every therepos repo. This repo's own rules, outside this section,
     `Wait-WithSpinner <done?> [label]`, or run a program with `Invoke-Step <label> <exe> <args> <log>`:
     output goes to the log, then `[ OK ] <label>  m:ss`, or `[FAIL]` with its last lines and the log path.
   - `agents`: the known monitoring agents and what each kind typically sees, `Get-Inventory`, `Find-Agents`, and the
-    agent report (`Add-Agent*`, `Show-AgentFlags`, `Save-AgentReport` to `$script:AgentOutDir`, default Downloads). Used by `sysinfo`
+    agent report (`Add-Agent*`, with `-Short` for the screen where a warning is over 72 characters, `Show-AgentFlags`, `Save-AgentReport` to `$script:AgentOutDir`, default Downloads). Used by `sysinfo`
     (option Agents) and `agentinfo` (Full test): add a product once, in the block.
   - `report`: the report engine of `sysinfo` and `lagcheck`: `Write-Report <path> <title> ... <sections>` runs each section
     (label, scriptblock) in a background runspace loaded from `$RsInit`, time-boxed; `Add-Flag` findings replace `[[CHECKS]]`.

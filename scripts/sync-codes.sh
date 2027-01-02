@@ -1169,17 +1169,18 @@ function Reset-AgentReport { $script:AgentOut.Clear(); $script:AgentFlags.Clear(
 function Add-AgentLine([string]$Text = '') { $script:AgentOut.Add($Text) }
 function Add-AgentSection([string]$Title) { Add-AgentLine ''; Add-AgentLine "========== $Title ==========" }
 function Add-AgentSub([string]$Title) { Add-AgentLine ''; Add-AgentLine "---- $Title ----" }
-# -Items: names after the text, on one line in the report and one to a line on screen (Show-AgentFlags)
-function Add-AgentFlag([string]$Text, [string[]]$Items) {
+# -Items: names after the text, on one line in the report and one to a line on screen (Show-AgentFlags).
+# -Short: what the screen says instead of a text over 72 characters
+function Add-AgentFlag([string]$Text, [string[]]$Items, [string]$Short) {
     $flag = if ($Items) { "$Text $($Items -join ', ')." } else { $Text }
     if ($script:AgentFlags.Contains($flag)) { return }
     $script:AgentFlags.Add($flag)
-    if ($Items) { $script:AgentFlagLists[$flag] = @{ Head = $Text; Items = $Items } }
+    if ($Items -or $Short) { $script:AgentFlagLists[$flag] = @{ Head = $Text; Items = $Items; Short = $Short } }
 }
 function Show-AgentFlags {
     foreach ($flag in $script:AgentFlags) {
         $list = $script:AgentFlagLists[$flag]
-        if (-not $list) { Say "  $flag" 'Yellow' }
+        if (-not $list.Items) { Say "  $(if ($list.Short -and $flag.Length -gt 72) { $list.Short } else { $flag })" 'Yellow' }
         elseif ($list.Head.Length -le 30) { Say-List $list.Head $list.Items 'Yellow' }
         else {
             # A heading too long to share a line with: its list stands 2 in under it

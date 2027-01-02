@@ -1137,17 +1137,18 @@ function Reset-AgentReport { $script:AgentOut.Clear(); $script:AgentFlags.Clear(
 function Add-AgentLine([string]$Text = '') { $script:AgentOut.Add($Text) }
 function Add-AgentSection([string]$Title) { Add-AgentLine ''; Add-AgentLine "========== $Title ==========" }
 function Add-AgentSub([string]$Title) { Add-AgentLine ''; Add-AgentLine "---- $Title ----" }
-# -Items: names after the text, on one line in the report and one to a line on screen (Show-AgentFlags)
-function Add-AgentFlag([string]$Text, [string[]]$Items) {
+# -Items: names after the text, on one line in the report and one to a line on screen (Show-AgentFlags).
+# -Short: what the screen says instead of a text over 72 characters
+function Add-AgentFlag([string]$Text, [string[]]$Items, [string]$Short) {
     $flag = if ($Items) { "$Text $($Items -join ', ')." } else { $Text }
     if ($script:AgentFlags.Contains($flag)) { return }
     $script:AgentFlags.Add($flag)
-    if ($Items) { $script:AgentFlagLists[$flag] = @{ Head = $Text; Items = $Items } }
+    if ($Items -or $Short) { $script:AgentFlagLists[$flag] = @{ Head = $Text; Items = $Items; Short = $Short } }
 }
 function Show-AgentFlags {
     foreach ($flag in $script:AgentFlags) {
         $list = $script:AgentFlagLists[$flag]
-        if (-not $list) { Say "  $flag" 'Yellow' }
+        if (-not $list.Items) { Say "  $(if ($list.Short -and $flag.Length -gt 72) { $list.Short } else { $flag })" 'Yellow' }
         elseif ($list.Head.Length -le 30) { Say-List $list.Head $list.Items 'Yellow' }
         else {
             # A heading too long to share a line with: its list stands 2 in under it
@@ -1613,7 +1614,7 @@ function Invoke-FullTest($set) {
                 $r++
                 Add-AgentLine ("Run {0}: {1}" -f $r, $(if ($w.Error) { "FAILED - $($w.Error)" } else { $w.Note }))
             }
-            if (-not $ph.Good.Count) { Add-AgentFlag ("{0} transfer failed, so it was not measured: {1}" -f $t.Name, ($ph.Errors -join '; ')) }
+            if (-not $ph.Good.Count) { Add-AgentFlag ("{0} transfer failed, so it was not measured: {1}" -f $t.Name, ($ph.Errors -join '; ')) -Short "$($t.Name) transfer failed, so it was not measured" }
         }
 
         # Rows: every known agent that runs, then any other process that reacted
@@ -1670,7 +1671,7 @@ function Invoke-FullTest($set) {
                 $x = $results[$k].React[$f.Agent.Label]
                 if ($x -and $x.Verdict -eq 'reacted') { $where += $results[$k].Test.Name.ToLower() }
             }
-            if ($where.Count) { Add-AgentFlag ("{0} reacted to the {1} transfer." -f $f.Agent.Label, ($where -join ' and ')) }
+            if ($where.Count) { Add-AgentFlag ("{0} reacted to the {1} transfer." -f $f.Agent.Label, ($where -join ' and ')) -Short "$($f.Agent.Label) reacted: $($where -join ', ')" }
         }
         if ($results.Contains('inet')) {
             Add-AgentSection 'HTTPS INSPECTION'
@@ -1678,7 +1679,7 @@ function Invoke-FullTest($set) {
                 Add-AgentLine "Certificate of $($script:TlsSite) was issued by: $($script:TlsIssuer)"
                 if ($script:TlsIssuer -match $TlsInspectors) {
                     Add-AgentLine 'That is a security product, not a public certificate authority: HTTPS content is decrypted and inspected.'
-                    Add-AgentFlag "HTTPS to $($script:TlsSite) is decrypted and inspected (certificate issued by $($script:TlsIssuer))."
+                    Add-AgentFlag "HTTPS to $($script:TlsSite) is decrypted and inspected (certificate issued by $($script:TlsIssuer))." -Short "HTTPS to $($script:TlsSite) is decrypted and inspected"
                 } else {
                     Add-AgentLine 'A public certificate authority here means this site was not decrypted on the way. A company name here means it was.'
                 }
@@ -1686,7 +1687,7 @@ function Invoke-FullTest($set) {
                 Add-AgentLine 'The certificate could not be read.'
             }
         }
-        if (-not $set.Peer) { Add-AgentFlag 'No peer set: nothing was measured for a transfer that leaves this PC on the local network.' }
+        if (-not $set.Peer) { Add-AgentFlag 'No peer set: nothing was measured for a transfer that leaves this PC on the local network.' -Short 'No peer set: no transfer on the local network was measured' }
         Add-ContentFlags $found
 
         Add-AgentSection 'AGENTS THAT REACTED'
