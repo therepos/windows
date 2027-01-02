@@ -23,7 +23,7 @@ while (( $# )); do
 done
 
 # Files that change the rules for every script: when one changes, check everything.
-FULL_CHECK_TRIGGERS=(scripts/sync-codes.sh scripts/lint.sh scripts/lint-screens.py .github/workflows/ci-lint.yml)
+FULL_CHECK_TRIGGERS=(scripts/sync-codes.sh scripts/lint.sh scripts/lint-screens.py scripts/lint-facts.ps1 .github/workflows/ci-lint.yml)
 
 shopt -s nullglob
 ALL=(apps/*.ps1 apps/*.bat apps/*.cmd apps/*.py scripts/*.sh scripts/*.py)
@@ -57,8 +57,6 @@ BFENCE=':: =====================================================================
 errors=0
 bad() { printf '[FAIL] %s: %s\n' "$1" "$2"; errors=$((errors + 1)); }
 line() { sed -n "${2}p" "$1" | tr -d '\r'; }
-# The script's own lines: shared blocks left out
-own() { tr -d '\r' < "$1" | sed '/^# >>> /,/^# <<< /d'; }
 
 # --- Safe fixes --------------------------------------------------------------
 if (( FIX )); then
@@ -110,12 +108,19 @@ done
 while IFS= read -r hit; do
     bad "${hit%%:*}" "line $(cut -d: -f2 <<<"$hit"): UNC path (internal server or share name?): use \\\\server\\share in examples"
 done < <(grep -nE '\\\\[A-Za-z0-9][A-Za-z0-9.$-]*\\[A-Za-z0-9$]' apps/* AGENTS.md README.md 2>/dev/null | grep -vF '\\server\share')
+# Nor a LAN address; a whole network (ends in .0) is none
+while IFS= read -r hit; do
+    bad "${hit%%:*}" "line $(cut -d: -f2 <<<"$hit"): LAN address: write <host-ip>"
+done < <(grep -rnE '(^|[^0-9.])(10\.[0-9]{1,3}|192\.168|172\.(1[6-9]|2[0-9]|3[01]))\.[0-9]{1,3}\.([1-9][0-9]{0,2})([^0-9.]|$)' \
+             apps references scripts .github AGENTS.md README.md 2>/dev/null)
 
 # --- PowerShell --------------------------------------------------------------
-PS=()
+# The slow part runs beside the rest; its result is read below
+SCREENS="$(mktemp)"
+python3 scripts/lint-screens.py "${FILES[@]}" > "$SCREENS" &
+screens_pid=$!
 for f in "${FILES[@]}"; do
     [[ "$f" == *.ps1 ]] || continue
-    PS+=("$f")
     l1="$(line "$f" 1)"
     if [[ "$l1" == '# irm '* ]]; then
         [[ "$l1" == "$(bootstrap "$f")" ]] || bad "$f" "bootstrap (line 1) is wrong (scripts/lint.sh --fix)"
@@ -130,45 +135,18 @@ for f in "${FILES[@]}"; do
         grep -Fqx "\$ScriptUrl = 'https://github.com/therepos/windows/raw/main/$f'" < <(tr -d '\r' < "$f" | sed -E 's/^\$ScriptUrl +=/$ScriptUrl =/') \
             || bad "$f" "needs \$ScriptUrl = 'https://github.com/therepos/windows/raw/main/$f'"
         grep -Eq "^\\\$Version +=  *'[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]+'" "$f" || bad "$f" "needs \$Version = 'yyyy.MM.dd.n' near the top"
-        grep -Eq "Write-Banner '[^'>]+'" <<<"$(own "$f")" || bad "$f" "needs a main title without ' > ' (Write-Banner 'Zipper'): it shows the version"
     fi
     # Shared-block markers: each >>> has its <<< (an open marker makes sync-codes.sh drop the rest of the file)
     m="$(tr -d '\r' < "$f" | sed -nE 's/^# (>>>|<<<) ([a-z]+)$/\1 \2/p')"
     awk '$1==">>>" { if (open != "") bad=1; open=$2; next } $1=="<<<" { if (open != $2) bad=1; open="" } END { exit (bad || open != "") }' <<<"$m" \
         || bad "$f" "shared-block markers are not balanced (# >>> name ... # <<< name)"
-    grep -Eiq 'press enter|then enter' <<<"$(own "$f")" && bad "$f" "never write 'press Enter' (Enter picks the default)"
-    # Menus that return after each result end it with Read-Footer; lint-screens.py checks what they show
-    o="$(own "$f")"
-    if grep -Eq 'Read-Menu \$last' <<<"$o" && ! grep -q 'Read-Footer' <<<"$o"; then
-        bad "$f" "a menu that returns after each result must end the result with Read-Footer"
-    fi
-    for b in menukey:'Write-Option|Write-Banner|Read-Footer|Read-Confirm|Read-Menu|Read-Key' progress:'Invoke-Step|Wait-WithSpinner|Write-StepResult'; do
-        if grep -Eq "(^|[^-])(${b#*:})\\b" <<<"$o" && ! grep -q "^# >>> ${b%%:*}$" "$f"; then
-            bad "$f" "uses the ${b%%:*} block's functions without its markers"
-        fi
-    done
-    grep -vq 'Page \$' < <(grep -E "^[^#]*Say .* of \\$.*'(Green|Yellow)'" <<<"$o") \
-        && bad "$f" "closing line reads as progress (3 of 4): say 'Completed: 3 updated, 1 failed'"
     grep -q '^# >>> say$' "$f" || bad "$f" "needs the say block"
     LC_ALL=C grep -q '[^[:print:][:space:]]' "$f" && bad "$f" "non-ASCII characters (Windows PowerShell 5.1 misreads them)"
-    grep -Eq 'Split-Path [^|;)}]*-LiteralPath[^|;)}]*-(Parent|Leaf|Qualifier|NoQualifier)|Split-Path [^|;)}]*-(Parent|Leaf|Qualifier|NoQualifier)[^|;)}]*-LiteralPath' "$f" && bad "$f" "Split-Path -LiteralPath cannot take -Parent/-Leaf in 5.1: use [IO.Path]::GetDirectoryName / GetFileName"
 done
-if (( ${#PS[@]} )); then
-    PARSE="$(mktemp --suffix=.ps1)"
-    cat > "$PARSE" <<'PWSH'
-foreach ($f in $args) {
-    $t = $null; $e = $null
-    [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $f).Path, [ref]$t, [ref]$e)
-    foreach ($x in $e) { "{0}|line {1}: {2}" -f $f, $x.Extent.StartLineNumber, $x.Message }
-}
-PWSH
-    while IFS= read -r msg; do [[ -n "$msg" ]] && bad "${msg%%|*}" "${msg#*|}"; done < <(pwsh -NoProfile -File "$PARSE" "${PS[@]}")
-    rm -f "$PARSE"
-fi
-
-# --- What the scripts show: messages, questions, menus and titles (shared blocks in sync-codes.sh) ---
-screens="$(python3 scripts/lint-screens.py "${FILES[@]}")" || bad "scripts/lint-screens.py" "the check of what scripts show stopped"
-while IFS='|' read -r f msg; do [[ -z "$f" ]] || bad "$f" "$msg"; done <<<"$screens"
+# --- What PowerShell's parser sees: syntax, messages, questions, menus, titles (shared blocks in sync-codes.sh) ---
+wait "$screens_pid" || bad "scripts/lint-screens.py" "the check of the PowerShell code stopped"
+while IFS='|' read -r f msg; do [[ -z "$f" ]] || bad "$f" "$msg"; done < "$SCREENS"
+rm -f "$SCREENS"
 
 # --- Batch -------------------------------------------------------------------
 for f in "${FILES[@]}"; do
