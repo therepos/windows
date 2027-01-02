@@ -24,7 +24,7 @@
 #   Folders are kept only while the window is open (fine on a shared PC). No admin, no downloads
 # =============================================================================
 
-$Version      = '2027.01.02.3'
+$Version      = '2027.01.02.4'
 $ToolDir      = Join-Path $env:LOCALAPPDATA 'filesync'
 $ScriptUrl    = 'https://github.com/therepos/windows/raw/main/apps/filesync.ps1'
 $Preview      = 10                      # lines shown before "... and N more"
@@ -36,7 +36,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference    = 'SilentlyContinue'
 
 # >>> say
-function Say($msg, $color = 'Gray') {
+function Say($msg, $color = 'Gray', [int]$In = 0) {
     if ($script:SayHidden) { return }
     if ($script:LiveOn) { Clear-LiveLine }
     # A result starts right under its title, with no blank line between them
@@ -45,30 +45,39 @@ function Say($msg, $color = 'Gray') {
     $tag = @{ Green = ' OK '; Yellow = 'WARN'; Red = 'FAIL'; Gray = 'INFO' }["$color"]
     if ($tag -and "$msg" -match '^  \S') {
         Write-Host "[$tag] " -ForegroundColor $color -NoNewline
-        Write-Under "$msg".Substring(2)
+        Write-Under "$msg".Substring(2) $In
     } else { Write-Host $msg -ForegroundColor $color }
 }
 # A line that goes on from the message above it, under its text: Say '  3 drives found' 'Green'; Say-More 'Largest: D:'. A
 # list or a heading beside messages too (Say-More '  - D:'). -Whole: never cut, for a path or command to copy
-function Say-More($msg, [switch]$Whole, [switch]$NoNewline) {
+function Say-More($msg, [switch]$Whole, [switch]$NoNewline, [int]$In = 0) {
     if ($script:SayHidden) { return }
     if ($script:LiveOn) { Clear-LiveLine }
     Write-Host (' ' * 7) -NoNewline
-    if ($Whole -or $NoNewline) { Write-Host $msg -NoNewline:$NoNewline } else { Write-Under "$msg" }
+    if ($Whole -or $NoNewline) { Write-Host $msg -NoNewline:$NoNewline } else { Write-Under "$msg" $In }
+}
+# A message whose result is a list: its first item beside the heading, the rest lined up under it, one to a line:
+# Say-List 'Skills:' $names 'Green'. Without a colour it has no tag. -Width lines up the lists of several headings
+function Say-List([string]$Head, [string[]]$Items, [string]$Color = '', [int]$Width = 0) {
+    $head = $Head.PadRight($Width) + ' '
+    $text = $head + (@($Items) -join ("`n" + ' ' * $head.Length))
+    if ($Color) { Say "  $text" $Color $head.Length } else { Say-More $text -In $head.Length }
 }
 # Text that starts under a message's text, 7 in. Wider than the screen it goes on under itself, cut at a space: past the
-# spaces in front of it and the "1. " or "- " of a list. A line of its own in the text starts there too.
-function Write-Under([string]$Text) {
+# spaces in front of it and the "1. " or "- " of a list, or In for the first line. A line of its own in the text starts there too.
+function Write-Under([string]$Text, [int]$In = 0) {
     $w = (Get-ScreenWidth) - 7
     $gap = ''
     foreach ($line in ($Text -split '\r?\n')) {
-        $line = $line.TrimEnd(' '); $in = ' ' * ([regex]::Match($line, '^ *(\d+\. +|- +)?').Length)
-        if ($in.Length -ge $w / 2) { $in = '' }
+        $line = $line.TrimEnd(' ')
+        $left = ' ' * $(if ($In) { $In } else { [regex]::Match($line, '^ *(\d+\. +|- +)?').Length })
+        $In = 0
+        if ($left.Length -ge $w / 2) { $left = '' }
         while ($line.Length -gt $w) {
             $at = $line.Substring(0, $w + 1).LastIndexOf(' ')
-            $cut = $line.Substring(0, $(if ($at -gt $in.Length) { $at } else { $w }))
+            $cut = $line.Substring(0, $(if ($at -gt $left.Length) { $at } else { $w }))
             Write-Host "$gap$cut"; $gap = ' ' * 7
-            $line = $in + $line.Substring($cut.Length).TrimStart(' ')
+            $line = $left + $line.Substring($cut.Length).TrimStart(' ')
         }
         Write-Host "$gap$line"; $gap = ' ' * 7
     }
@@ -79,13 +88,8 @@ function Get-ScreenWidth {
     if ($w -lt 40 -or $w -gt 79) { $w = 79 }
     $w
 }
-# The [ASK?] tag in front of every question and typed value, where the tag of a message comes
+# The [ASK?] tag in front of every question and typed value, where the tag of a message comes (Read-Ask, menukey block)
 function Write-Ask { if ($script:LiveOn) { Clear-LiveLine }; Write-Host '[ASK?]' -ForegroundColor Magenta -NoNewline; Write-Host ' ' -NoNewline }
-# A typed value: the tag, then Read-Host with the prompt
-function Read-Ask([string]$Prompt, [switch]$AsSecureString) {
-    Write-Ask
-    if ($AsSecureString) { Read-Host $Prompt -AsSecureString } else { Read-Host $Prompt }
-}
 function Get-ConsoleWidth { try { [Math]::Max(40, [Console]::WindowWidth - 1) } catch { 79 } }
 function Format-Elapsed([TimeSpan]$Elapsed) { '{0}:{1:00}' -f [int][Math]::Floor($Elapsed.TotalMinutes), $Elapsed.Seconds }
 # The one live line, redrawn in place while something runs: "[ /  ] 3 of 7  Label  0:15". The next message clears it
@@ -126,14 +130,16 @@ $script:MenuRows = New-Object System.Collections.ArrayList
 $script:MenuHead = $null
 # Until then a menu ignores an Enter typed out of habit after a row that leads straight to it
 $script:MenuHush = [DateTime]::MinValue
-# Esc was pressed: every menu with Back then picks Back at once, without drawing, until the main menu shows
-$script:MenuHome = $false
-# PowerShell ISE reads no single key: answers are typed there, and Esc is not offered
+# PowerShell ISE reads no single key: answers are typed there, and Back is < and Enter
 $script:MenuTyped = $Host.Name -like '*ISE*'
+# The key that shows beside Back
+$script:BackKey = if ($script:MenuTyped) { '<' } else { 'Esc' }
+# The last question was left with Esc
+$script:AskBack = $false
 # The title of a screen. The main menu's (the one without ' > ') shows the version after it
 function Write-Banner([string]$Title) {
     $script:MenuRows.Clear(); $script:MenuHead = $null
-    $script:SayWarned = $false; $script:MenuStay = $false
+    $script:SayWarned = $false; $script:MenuStay = $false; $script:AskBack = $false
     $line = '=' * (Get-ScreenWidth)
     Write-Host ''
     Write-Host $line -ForegroundColor Cyan
@@ -147,7 +153,7 @@ function Write-Banner([string]$Title) {
 function Write-Option([string]$Key, [string]$Text) {
     if ($Key -eq '--') { $script:MenuHead = $Text; return }
     $label, $value = $Text.Split([char[]]'|', 2)
-    $show = switch ($label) { 'Back' { '<' } 'More' { '>' } default { $Key } }
+    $show = switch ($label) { 'Back' { $script:BackKey } 'More' { '>' } default { $Key } }
     [void]$script:MenuRows.Add([pscustomobject]@{ Key = $Key; Show = $show; Text = $label; Value = "$value"; Head = $script:MenuHead; Up = 0 })
     $script:MenuHead = $null
 }
@@ -174,12 +180,12 @@ function Write-MenuRow([string]$Show, [string]$Text, [string]$Value = '', [bool]
     if ($On) { Write-Host $key -BackgroundColor White -ForegroundColor Black -NoNewline }
     else     { Write-Host $key -BackgroundColor DarkGray -ForegroundColor White -NoNewline }
     $label = if ($Value) { $Text.PadRight($script:MenuWidth) } else { $Text }
-    Write-Host " $label" -ForegroundColor $(if ($Text -in 'Back', 'More', 'Main menu', 'Exit') { 'DarkGray' } else { 'White' }) -NoNewline
+    Write-Host " $label" -ForegroundColor $(if ($Text -in 'Back', 'More', 'Exit') { 'DarkGray' } else { 'White' }) -NoNewline
     if ($Value) { Write-Host '  ' -NoNewline }
     if ($Value.StartsWith('[on]')) { Write-Host '[on]' -ForegroundColor Green -NoNewline; $Value = $Value.Substring(4) }
     Write-Host $Value -ForegroundColor DarkGray
 }
-# Draws the rows, then Esc (on a menu with Back) and 0. Up: how far above the prompt a row starts, to redraw it in place
+# Draws the rows, then 0; a line sets Back apart from the rows of a list. Up: how far above the prompt a row starts, to redraw it in place
 function Show-Menu($Rows, [int]$Cur) {
     $script:MenuWidth = ($Rows | ForEach-Object { $_.Text.Length } | Measure-Object -Maximum).Maximum
     $wide = try { [Math]::Max(1, [Console]::BufferWidth) } catch { 79 }
@@ -192,13 +198,14 @@ function Show-Menu($Rows, [int]$Cur) {
                 Write-Host ''; Write-Host "  $($r.Head)" -ForegroundColor Cyan; Write-Host ('-' * (Get-ScreenWidth)) -ForegroundColor DarkGray
                 $n += 3
             }
-        } elseif ($gap -and $r.Text -in 'Back', 'More') { Write-Host ''; $n++; $gap = $false }
+        } elseif ($gap -and $r.Text -in 'Back', 'More') {
+            Write-Host ('-' * (Get-ScreenWidth)) -ForegroundColor DarkGray; $n++; $gap = $false
+        }
         $r.Up = $n
         Write-MenuRow $r.Show $r.Text $r.Value ($i -eq $Cur)
         $len = 6 + $(if ($r.Value) { $script:MenuWidth + 2 + $r.Value.Length } else { $r.Text.Length })
         $n += [Math]::Floor(($len - 1) / $wide) + 1
     }
-    if (-not $script:MenuTyped -and @($Rows | Where-Object { $_.Text -eq 'Back' }).Count) { Write-MenuRow 'Esc' 'Main menu'; $n++ }
     Write-MenuRow '0' 'Exit'
     Write-Host ''
     foreach ($r in $Rows) { $r.Up = $n + 2 - $r.Up }
@@ -224,10 +231,6 @@ function Read-Menu([string]$Default = '', [switch]$Footer) {
     $script:MenuRows.Clear(); $script:MenuHead = $null
     $back = @($rows | Where-Object { $_.Text -eq 'Back' }) | Select-Object -First 1
     $more = @($rows | Where-Object { $_.Text -eq 'More' }) | Select-Object -First 1
-    if ($script:MenuHome) {
-        if ($back) { return $back.Key }
-        $script:MenuHome = $false
-    }
     $cur = -1
     for ($i = 0; $i -lt $rows.Count; $i++) { if ($rows[$i].Key -eq $Default) { $cur = $i } }
     # A result's rows follow its rule; a menu's rows follow a blank line
@@ -266,14 +269,13 @@ function Read-Menu([string]$Default = '', [switch]$Footer) {
         elseif ($k.Key -in 'LeftArrow', 'Escape' -or $ch -eq '<') {
             if (-not $back) { continue }
             $pick = $back
-            if ($k.Key -eq 'Escape') { $script:MenuHome = $true }
         }
         elseif ($k.Key -eq 'RightArrow' -or $ch -eq '>') { $pick = $more }
         # Back and More have no key of their own, but on a result the number typed out of habit is Back
         else { $pick = @($rows | Where-Object { $_.Key -eq $ch -and ($Footer -or $_.Show -eq $_.Key) }) | Select-Object -First 1 }
         if (-not $pick -and $ch -ne '0') { continue }
         if ($pick) { $show = $pick.Show }
-        Write-Host $(if ($script:MenuHome) { '' } else { $show })
+        Write-Host $show
         if (-not $pick) { return '0' }
         # Back, More, Space and on/off rows go straight on; the next menu ignores an Enter typed out of habit instead
         if ($quick -or $pick.Text -in 'Back', 'More' -or $pick.Value -match '^\[(on|off)\]') { $script:MenuHush = [DateTime]::Now.AddMilliseconds(300) }
@@ -286,32 +288,162 @@ function Clear-TypedKeys([int]$Wait = 300) {
     Start-Sleep -Milliseconds $Wait
     try { while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) } } catch {}
 }
-# A question answered with one key: Read-Key 'Continue anyway? [y/N]' 'yn' 'n'. Returns it in lower case; Enter is $Default
-function Read-Key([string]$Prompt, [string]$Valid, [string]$Default = '') {
-    $script:MenuHome = $false
-    $typed = $script:MenuTyped
-    Write-Ask
-    if (-not $typed) { Write-Host "${Prompt}: " -NoNewline }
-    while ($true) {
-        if (-not $typed) {
-            try { $k = [Console]::ReadKey($true); $c = if ($k.Key -eq 'Enter') { $Default } else { "$($k.KeyChar)".ToLower() } } catch { $typed = $true }
-        }
-        if ($typed) {
-            $line = if ($script:MenuTyped) { Read-Host $Prompt } else { [Console]::ReadLine() }
-            if ($null -eq $line) { throw 'No keyboard input available' }
-            $c = $line.Trim().ToLower(); if (-not $c) { $c = $Default }
-        }
-        if ($c.Length -ne 1 -or -not $Valid.Contains($c)) { continue }
-        if (-not $typed) { Write-Host $c; Clear-TypedKeys }
-        return $c
+# Esc at a question. An Enter typed after it out of habit picks nothing in the menu that shows next
+function Set-AskBack { $script:AskBack = $true; $script:MenuHush = [DateTime]::Now.AddMilliseconds(300) }
+# Draws a question, what is typed and Esc Back under it, over what it drew before. -End: without that row, cursor below.
+# The last column stays free: consoles differ in where the cursor goes after it
+function Show-Ask($Ask, [switch]$End) {
+    $w = [Math]::Max(20, [Math]::Min([Console]::BufferWidth, [Console]::WindowWidth) - 1)
+    $typed = if ($Ask.Hidden) { '*' * $Ask.Text.Length } else { $Ask.Text }
+    $at = $Ask.At
+    # Longer than the window: the part that ends at the cursor
+    $max = [Math]::Max(10, $w * [Math]::Max(1, [Console]::WindowHeight - 6) - 8 - $Ask.Prompt.Length)
+    if ($typed.Length -gt $max) {
+        $from = [Math]::Max(0, $at - $max); $at -= $from
+        $typed = $typed.Substring($from, [Math]::Min($max, $typed.Length - $from))
     }
+    $all = $Ask.Prompt + $typed; $mark = $Ask.Prompt.Length + $at
+    $lines = New-Object System.Collections.Generic.List[string]
+    $line = New-Object Text.StringBuilder
+    $col = 7; $row = 0; $left = 7
+    for ($i = 0; $i -le $all.Length; $i++) {
+        # Letters such as Chinese ones take two columns
+        $n = if ($i -lt $all.Length -and [int]$all[$i] -gt 0x10FF) { $Host.UI.RawUI.LengthInBufferCells("$($all[$i])") } else { 1 }
+        if ($col + $n -gt $w) { $lines.Add("$line" + ' ' * ($w - $col)); [void]$line.Clear(); $col = 0 }
+        if ($i -eq $mark) { $row = $lines.Count; $left = $col }
+        if ($i -lt $all.Length) { [void]$line.Append($all[$i]); $col += $n }
+    }
+    $lines.Add("$line" + ' ' * ($w - $col))
+    try { [Console]::CursorVisible = $false } catch {}
+    $fresh = $End -or $lines.Count -ne $Ask.Lines
+    [Console]::SetCursorPosition(0, [Math]::Max(0, [Console]::CursorTop - $Ask.Row))
+    if ($fresh) {
+        if ($Ask.Drawn) {
+            for ($i = 1; $i -le $Ask.Drawn; $i++) { [Console]::Write(' ' * $w); if ($i -lt $Ask.Drawn) { [Console]::WriteLine() } }
+            [Console]::SetCursorPosition(0, [Math]::Max(0, [Console]::CursorTop - $Ask.Drawn + 1))
+        }
+        Write-Ask
+    } else { [Console]::SetCursorPosition(7, [Console]::CursorTop) }
+    $down = $lines.Count - 1
+    for ($i = 0; $i -le $down; $i++) { [Console]::Write($lines[$i]); if ($i -lt $down) { [Console]::WriteLine() } }
+    if ($End) { [Console]::WriteLine(); return }
+    if ($fresh) {
+        [Console]::WriteLine(); [Console]::WriteLine()
+        Write-MenuRow 'Esc' 'Back'
+        $down += 3
+        $Ask.Lines = $lines.Count; $Ask.Drawn = $down + 1
+    }
+    [Console]::SetCursorPosition($left, [Math]::Max(0, [Console]::CursorTop - $down + $row))
+    $Ask.Row = $row
+    try { [Console]::CursorVisible = $true } catch {}
 }
-# End of a result: a rule, then < Back (Enter too), Esc Main menu and 0 Exit, so the result stays on screen. Returns '0'
+# A question left by Ctrl+C: its row goes, so the prompt does not land on it
+function Hide-AskRow($Ask) {
+    try {
+        if ($Ask.Drawn) {
+            [Console]::SetCursorPosition(0, [Console]::CursorTop - $Ask.Row + $Ask.Lines - 1); [Console]::WriteLine()
+            $n = $Ask.Drawn - $Ask.Lines
+            for ($i = 0; $i -lt $n; $i++) { [Console]::WriteLine(' ' * 15) }
+            [Console]::SetCursorPosition(0, [Console]::CursorTop - $n)
+        }
+    } catch {}
+    try { [Console]::CursorVisible = $true } catch {}
+}
+# Is there a keyboard whose keys can be read one by one
+function Test-Keys {
+    if ($script:MenuTyped) { return $false }
+    try { [void][Console]::KeyAvailable; [void][Console]::CursorTop; $true } catch { $false }
+}
+# One typed line where no single key can be read; $null is Back: < in PowerShell ISE, or no input left
+function Read-Line([string]$Prompt, [string]$Text, [bool]$Secret) {
+    if (-not $script:MenuTyped) { Write-Ask; Write-Host $Text -NoNewline; return [Console]::ReadLine() }
+    Write-MenuRow '<' 'Back'
+    Write-Ask
+    $line = if ($Secret) { (New-Object Net.NetworkCredential '', (Read-Host $Prompt -AsSecureString)).Password } else { Read-Host $Prompt }
+    if ("$line".Trim() -ne '<') { return "$line" }
+}
+# A typed value (see the top of this block). -AsSecureString for a password: shows * and returns a SecureString
+function Read-Ask([string]$Prompt, [switch]$AsSecureString, [switch]$Blank) {
+    $script:AskBack = $false
+    if ($script:LiveOn) { Clear-LiveLine }
+    $keeps = $Blank -or $Prompt -match '\[.+\]|\bblank = '
+    $ask = @{ Prompt = $(if ($Prompt -eq '>') { '> ' } else { "${Prompt}: " }); Text = ''; At = 0; Hidden = [bool]$AsSecureString; Row = 0; Lines = 0; Drawn = 0 }
+    $how = ''
+    if (-not (Test-Keys)) {
+        $line = Read-Line $Prompt $ask.Prompt $ask.Hidden
+        $how = if ($null -eq $line) { 'back' } else { 'enter' }
+        $ask.Text = "$line"
+    } else {
+        try {
+            if ([Console]::CursorLeft) { [Console]::WriteLine() }
+            Show-Ask $ask
+            while (-not $how) {
+                $k = [Console]::ReadKey($true)
+                $add = ''; $text = $ask.Text; $at = $ask.At; $c = $k.KeyChar
+                if ($k.Key -eq 'Enter') { $how = 'enter' }
+                elseif ($k.Key -eq 'Escape') { $how = 'back' }
+                elseif ($k.Key -eq 'LeftArrow') { $ask.At = [Math]::Max(0, $at - 1) }
+                elseif ($k.Key -eq 'RightArrow') { $ask.At = [Math]::Min($text.Length, $at + 1) }
+                elseif ($k.Key -eq 'Home') { $ask.At = 0 }
+                elseif ($k.Key -eq 'End') { $ask.At = $text.Length }
+                elseif ($k.Key -eq 'Delete') { if ($at -lt $text.Length) { $ask.Text = $text.Remove($at, 1) } }
+                elseif ($k.Key -eq 'Backspace') { if ($at) { $ask.Text = $text.Remove($at - 1, 1); $ask.At = $at - 1 } }
+                # Ctrl+V, where the window does not paste by itself
+                elseif ([int]$c -eq 22) { try { $add = "$(Get-Clipboard -Raw)".Split([char[]]"`r`n")[0] } catch {} }
+                elseif ([int]$c -eq 9) { $add = ' ' }
+                elseif (-not [char]::IsControl($c)) { $add = "$c" }
+                if ($add) { $ask.Text = $text.Insert($at, $add); $ask.At = $at + $add.Length }
+                # Drawn once every key at hand is in: pasted text comes as many
+                if (-not $how -and -not [Console]::KeyAvailable) { Show-Ask $ask }
+            }
+            Show-Ask $ask -End
+            $ask.Drawn = 0
+        } finally { Hide-AskRow $ask }
+    }
+    if ($how -eq 'enter' -and -not $ask.Text.Trim() -and -not $keeps) { $how = 'back' }
+    if ($how -eq 'back') { Set-AskBack; return }
+    if (-not $AsSecureString) { return $ask.Text }
+    $s = New-Object Security.SecureString
+    foreach ($c in $ask.Text.ToCharArray()) { $s.AppendChar($c) }
+    return $s
+}
+# A question answered with one key: Read-Key 'Continue anyway? [y/N]' 'yn' 'n'. Returns it in lower case; Enter is $Default,
+# and Esc is n, with $script:AskBack set
+function Read-Key([string]$Prompt, [string]$Valid, [string]$Default = '') {
+    $script:AskBack = $false
+    if ($script:LiveOn) { Clear-LiveLine }
+    $no = if ($Valid.Contains('n')) { 'n' } else { $Default }
+    $ask = @{ Prompt = "${Prompt}: "; Text = ''; At = 0; Hidden = $false; Row = 0; Lines = 0; Drawn = 0 }
+    if (-not (Test-Keys)) {
+        while ($true) {
+            $line = Read-Line $Prompt $ask.Prompt $false
+            if ($null -eq $line) { Set-AskBack; return $no }
+            $c = $line.Trim().ToLower(); if (-not $c) { $c = $Default }
+            if ($c.Length -eq 1 -and $Valid.Contains($c)) { return $c }
+        }
+    }
+    try {
+        if ([Console]::CursorLeft) { [Console]::WriteLine() }
+        Show-Ask $ask
+        while ($true) {
+            $k = [Console]::ReadKey($true)
+            $c = if ($k.Key -eq 'Enter') { $Default } elseif ($k.Key -eq 'Escape') { '' } else { "$($k.KeyChar)".ToLower() }
+            if ($k.Key -eq 'Escape' -or ($c.Length -eq 1 -and $Valid.Contains($c))) { break }
+        }
+        $ask.Text = $c
+        Show-Ask $ask -End
+        $ask.Drawn = 0
+    } finally { Hide-AskRow $ask }
+    if (-not $c) { Set-AskBack; return $no }
+    Clear-TypedKeys
+    return $c
+}
+# End of a result: a rule, then Esc Back (Enter too) and 0 Exit, so the result stays on screen. Returns '0'
 # for Exit. -Again '<Action>' puts the action first: '1' runs it again (Enter too), '2' is Back. -Stay, after a switch or
 # a setting: no stop, the menu shows again at once with the new value in its row; only a warning or failure still stops.
 function Read-Footer([string]$Again, [switch]$Stay) {
     $back = if ($Again) { '2' } else { '1' }
-    if ($script:MenuHome -or $script:MenuStay -or ($Stay -and -not $script:SayWarned)) { return $back }
+    if ($script:MenuStay -or ($Stay -and -not $script:SayWarned)) { return $back }
     Write-Host ('-' * (Get-ScreenWidth)) -ForegroundColor DarkGray
     $script:MenuRows.Clear()
     if ($Again) { Write-Option '1' $Again }
@@ -323,10 +455,7 @@ function Read-Footer([string]$Again, [switch]$Stay) {
 # A question answered no, or left blank: says so, and the next Read-Footer shows the menu again at once
 function Say-Cancelled([string]$Text = 'Cancelled.') { Say "  $Text" 'Gray'; $script:MenuStay = $true }
 # Critical y/N (delete, replace, uninstall): typed and confirmed with Enter; only y or yes is a yes
-function Read-Confirm([string]$Prompt) {
-    Write-Ask; Write-Host "$Prompt [y/N]: " -NoNewline
-    return ("$(Read-Host)".Trim() -in 'y', 'yes')
-}
+function Read-Confirm([string]$Prompt) { return ("$(Read-Ask "$Prompt [y/N]")".Trim() -in 'y', 'yes') }
 # <<< menukey
 
 # Typed or dragged folder -> full path without a trailing slash, or $null (reason shown)
@@ -381,8 +510,8 @@ function Set-FolderSetting([string]$Which) {
     $other   = if ($Which -eq 'A') { $Settings.FolderB } else { $Settings.FolderA }
     Say-More "Folder ${Which}: type or drag it here (a drive like Z:\ works too)."
     while ($true) {
-        $answer = Read-Ask "Folder $Which$(if ($current) { " [$current]" } else { ' (blank = menu)' })"
-        if ([string]::IsNullOrWhiteSpace($answer)) { $script:SayWarned = $false; return }
+        $answer = Read-Ask "Folder $Which$(if ($current) { " [$current]" })"
+        if ($script:AskBack -or [string]::IsNullOrWhiteSpace($answer)) { $script:SayWarned = $false; return }
         $p = Resolve-Folder $answer
         if (-not $p) { continue }
         if (Test-Overlap $p $other) {
@@ -820,8 +949,7 @@ function Show-Page([string]$title, [string[]]$items, [string]$Banner = '') {
 function Confirm-Action([string]$Prompt, [string]$Title, [string[]]$Items, [switch]$Critical) {
     while ($true) {
         if ($Critical) {
-            Write-Ask; Write-Host "$Prompt [y/N, v = view list]: " -NoNewline
-            $k = "$(Read-Host)".Trim().ToLower()
+            $k = "$(Read-Ask "$Prompt [y/N, v = view list]")".Trim().ToLower()
             if ($k -eq 'yes') { $k = 'y' }
         } else {
             $k = Read-Key "$Prompt [y/N, v = view list]" 'ynv' 'n'
@@ -842,9 +970,9 @@ function Format-Different($items) {
 function Show-Errors([string[]]$errors) {
     if (-not $errors.Count) { return }
     Say ""
-    Say "  $($errors.Count) item(s) could not be read:" 'Yellow'
-    $errors | Select-Object -First 10 | ForEach-Object { Say-More $_ }
-    if ($errors.Count -gt 10) { Say-More "... and $($errors.Count - 10) more" }
+    $show = @($errors | Select-Object -First 10)
+    if ($errors.Count -gt 10) { $show += "... and $($errors.Count - 10) more" }
+    Say-List "Not read ($($errors.Count)):" $show 'Yellow'
     Say-More "Usual fixes: close the file if it is open, check the folder opens in File Explorer, or for OneDrive files choose 'Always keep on this device'."
 }
 
@@ -965,7 +1093,8 @@ function Invoke-Sync([bool]$AtoB, [bool]$BtoA) {
     if ($c.Elsewhere.Count) { Say "  $($c.Elsewhere.Count) file(s) not copied: the other side has them in another folder." 'Yellow' }
     Close-Job @(
         if ($AtoB) { Copy-Missing 'A' 'B' $c.A.Map $c.MissingB }
-        if ($BtoA) { Copy-Missing 'B' 'A' $c.B.Map $c.MissingA }
+        # Back at a question ends the job; what was copied before it stays
+        if ($BtoA -and -not $script:AskBack) { Copy-Missing 'B' 'A' $c.B.Map $c.MissingA }
     )
 }
 
@@ -1057,8 +1186,8 @@ function Invoke-FullSync {
     if ($c.Elsewhere.Count) { Say "  $($c.Elsewhere.Count) file(s) not copied: the other side has them in another folder." 'Yellow' }
     Close-Job @(
         Copy-Missing 'A' 'B' $c.A.Map $c.MissingB
-        Copy-Missing 'B' 'A' $c.B.Map $c.MissingA
-        Invoke-Update $true $true $c
+        if (-not $script:AskBack) { Copy-Missing 'B' 'A' $c.B.Map $c.MissingA }
+        if (-not $script:AskBack) { Invoke-Update $true $true $c }
     )
 }
 
@@ -1183,9 +1312,13 @@ function Invoke-Duplicates([string]$Which) {
     if ($bin) {
         if (-not (Confirm-Action "Send $($todo.Count) file(s) to the Recycle Bin?" $title $lines -Critical)) { Say-Cancelled 'Nothing deleted.'; return }
     } else {
-        if ($lines.Count -gt $Preview -and (Read-Key 'View the full list first? [y/N]' 'yn' 'n') -eq 'y') { Show-Page $title $lines; Say "" }
+        if ($lines.Count -gt $Preview) {
+            $view = Read-Key 'View the full list first? [y/N]' 'yn' 'n'
+            if ($script:AskBack) { Say-Cancelled 'Nothing deleted.'; return }
+            if ($view -eq 'y') { Show-Page $title $lines; Say "" }
+        }
         Say "  No Recycle Bin on this drive: deleted files cannot be restored." 'Yellow'
-        if ((Read-Ask "Type yes to delete $($todo.Count) file(s) for good").Trim() -ne 'yes') { Say-Cancelled 'Nothing deleted.'; return }
+        if ("$(Read-Ask "Type yes to delete $($todo.Count) file(s) for good")".Trim() -ne 'yes') { Say-Cancelled 'Nothing deleted.'; return }
     }
 
     Add-Type -AssemblyName Microsoft.VisualBasic

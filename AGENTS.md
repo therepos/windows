@@ -91,12 +91,12 @@ These apply in every therepos repo. This repo's own rules, outside this section,
   - `say`: status messages and the live line. `Say '  <text>' <colour>`: a line written with 2 spaces in front, in Green, Gray,
     Yellow or Red, is a status line: its tag takes their place (see Status messages); `Say-More '<text>'`: any
     other line, under the text of the messages, without a colour. `Write-LiveLine <text> [elapsed]` and `Clear-LiveLine` draw the live line.
-    `Write-Ask` prints the `[ASK?]` tag and `Read-Ask <prompt>` reads a typed value after it.
+    `Say-List '<heading>' <items> [colour]`: a message whose result is a list. `Write-Ask` prints the `[ASK?]` tag (for the `menukey` block only).
   - `menukey`: the menu look and input, the same as the `menu` block in therepos/proxmox: `Write-Banner` (title), `Write-Option` (one row),
-    `Read-Menu <last key>` (draws the rows, `Esc`, `0` and the prompt, and returns the key picked), `Get-MenuPage` (rows of a long
+    `Read-Menu <last key>` (draws the rows, `0` and the prompt, and returns the key picked), `Get-MenuPage` (rows of a long
     list that fit a page), `Read-Footer` (ends a result screen; `-Again '<Action>'` offers the action again; `-Stay` after a switch
-    or a setting: no stop, see Menus), `Say-Cancelled` (a question answered no: back to the menu at once), `Read-Key` (a one-key
-    question), `Read-Confirm` (critical y/N, needs Enter)
+    or a setting: no stop, see Menus), `Say-Cancelled` (a question answered no: back to the menu at once), `Read-Ask <prompt>` (a
+    typed value, with `Esc Back` under it, see Status messages), `Read-Key` (a one-key question), `Read-Confirm` (critical y/N, needs Enter)
   - `downloads`: `Get-DownloadsFolder`, the real Downloads folder (default output)
   - `elevate`: `if (-not (Test-Admin)) { Start-Elevated $ScriptUrl; return }`, only when admin is needed.
     Re-runs the bootstrap, or the local copy when
@@ -158,10 +158,20 @@ colours and spacing. A rule that differs here says why; anything else that diffe
   the message text, 7 in (the 6 of the tag and a space), through `Say-More`, never typed spaces and never in a colour (lint
   checks): `Say-More '  - item'` for a list, `-Whole` for a path or command to copy. A result starts right under its title and
   the rule of `Read-Footer` right under the result, with no blank line between them (the blocks see to it).
-- Every question and typed value starts with the `[ASK?]` tag, so its text lines up with the messages and the tag column is
-  never empty (lint checks): `Read-Ask 'Port'` (`-AsSecureString` for a password), or `Write-Ask;` before a prompt of its
-  own (`say` block). `Read-Confirm` and `Read-Key` add the tag themselves; `Choose 0-N` under a menu keeps its 2 spaces. A y/n question
-  shows its default, which Enter picks: `[y/N]` or `[Y/n]` (lint checks).
+- Every question and typed value goes through `Read-Ask 'Port'` (`-AsSecureString` for a password), `Read-Confirm` or `Read-Key`
+  (`menukey` block; lint checks), never `Read-Host` or `[Console]::ReadLine`. They put the `[ASK?]` tag in front, so its text lines
+  up with the messages. `Choose 0-N` under a menu keeps its 2 spaces. A y/n question shows its default, which Enter picks: `[y/N]` or `[Y/n]` (lint checks).
+- No question is a dead end, as in therepos/proxmox. Under every question, `[y/N]` and hidden ones too, after an empty line, stands the
+  row ` Esc  Back`, drawn as on a menu and gone once it is answered. Esc goes back to the screen the question came from; `<` is an
+  ordinary character there. Enter alone keeps the value in brackets, or what the text says it does (`(blank = Downloads)`),
+  and is Back where there is neither. So never `(blank = menu)` in the text (lint checks).
+- Back returns nothing (`Read-Confirm` and `Read-Key`: no) and sets `$script:AskBack`. Back changes nothing: ask before the first
+  change, or say what stays. It is never the blank answer or a yes: where blank means something, or the work goes on after a no,
+  check `$script:AskBack` right after the question (lint checks the first): `if ($script:AskBack) { Say-Cancelled 'Folder unchanged.'; return }`.
+  A script whose menu leads to questions asks them inside the menu's loop, so Back shows the menu again (`filemap`, `sysinfo`, `lagcheck`).
+- A status line whose result is a list has its first item beside the heading and the rest lined up under it, one to a line, all in one
+  column: `Say-List 'Skills:' $names 'Green'` (`say` block; lint checks), never names with commas. `-Width` gives the lists of several headings the
+  same column (`win11setup`). Only a list that is the screen's content, under a heading too long to share a line with (filesync's files), stands 2 in under it.
 - While something runs there is one live line, `[ /  ] 3 of 7  Label  0:15`: the turning `/` sits where the tag comes, no drawn
   bar. It is replaced by `[ OK ] Label  0:15` or `[FAIL]`. Only `Write-LiveLine` draws it, and the next message clears it. A
   wait is never a message ending in dots (lint checks); before a program that shows lines of its own, say what follows without dots.
@@ -177,29 +187,31 @@ colours and spacing. A rule that differs here says why; anything else that diffe
   `$k = Read-Menu $k`, which returns the key. A row is a short label, or `'label|value'` (`'Port|8080'`): the helper starts the values in one column,
   2 spaces after the longest label, and dims them, with no brackets. Only a switch has them, `[on]` (Green) or `[off]`, with
   what belongs to it behind it (`'Shortcut|[on]  zipper'`). A row with a value is named for the thing (`Day`, not `Set day`; lint checks).
-- The helper draws a blank line, the rows, `Esc Main menu` on a menu with `Back`, `0 Exit` last and the prompt; a script never draws
+- The helper draws a blank line, the rows, Back as ` Esc  Back`, `0 Exit` last and the prompt; a script never draws
   them itself (lint checks). Exit ends the script and leaves the PowerShell prompt (`break` / `return`, never
   `[Environment]::Exit`; lint checks).
-- Four keys are the same on every screen: `<` or Left is `Back`, `>` or Right is `More` (drawn last, `More` above `Back`; neither has a
-  number), Esc goes to the main menu and `0` exits. Every menu but the main one has `Back`. After Esc, every menu with
-  `Back` picks it at once, without drawing, until the main menu shows, so a submenu's Back must leave its loop.
-- Each key is a DarkGray block 5 wide; Back, More, Main menu and Exit labels are dimmed. The key Enter picks (the default, the last
+- Three keys are the same on every screen: Esc is `Back`, one screen at a time, `>` or Right is `More` (drawn last, `More` above `Back`;
+  neither has a number) and `0` exits. In a menu `<` and Left go back too, without being shown. Every menu but the main one has `Back`;
+  on the main menu Esc does nothing. There is no key that jumps to the main menu: the title shows how many times Esc goes back.
+- Each key is a DarkGray block 5 wide; Back, More and Exit labels are dimmed. The key Enter picks (the default, the last
   choice) is a White block; Up/Down move it, Space or Enter picks it. The prompt `Choose 0-N [x]` is made from the rows; one
   keypress picks. Never write "press Enter"; defaults show as `[value]` or `(blank = ...)`.
 - Fixed options come first, in numbers. The rows of a list that grows (add-ins, PCs, drives, scripts) come after them, in letters:
   `Write-Option '--' 'PCs'` in front of them, then keys `a`, `b`, `c` ..., `'>' 'More'` and `'<' 'Back'`. It draws the heading
-  and a line, or nothing when no fixed option comes before. The prompt is then `Choose 0-2 or a-c`. A list too long for the
+  and a line, or nothing when no fixed option comes before, and a dashed line between the last of them and `More` or `Back`, never an empty row. The prompt is then `Choose 0-2 or a-c`. A list too long for the
   window pages by `Get-MenuPage`, with `Page 1 of 2` at the end of its status line.
 - A menu screen is the title, a status line if it needs one, then the menu: no text between the rows and the prompt.
+- A title is the full path from the script's main menu, on every screen: `Zipper > Settings > Password` (lint checks that it starts with the main menu's
+  title).
 - One title per screen. Choosing an action clears the screen and shows `Write-Banner '<Tool> > <Option>'` above
   its result; the action prints no title of its own. Log markers (`==== Update started ====`) go to the log file only;
   a menu value such as `last: 2026-12-21 23:45` shows the date and time only, counts stay in the log.
-- Repeated-use tools end the result with `Read-Footer`: a rule, then `< Back`, `Esc Main menu` and `0 Exit` (always all three), Back
-  highlighted, so Enter, Left or `<` shows the menu it came from with the last choice as default (`1` too, from habit). Navigation
+- Repeated-use tools end the result with `Read-Footer`: a rule, then ` Esc  Back` and `0 Exit`, Back
+  highlighted, so Enter shows the menu it came from with the last choice as default (`1` too, from habit). Navigation
   (Settings, Back) skips it. An action the user repeats (zipper's Zip, Unzip) ends with `Read-Footer -Again '<Action>'`, which
   puts `1 <Action>` above them, and Enter runs it again on a fresh screen: the one row that therepos/proxmox does not have. One-shot tools
   run once and end at the prompt, with no pause.
-- PowerShell ISE reads no single key, so there the same rows are answered by typing (`<` and Enter is Back) and `Esc` is left out.
+- PowerShell ISE reads no single key, so there the same rows are answered by typing, and Back is `<` and Enter, shown as `<  Back`.
 - Settings is a submenu `<Tool> > Settings`, saved between runs; blank keeps the current value.
 - As few keys as possible: a switch or a setting is one pick and the same menu shows again at once, on any menu and at any
   depth, as in therepos/proxmox. Its row shows the result (`[on]`/`[off]` or the new value), so its branch ends with
@@ -260,7 +272,8 @@ colours and spacing. A rule that differs here says why; anything else that diffe
 - `Start-Process -Verb RunAs` cannot pass `;` or nested quotes through `wt.exe`: use `-EncodedCommand`.
 - Never close Windows services (session 0) or relaunch helper processes; their own installer or app does.
 - `dism` can hang for good, mostly with a restart pending: check for that first, give it a time limit, never kill it.
-- `[Console]::ReadKey` fails in PowerShell ISE: `Read-Menu` and `Read-Key` take typed answers there (filemap is meant to be pasted into it).
+- `[Console]::ReadKey` fails in PowerShell ISE: `Read-Menu`, `Read-Ask` and `Read-Key` take typed answers there (filemap is meant to be pasted into it). `Read-Ask` shows its
+  Back row above the question there.
 
 ## Before pushing
 
