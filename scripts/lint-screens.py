@@ -35,6 +35,7 @@ BESIDE = "text beside messages starts under their text: Say-More 'text' (say blo
 LIVE = "own live line or bar: use Write-LiveLine and Clear-LiveLine (say block)"
 LIST = "a list starts beside its heading, one item to a line: Say-List 'Skills:' $names 'Green'"
 CANCEL = "leave out how to cancel: the rows under the question say it"
+SWITCHED = "no message after a switch or a setting: it vanishes unread, and the row shows the new state"
 
 # One text that reaches the screen. raw: with its values marked; text: V for a value, or the text it always is
 Shown = namedtuple("Shown", "call kind raw text colour")
@@ -118,6 +119,8 @@ class Unit:
             says("the version shows in the title of the main menu (Write-Banner), not on a line of its own")
         if not plain or kind == "live":
             return
+        if c["func"].startswith("switch-") and kind == "say" and s.colour in ("green", "gray"):
+            says(SWITCHED)
         if re.search(r"\.\.\.?$", plain) and re.search(r"\w", words(s.raw)) and not re.search(r"\.Substring\([^<]*>>\.+$", s.raw) and kind != "ask":
             says("a wait shows the live line: Write-LiveLine 'Searching', then Clear-LiveLine; no dots at the end")
         if re.match(r"\[(?: OK |INFO|WARN|FAIL|ASK\?|[A-Z]{2,7}|[!*+xi-])\]", plain):
@@ -299,6 +302,15 @@ class Unit:
         for f in footers if settings else ():
             if "stay" not in f["named"]:
                 self.bad(f, "a setting stops on its own screen: end it with Read-Footer -Stay, the menu row shows the result")
+        # What their keys run says nothing but what went wrong
+        rows_shown = {key for _, key, _ in rows} if settings else set(switches)
+        mine = [x for x in self.calls if x["func"] == c["func"] and keys(x) & rows_shown]
+        ran = {x["name"] for x in mine}
+        for _ in range(3):
+            ran |= {x["name"] for x in self.calls if x["func"] in ran and x["name"] in self.funcs}
+        for s in self.shown:
+            if s.kind == "say" and s.colour == "green" and (s.call in mine or s.call["func"] in ran):
+                self.bad(s.call, SWITCHED)
 
     def titles(self, titles, main, menus):
         small = {"and", "or", "of", "to", "the", "for", "in", "a", "on", "by", "with"}

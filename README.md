@@ -35,7 +35,7 @@ windows
 - **lint-screens.py** - the part of the lint that reads what a script shows: messages, questions, menus and titles.
 - **lint-facts.ps1** - reads the scripts with PowerShell's own parser for lint-screens.py.
 - **docgen-pages.py** - builds the script page and `index.json` from the top lines of each script.
-- **tests** - proves that the lint finds each mistake.
+- **tests** - proves that the lint finds each mistake, and that changed screens show what they should.
 
 ## Shared
 

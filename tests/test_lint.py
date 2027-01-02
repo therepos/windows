@@ -236,6 +236,11 @@ MENUS = [       # (old, new) in TOOL
     ("a setting stops on its own screen", [("if ((Read-Footer -Stay) -eq '0') { return", "if ((Read-Footer) -eq '0') { return")], []),
     ("an on/off row stops", [("if ((Read-Footer -Stay) -eq '0') { break }", "if ((Read-Footer) -eq '0') { break }"), ("[void](Read-Footer -Stay)", "[void](Read-Footer)")],
      [("[void](Read-Footer -Stay)", "[void](Read-Footer -Stay:($choice -ne '1'))")]),
+    ("no message after a switch or a setting",
+     [("function Get-State", "function Switch-Awake { Say '  Awake' 'Gray' }\nfunction Get-State"), ("function Get-State", "function Set-Port { Log 'Port saved' 'Green' }\nfunction Log($m, $c) { Say \"  $m\" $c }\nfunction Get-State"),
+      ("function Get-State", "function Switch-Weekly { Add-Task }\nfunction Add-Task { Say \"  Weekly update on. Next run: $next\" 'Green' }\nfunction Get-State"),
+      ("'1' { Set-Port }", "'1' { Set-Port; Say '  Port saved' 'Green' }")],
+     [("function Get-State", "function Switch-Awake { Say '  Could not turn on' 'Red' }\nfunction Copy-All { Say '  Completed: 3 copied' 'Green' }\nfunction Get-State")]),
     ("keeps the picked row highlighted", [("Read-Menu $last", "Read-Menu"), ("Read-Menu $k", "Read-Menu")], []),
     ("end the result with Read-Footer", [("Read-Footer", "Read-Result")], []),
     ("needs a main title", [("Write-Banner 'Test Tool'", "Write-Banner 'Test Tool > Main'")], []),
@@ -246,6 +251,7 @@ MENUS = [       # (old, new) in TOOL
 
 BLOCKS = [      # (block, code) of sync-codes.sh
     ("line 4: tag written by hand", [("elevate", "function Start-Elevated {\nWrite-Host '[INFO] Asking' }")], []),
+    ("line 4: no message after a switch", [("shortcut", "function Switch-Shortcut {\nSay \"  Shortcut added$v\" 'Green' }")], []),
     ("line 3: text on screen has no 'you'", [("elevate", "Say '  Asks for your yes' 'Gray'")], []),
     ("", [], [("say", "function Say($m) { Write-Host \"[ OK ] $m\" }"), ("menukey", "function Read-Ask { Write-Host '  1  Zip'; $k = [Console]::ReadKey($true); Read-Host }"),
               ("progress", "function Write-StepResult($Label) { Write-Host '[ OK ]' -NoNewline; Write-Host (' {0}' -f $Label) }\nWrite-StepResult 'a'"),
