@@ -464,7 +464,7 @@ BLOCK
 # elevate: re-run this script as admin, in Windows Terminal when installed (Windows ignores
 # the default-terminal setting for admin windows). From GitHub it re-runs the bootstrap, from a
 # file (shortcut) that file, then closes this window. The admin window stays open at a prompt when the script ends,
-# where the shortcut names work.
+# where the shortcut names work. Needs the say and menukey blocks above the line that calls Start-Elevated.
 # shellcheck disable=SC2034  # read via ${!var} below
 BLOCK_elevate=$(cat <<'BLOCK'
 function Test-Admin {
@@ -472,7 +472,7 @@ function Test-Admin {
     ).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 function Start-Elevated([string]$ScriptUrl) {
-    Write-Host "[INFO] Requesting administrator rights..." -ForegroundColor Gray
+    Write-LiveLine 'Waiting for administrator rights'
     $run = if ($PSCommandPath) { "& '$($PSCommandPath -replace "'", "''")'" } else { "irm '${ScriptUrl}?$(Get-Random)' | iex" }
     # The window starts without the profile, which can be slow or fail. Once the script ends, by Ctrl+C too, only its
     # shortcut lines are run, so their names work at the prompt
@@ -493,7 +493,7 @@ function Start-Elevated([string]$ScriptUrl) {
             $e = $_.Exception
             while ($e.InnerException) { $e = $e.InnerException }
             if ($e -is [ComponentModel.Win32Exception] -and $e.NativeErrorCode -eq 1223) {
-                Write-Host "[INFO] Cancelled." -ForegroundColor Gray
+                Say-Cancelled
                 return
             }
         }
@@ -502,7 +502,7 @@ function Start-Elevated([string]$ScriptUrl) {
         try {
             Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList $psArgs -ErrorAction Stop
         } catch {
-            Write-Host "[INFO] Cancelled." -ForegroundColor Gray
+            Say-Cancelled
             return
         }
     }

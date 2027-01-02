@@ -17,7 +17,7 @@
 #   Replaces hibernate and DisplayToggle: their shortcut becomes 'tweaks' and their files are removed
 # =============================================================================
 
-$Version   = '2027.01.02.5'
+$Version   = '2027.01.02.6'
 $ScriptUrl = 'https://github.com/therepos/windows/raw/main/apps/tweaks.ps1'
 $ToolDir   = Join-Path $env:LOCALAPPDATA 'tweaks'
 $LogFile   = Join-Path $ToolDir 'tweaks.log'
@@ -28,7 +28,7 @@ function Test-Admin {
     ).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 function Start-Elevated([string]$ScriptUrl) {
-    Write-Host "[INFO] Requesting administrator rights..." -ForegroundColor Gray
+    Write-LiveLine 'Waiting for administrator rights'
     $run = if ($PSCommandPath) { "& '$($PSCommandPath -replace "'", "''")'" } else { "irm '${ScriptUrl}?$(Get-Random)' | iex" }
     # The window starts without the profile, which can be slow or fail. Once the script ends, by Ctrl+C too, only its
     # shortcut lines are run, so their names work at the prompt
@@ -49,7 +49,7 @@ function Start-Elevated([string]$ScriptUrl) {
             $e = $_.Exception
             while ($e.InnerException) { $e = $e.InnerException }
             if ($e -is [ComponentModel.Win32Exception] -and $e.NativeErrorCode -eq 1223) {
-                Write-Host "[INFO] Cancelled." -ForegroundColor Gray
+                Say-Cancelled
                 return
             }
         }
@@ -58,7 +58,7 @@ function Start-Elevated([string]$ScriptUrl) {
         try {
             Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList $psArgs -ErrorAction Stop
         } catch {
-            Write-Host "[INFO] Cancelled." -ForegroundColor Gray
+            Say-Cancelled
             return
         }
     }
