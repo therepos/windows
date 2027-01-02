@@ -1199,7 +1199,7 @@ function Ensure-Adb {
     $guess = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links'
     if (Test-Path (Join-Path $guess 'adb.exe')) { $env:Path += ";$guess"; Say "  ADB installed." 'Green'; return $true }
 
-    Say "  ADB installed but not on PATH. Close this window and run the tool again." 'Yellow'
+    Say '  ADB is installed. Close this window and run the tool again to use it.' 'Yellow'
     return $false
 }
 

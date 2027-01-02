@@ -604,7 +604,8 @@ function Read-TargetFolder {
             if ($p.Length -gt 3) { $p = $p.TrimEnd('\') }
             return $p
         }
-        Say "  Cannot open '$path'. Try again." 'Yellow'
+        Say '  Cannot open this folder. Try again.' 'Yellow'
+        Say-More $path -Whole
     }
 }
 
@@ -1035,7 +1036,8 @@ function Read-PlanFile {
         if (-not $answer) { return '' }
         $path = [Environment]::ExpandEnvironmentVariables($answer)
         if (Test-PathQuiet $path 'Leaf') { return (Resolve-Path -LiteralPath $path).ProviderPath }
-        Say "  Cannot open '$path'. Try again." 'Yellow'
+        Say '  Cannot open this file. Try again.' 'Yellow'
+        Say-More $path -Whole
     }
 }
 
@@ -1416,6 +1418,7 @@ Set-WindowRight
 Clear-Host
 $Settings = Import-Settings
 $labels = @{ '1' = 'List (text)'; '2' = 'Index with links (Excel)'; '3' = 'Find by name'; '4' = 'Arrange (copy by plan)' }
+$last = ''
 while ($true) {
     Write-Banner 'File Map'
     Write-Option '1' 'List (text)'
@@ -1423,8 +1426,9 @@ while ($true) {
     Write-Option '3' 'Find by name'
     Write-Option '4' 'Arrange (copy by plan)'
     Write-Option '5' 'Settings'
-    $choice = Read-Menu
+    $choice = Read-Menu $last
     if ($choice -eq '0') { return }
+    $last = $choice
     if ($choice -eq '4') {
         Clear-Host
         Write-Banner "File Map > $($labels[$choice])"
@@ -1447,7 +1451,8 @@ while ($true) {
         $WithHash = $false
         if ($Target -and $choice -eq '1') {
             Say ""
-            Say "  Fingerprints show which files have the same content. Slower: every file" 'Gray'; Say-More "is read, and cloud-only files are downloaded first."
+            Say '  Fingerprints show which files have the same content.' 'Gray'
+            Say-More 'Slower: every file is read, and cloud-only files are downloaded first.'
             $WithHash = (Read-Key 'Add fingerprints? [y/N]' 'yn' 'n') -eq 'y'
         }
         $SpBase = if ($Target -and $choice -eq '3') { Read-SharePointBase } else { '' }
@@ -1458,7 +1463,8 @@ while ($true) {
     try {
         if (@(Show-Settings) -contains 'quit') { return }
     } catch {
-        Say "  $($_.Exception.Message)" 'Red'
+        Say '  Settings stopped. Try again.' 'Red'
+        Say-More $_.Exception.Message
         if ((Read-Footer) -eq '0') { return }
     }
     Clear-Host
@@ -1477,7 +1483,8 @@ $Links       = New-Object System.Collections.Generic.List[string]
 $Clock       = [Diagnostics.Stopwatch]::StartNew()
 
 Say ""
-Say "  Reading $DisplayRoot" 'Gray'
+Say '  Reading the folder' 'Gray'
+Say-More $DisplayRoot -Whole
 Say-More "Large or network folders can take a while."
 switch ($choice) {
     '1' { New-FileList }

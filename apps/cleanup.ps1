@@ -914,7 +914,7 @@ function Invoke-Clean([switch]$Deep, [switch]$NoSweep) {
     if ($oldNote) { Say $oldNote 'Gray' }
     if ($Deep -and $script:StoreFailed) {
         Say '  Component store not finished. Restart Windows, then try again.' 'Yellow'
-        Say "  Log: $LogFile" 'Gray'
+        Say-More "Log: $LogFile" -Whole
     }
     if ($RunMode) { Show-Toast 'Cleanup done' $text }
 }
@@ -937,7 +937,7 @@ function Invoke-Repair {
     Say ''
     if ($failed) {
         Say "  Completed: $($steps.Count - $failed) passed, $failed not fixed. Restart Windows, then run Repair again." 'Yellow'
-        Say "  Log: $LogFile" 'Gray'
+        Say-More "Log: $LogFile" -Whole
     } else { Say '  Completed: Windows is healthy.' 'Green' }
 }
 
@@ -988,7 +988,7 @@ function Switch-Task {
 
 # Returns 'back' or 'quit'
 function Show-Settings {
-    $names = @{ '1' = 'Sweep desktop'; '2' = 'Scheduled Quick clean'; '3' = 'Shortcut' }
+    $names = @{ '1' = 'Sweep desktop to Downloads'; '2' = 'Scheduled Quick clean'; '3' = 'Shortcut' }
     $k = ''
     while ($true) {
         $sweep = if ($Settings.Sweep) { 'on' } else { 'off' }

@@ -781,7 +781,8 @@ function Invoke-EraseUsb {
     $id = Get-DiskIdentity $d
     $name = "$($d.FriendlyName)".Trim()
     $vols = Get-DiskVolumes $d
-    Say ''
+    Clear-Host
+    Write-Banner "Tweaks > Erase USB > $($names[$keys.IndexOf($k)])"
     if (-not (Read-Confirm "Erase everything on $name$(if ($vols) { " ($vols)" }), $(Format-Size $d.Size)?")) { Say-Cancelled 'Nothing erased.'; return }
     # The same disk still? A drive plugged in or out meanwhile can take its number
     $now = Get-Disk -Number $d.Number -ErrorAction SilentlyContinue
@@ -964,7 +965,7 @@ Clear-Host
 Remove-OldTools
 $last = ''
 $smbAtStart = Test-SmbCache
-$labels = @{ '1' = 'Hibernate'; '2' = 'Network drive cache'; '3' = 'Display'; '4' = 'Erase USB'; '5' = 'Shortcut'; '6' = 'Restart' }
+$labels = @{ '1' = 'Hibernate'; '2' = 'Network drive cache'; '3' = 'Display'; '4' = 'Erase USB'; '5' = 'Shortcut'; '6' = 'Restart now' }
 while ($true) {
     $hib   = if (Test-Hibernate) { 'on' } else { 'off' }
     $smb   = if (Test-SmbCache)  { '[on]' } else { '[off]' }

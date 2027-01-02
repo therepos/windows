@@ -758,7 +758,9 @@ if (Get-Command winget.exe -ErrorAction SilentlyContinue) {
     $failed += $InstallList.Count
 }
 Say ''
-if ($failed) { Say "  Completed: $($RemoveList.Count + $InstallList.Count - $failed) done, $failed failed. Log: $LogFile" 'Yellow' }
-else { Say '  Completed: apps removed and installed' 'Green' }
+if ($failed) {
+    Say "  Completed: $($RemoveList.Count + $InstallList.Count - $failed) done, $failed failed" 'Yellow'
+    Say-More "Log: $LogFile" -Whole
+} else { Say '  Completed: apps removed and installed' 'Green' }
 Say '  Restart Windows to finish.' 'Gray'
 Say ''
